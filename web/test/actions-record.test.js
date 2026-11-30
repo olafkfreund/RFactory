@@ -105,3 +105,23 @@ test('readDay: a missing file is empty, a bad day throws bad-day', async (t) => 
   assert.deepEqual(await rec.readDay('2026-11-16'), []);
   for (const day of ['../x', '2026-1-1', '2026-11-17.jsonl', '']) await assert.rejects(rec.readDay(day), /bad-day/);
 });
+
+test('publication lookup keeps the last metadata entry for each operation across days', async (t) => {
+  const { clock, rec } = setup(t);
+  const row = { id: 'publication', kind: 'notes-publication', state: 'approved', repository_id: '42' };
+  await rec.append(row);
+  await rec.append({ ...row, id: 'unfinished' });
+  clock.t += 86_400_000;
+  await rec.append({ ...row, state: 'succeeded' });
+  await rec.append({ id: row.id, kind: 'notes', state: 'discarded' });
+  assert.deepEqual(rec.notePublications().map(({ id, state, repository_id }) => [id, state, repository_id]),
+    [['publication', 'succeeded', '42'], ['unfinished', 'approved', '42']]);
+});
+
+test('publication lookup fails closed when the record path cannot be read', (t) => {
+  const { dir } = setup(t);
+  const file = path.join(dir, 'not-a-directory');
+  fs.writeFileSync(file, '');
+  const rec = createRecord({ dir: file, redactor: makeRedactor([KEY]) });
+  assert.throws(() => rec.notePublications(), { code: 'ENOTDIR' });
+});
