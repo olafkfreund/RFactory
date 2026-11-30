@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 58
 spec: spec/2026-11-29-58-publish-approved-notes.md
 coders:
