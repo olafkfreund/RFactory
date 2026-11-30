@@ -98,3 +98,5 @@ None.
 
 1. Step 5 waits for the close control to remain visible across polls for at least 2.5 seconds. The pinned provider opens the same popup while enabling captions and can take just over two seconds to finish. The grace period lets the provider finish and the bot still dismisses a persistent dialog. The watcher checks for a missing call or page before polling the DOM.
 2. The implementation was integrated with the later Zoom, pairing, CLI and Jira changes on `main` before running the package suites. The existing call tests now assert captions and audio routing explicitly.
+
+3. Include the matched guest boot, disk and kernel-command-line pins in this release. The bot runs in the guest, so a web-only rollout cannot deliver the dialog watcher. Verify the exact digests in the production desktop node runtime before merging and preserve the previous digest aliases for rollback. Promote the matching signed web image with a separate GitOps pin after the image workflow completes. Keep #80 open until the one planned live check passes.
