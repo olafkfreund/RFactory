@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 58
 author: olafkfreund
 parent: intent/2026-11-27-58-standup-notes.md
