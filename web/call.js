@@ -348,7 +348,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         lookup: { url: lookupUrl, token, tools: ctx.tools, budgetUsd: usd(budget - c.lookupSpend) } })]);
       ({ cost = null, model = null } = result);
       if (signal.aborted) throw new Error('aborted');
-      const checked = checkFactsDetailed(redactor.toModel(result.text), snap, { repo: repositoryName(c.project)?.toLowerCase() ?? null,
+      const checked = checkFactsDetailed(redactor.toModel(result.text), snap, { dedupeRefusals: c.listen === 'platform', repo: repositoryName(c.project)?.toLowerCase() ?? null,
         ...(c.project?.bound ? { repos: c.project.githubs.map((g) => `${g.owner}/${g.repo}`) } : {}),
         evidence: ctx.reads.filter((r) => r.ok && r.evidence).map((r) => r.evidence) });
       text = checked.text;
@@ -402,7 +402,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     try {
       const result = await brain.turn(snap, { deadline: now() + 55000,
         ...(question.kind === 'question' ? { question: question.text } : {}) });
-      text = checkFacts(redactor.toModel(result.text), snap);
+      text = checkFacts(redactor.toModel(result.text), snap, { dedupeRefusals: c.listen === 'platform' });
     } catch (error) {
       if (c.generation === generation && !c.stopping) log(`brain failed: ${error.message}`);
       text = SORRY;
@@ -416,7 +416,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     let text;
     try {
       const result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
-        : await actions.request(item.text, item.speaker);
+        : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
       if (result.question) return answer(c, { ...item, kind: 'question' }, generation);
       text = result.text;
     }
@@ -465,7 +465,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   async function requestInvestigation(c, item, generation) {
     let result;
-    try { result = investigations ? await investigations.request(item.text, item.speaker, c.showLog) : { text: 'Investigations are turned off here.' }; }
+    try { result = investigations ? await investigations.request(item.text, item.speaker, c.showLog, { captionsMode: c.listen === 'platform' }) : { text: 'Investigations are turned off here.' }; }
     catch (error) {
       if (c.generation === generation && !c.stopping) log(`investigation failed: ${error.message}`);
       result = { text: "Sorry, I can't do that right now." };
@@ -712,7 +712,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
     child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
     try {
-      c.hearing = createHearing({ quietMs, clock, selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
+      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');
@@ -739,7 +739,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop
-      notes?.startCall(generation, { project: binding ? { id: binding.projectId, name: binding.name } : null,
+      notes?.startCall(generation, { project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
         writable: !!(actions && (!binding || binding.writable)) });
       if (investigations) Promise.resolve(investigations.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
       if (shares) Promise.resolve(shares.startCall(generation, { desktop: shareDesktop, ...target })).catch((error) => logFor(c, `shares start failed: ${error.message}`));
