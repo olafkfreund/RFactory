@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { deriveEffects } = require('../actions/effects.js');
@@ -135,4 +136,61 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
   };
 }
 
-module.exports = { createCfactoryWriter };
+// The publication tools are supplied only after the adapter has an independently verified capability.
+function createNotesPublicationSink({ destination, publish, status, githubHost = 'github.com', timeoutMs = 10000 }) {
+  if (![destination, publish, status].every((fn) => typeof fn === 'function')) throw new Error('invalid-notes-publication-capability');
+  function githubPath(value) {
+    if (typeof value !== 'string' || value.length > 512) return null;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.host === githubHost && !url.username && !url.password && !url.search && !url.hash
+        ? url.pathname : null;
+    } catch { return null; }
+  }
+  const repositoryPath = (value) => {
+    const path = githubPath(value);
+    return path && /^\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(path) ? path : null;
+  };
+  const uncertain = () => ({ outcome: 'unconfirmed' });
+  async function outcome(request, fields) {
+    let timer;
+    try {
+      const result = await Promise.race([
+        request(),
+        new Promise((_, reject) => { timer = setTimeout(reject, timeoutMs); }),
+      ]);
+      if ((result?.operation_id !== undefined || ['succeeded', 'no-write'].includes(result?.outcome)) &&
+          result?.operation_id !== fields.operation_id) return uncertain();
+      if (['pending', 'conflict', 'refused', 'unconfirmed', 'no-write'].includes(result?.outcome)) return { outcome: result.outcome };
+      if (result?.outcome !== 'succeeded' || String(result.repository_id) !== fields.repository_id ||
+          result.path !== fields.path || result.content_sha256 !== fields.content_sha256 ||
+          !Number.isSafeInteger(result.pull_request_number) || result.pull_request_number < 1) return uncertain();
+      const repo = repositoryPath(fields.repository_url);
+      const prPath = githubPath(result.pull_request_url);
+      return repo && prPath === `${repo}/pull/${result.pull_request_number}`
+        ? { outcome: 'succeeded', pull_request_url: `https://${githubHost}${prPath}` } : uncertain();
+    } catch { return uncertain(); } finally { clearTimeout(timer); }
+  }
+  return {
+    async destination({ projectId, repositoryId }) {
+      try {
+        const result = await destination({ projectId, repositoryId });
+        const path = repositoryPath(result?.url);
+        if (!path || String(result.id) !== String(repositoryId) || !['public', 'private'].includes(result.visibility)) return null;
+        return { id: String(result.id), name: path.slice(1), url: `https://${githubHost}${path}`,
+          visibility: result.visibility, publicAllowed: result.publicAllowed === true };
+      } catch { return null; }
+    },
+    publish({ content, ...fields }, { repository_url } = {}) {
+      if (!repositoryPath(repository_url) || !/^standups\/\d{4}-\d{2}-\d{2}\.md$/.test(fields.path) || typeof content !== 'string' ||
+          createHash('sha256').update(content).digest('hex') !== fields.content_sha256) return Promise.resolve({ outcome: 'refused' });
+      const { operation_id, repository_id, path, content_sha256 } = fields;
+      return outcome(() => publish({ operation_id, repository_id, path, content_sha256, content }), { ...fields, repository_url });
+    },
+    status({ operation_id }, expected) {
+      return outcome(() => status({ operation_id }), { ...expected, operation_id });
+    },
+  };
+}
+
+module.exports = { createCfactoryWriter, createNotesPublicationSink };

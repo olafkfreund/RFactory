@@ -34,8 +34,11 @@ function createRecord({ dir, clock = Date, redactor }) {
     return result;
   }
 
-  function files() {
-    try { return fs.readdirSync(dir).filter((f) => FILE.test(f)).sort(); } catch { return []; }
+  function files(strict = false) {
+    try { return fs.readdirSync(dir).filter((f) => FILE.test(f)).sort(); } catch (error) {
+      if (strict && error.code !== 'ENOENT') throw error;
+      return [];
+    }
   }
 
   function prune() {
@@ -45,14 +48,14 @@ function createRecord({ dir, clock = Date, redactor }) {
     }
   }
 
-  function lastEntries() {
+  function lastEntries(kind) {
     const last = new Map();
-    for (const f of files()) {
+    for (const f of files(kind !== undefined)) {
       for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
         if (!line) continue;
         let e;
         try { e = JSON.parse(line); } catch { continue; } // incomplete final line
-        if (e && e.id !== undefined) last.set(e.id, e);
+        if (e && e.id !== undefined && (kind === undefined || e.kind === kind)) last.set(e.id, e);
       }
     }
     return [...last.values()];
@@ -81,7 +84,8 @@ function createRecord({ dir, clock = Date, redactor }) {
   function unfinishedInvestigations() { return lastEntries().filter((e) => ['investigation', 'investigate'].includes(e.kind) &&
     ['starting', 'running', 'stopping', 'uncertain'].includes(e.state)); }
 
-  return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations };
+  return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
+    notePublications: () => lastEntries('notes-publication') };
 }
 
 module.exports = { createRecord };

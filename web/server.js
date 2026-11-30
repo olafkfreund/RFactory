@@ -217,6 +217,37 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }));
       return;
     }
+    const publicationRoute = notes && /^\/api\/notes\/([\w-]{1,64})\/publication(?:\/(preview|confirm|status))?$/.exec(url);
+    if (publicationRoute) {
+      const [, setId, verb] = publicationRoute;
+      const publications = notes.publications;
+      if (!publications || !allowed) { req.resume(); return json(res, 404, { error: 'not-found' }); }
+      const projectId = query.get('project');
+      if (!allowed.has(projectId) || !roles.has(email, 'approver')) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      const context = { setId, projectId, email, resolveProject: bind };
+      const done = ({ status, ...rest }) => json(res, status, rest);
+      const fail = () => json(res, 500, { error: 'internal' });
+      const operation = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const bad = () => json(res, 400, { error: 'bad-request' });
+      if (req.method === 'GET' && !verb) return publications.list(context).then(done, fail);
+      if (req.method === 'GET' && verb === 'status') {
+        const operationId = query.get('operation_id');
+        return operation.test(operationId) ? publications.status({ ...context, operationId }).then(done, fail) : bad();
+      }
+      if (req.method === 'POST' && (verb === 'preview' || verb === 'confirm')) {
+        if (!sameOrigin(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+        return readJson(req).then((body) => {
+          const repositoryId = body?.repository_id;
+          if (typeof repositoryId !== 'string' || !/^[\w:-]{1,80}$/.test(repositoryId)) return bad();
+          if (verb === 'preview') return publications.preview({ ...context, repositoryId }).then(done, fail);
+          const { operation_id: operationId, hash } = body;
+          if (typeof operationId !== 'string' || !operation.test(operationId) || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return bad();
+          return publications.confirm({ ...context, repositoryId, operationId, hash }).then(done, fail);
+        }, bad);
+      }
+      req.resume();
+      return json(res, 404, { error: 'not-found' });
+    }
     const noteRoute = notes && /^\/api\/notes(?:\/([\w-]{1,64})(?:\/([\w-]{1,64})\/(edit|remove|propose)|\/(approve|discard|download))?)?$/.exec(url);
     if (noteRoute) {
       const [, setId, noteId, change, verb] = noteRoute;
@@ -419,7 +450,7 @@ function refuseJiraEnv(env) {
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, notesPublication = null, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
   let actions = null, shares = null, investigations = null, notes = null;
   if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
   const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
@@ -441,7 +472,10 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   }
   if (scope.notes_enabled) {
     if (typeof brain?.note !== 'function') throw new Error('notes-need-brain');
-    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions });
+    // The normal entry point supplies no publication provider until the upstream capability is verified.
+    const publication = notesPublication && require('@rfactory/core/src/sinks/cfactory-write.js').createNotesPublicationSink(notesPublication);
+    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication });
+    notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
   return { actions, shares, investigations, notes, record };
 }

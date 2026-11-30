@@ -30,6 +30,13 @@ Keep page approval and download independent of repository publication. The publi
 
 6. **Manager verification and release.** Rebase against current main, run the core and web suites with Chromium, refresh the graph, and review the complete diff against this plan. Open a PR linking the intent, spec and plan. Verify the contract against CFactory and the normal RFactory notes page in an isolated writable repository under separate owner approval. Confirm the one PR contains precisely the reviewed file and bytes, with the expected repository, base branch and audit metadata. Report the result before enabling the feature or closing the broader #58 issue.
 
+## Implementation record
+
+- Step 1 found no verified production contract for CFactory #601. Steps 2–5 use an injected fake provider at the sink boundary. The production entry point supplies no publication capability. Verifying and connecting the authenticated CFactory transport, exercising isolated publication and enabling the feature remain part of step 6.
+- Step 3 keeps the publication state machine in `web/notes-publication.js`, called by the existing notes manager. The web container copies that module. Step 4 exercises the HTTP routes through the real manager and sink with a fake provider.
+- Publication reconciliation at startup runs in the background with a bounded provider request. An approver can rediscover a pending operation by selecting the same repository from the approved set. After expiration, startup recovery and status by a known operation ID remain available.
+- Codex implemented the manager and ledger, the manager session wired the sink and routes, and Antigravity implemented the notes panel and UI tests.
+
 ## Tests
 
 Run `npm --prefix core test` and `npm --prefix web test` with the existing Chromium test setup. Include the targeted provider sink, notes manager, server and notes UI regressions. In the contract test, simulate concurrent same-path requests, same-ID replay and changed bytes under an existing ID, existing files and PRs, branch creation followed by lost reply, a completed PR followed by a server restart, and an expired note set. Confirm that RFactory sends only status requests after ambiguous dispatch. Inspect the audit store and errors for content or credentials. The isolated acceptance test also verifies that the page download continues to work.

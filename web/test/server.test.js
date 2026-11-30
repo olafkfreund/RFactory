@@ -1022,6 +1022,7 @@ test('notes routes are absent without a manager (404)', async (t) => {
   assert.equal((await get('/api/notes', { method: 'GET' })).status, 404);
   assert.equal((await get('/api/notes/s1/approve')).status, 404);
   assert.equal((await get('/api/notes/s1/download', { method: 'GET' })).status, 404);
+  assert.equal((await get('/api/notes/s1/publication', { method: 'GET' })).status, 404);
 });
 
 test('notes routes pass the contract arguments to the manager and refuse bad bodies', async (t) => {
@@ -1104,6 +1105,96 @@ test('notes routes with the real manager: another project\'s set is 404; a membe
   }
   assert.equal((await get(`/api/notes/${set.id}/approve?project=${BETA}`, { body: { hash: set.hash } })).status, 200);
   assert.equal((await get(`/api/notes/${set.id}/download?project=${BETA}`, { method: 'GET', email: 'other@example.com' })).status, 200);
+});
+
+test('notes publication binds the HTTP approval to the frozen bytes and current project without pairing', async (t) => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-publication-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const world = projectWorld();
+  const scope = { ...scope52, notes_enabled: true };
+  const roles = rolesFor(`${ME},other@example.com`, ME);
+  const repo = 'https://github.com/o/b';
+  const writes = [], lookups = [];
+  let reply;
+  const { notes } = await composeWrites({ scope, source: world.source, brain: { note() {} },
+    redactor: makeRedactor([]), roles, dir, callsEnabled: false,
+    notesPublication: {
+      destination: async ({ repositoryId }) => ({ id: repositoryId, url: repo, visibility: 'private' }),
+      publish: async (body) => { writes.push(body); throw new Error('lost reply'); },
+      status: async (body) => { lookups.push(body); return reply; },
+    },
+  });
+  notes.startCall(1, { project: { id: BETA, name: 'Beta', repositories: [{ id: 3, path: 'o/b' }] } });
+  notes.note({ kind: 'decision', text: 'Synthetic decision.' }, { snapshotKeys: new Set(), speaker: 'Someone', generation: 1 });
+  notes.endCall();
+  const get = await startActions(t, { notes, source: world.source, scope, roles });
+  const read = { method: 'GET' };
+  const [set] = (await (await get(`/api/notes?project=${BETA}`, read)).json()).sets;
+  const base = `/api/notes/${set.id}`;
+  const ep = (suffix = '', projectId = BETA) => `${base}/publication${suffix}?project=${projectId}`;
+  const destination = { repository_id: '3' };
+  assert.equal((await get(ep(), read)).status, 409);
+  assert.equal((await get(`${base}/approve?project=${BETA}`, { body: { hash: set.hash } })).status, 200);
+  assert.deepEqual(await (await get(ep(), read)).json(), { repositories: [{ id: '3', name: 'o/b' }] });
+  assert.equal((await get(ep('', ALPHA), read)).status, 404);
+  assert.equal((await get(ep('', HIDDEN), read)).status, 403);
+  assert.equal((await get(ep(), { ...read, email: 'other@example.com' })).status, 403);
+  assert.equal((await get(ep('/preview'), { body: destination, headers: { Origin: 'https://foreign.example' } })).status, 403);
+  assert.equal((await get(ep('/preview'), { body: { repository_id: '2' } })).status, 409);
+  const preview = () => get(ep('/preview'), { body: destination }).then((response) => response.json());
+  const confirm = ({ operation_id, hash }) => get(ep('/confirm'), { body: { ...destination, operation_id, hash } });
+  const outdated = await preview();
+  const original = world.projects[1];
+  world.projects[1] = project(BETA, 'Beta', [4], ['o/h']);
+  assert.equal((await confirm(outdated)).status, 409);
+  assert.deepEqual(writes, []);
+  world.projects[1] = original;
+  const reviewed = await preview();
+  assert.equal((await confirm(reviewed)).status, 202);
+  const download = await get(`${base}/download?project=${BETA}`, read);
+  const content = await download.text();
+  assert.equal(content, reviewed.markdown);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0], { operation_id: reviewed.operation_id, repository_id: '3',
+    path: reviewed.path, content, content_sha256: require('node:crypto').createHash('sha256').update(content).digest('hex') });
+  const rediscovered = await get(ep('/preview'), { body: destination });
+  assert.equal(rediscovered.status, 409);
+  const existing = await rediscovered.json();
+  assert.equal(existing.outcome, 'unconfirmed');
+  assert.equal(existing.operation_id, reviewed.operation_id);
+  assert.equal(existing.markdown, undefined);
+  const status = `${ep('/status')}&operation_id=${existing.operation_id}`;
+  reply = { ...writes[0], outcome: 'succeeded', repository_id: '4', pull_request_number: 2, pull_request_url: `${repo}/pull/2` };
+  assert.equal((await (await get(status, read)).json()).outcome, 'unconfirmed');
+  reply.repository_id = '3';
+  assert.equal((await (await get(status, read)).json()).pull_request_url, `${repo}/pull/2`);
+  assert.deepEqual(lookups, [{ operation_id: reviewed.operation_id }, { operation_id: reviewed.operation_id }]);
+  assert.equal((await confirm(reviewed)).status, 409);
+  assert.equal(writes.length, 1);
+});
+
+test('stalled publication recovery does not delay notes startup or download', async (t) => {
+  const { composeWrites } = require('../server.js');
+  const { createRecord } = require('../actions-record.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-recovery-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const redactor = makeRedactor([]);
+  await createRecord({ dir, redactor }).append({ id: 'fixture', kind: 'notes-publication', state: 'pending' });
+  let finish;
+  const stalled = new Promise((r) => { finish = r; });
+  t.after(() => finish({ outcome: 'pending' }));
+  const { notes } = await composeWrites({ scope: { notes_enabled: true }, redactor, brain: { note() {} }, dir,
+    roles: rolesFor(ME, ME), callsEnabled: false,
+    notesPublication: { destination() {}, publish() {}, status: () => stalled },
+  });
+  notes.startCall(1);
+  notes.note({ kind: 'decision', text: 'Synthetic decision.' }, { snapshotKeys: new Set(), speaker: 'Someone', generation: 1 });
+  notes.endCall();
+  const [set] = notes.list(ME).sets;
+  assert.equal((await notes.approve(set.id, ME, set.hash)).status, 200);
+  assert.equal((await notes.download(set.id)).status, 200);
+  assert.equal((await Promise.race([stalled.then(() => 'finished'), Promise.resolve('pending')])), 'pending');
 });
 
 test('composeWrites with only notes on builds the record and the notes manager, no writer', async () => {

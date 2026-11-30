@@ -2065,7 +2065,7 @@ test('in a project call a notes event from another generation is not forwarded; 
   const f = setup({ extra: { notes, actions: fakeManager() } });
   try {
     await f.manager.start('link', { binding: { ...bindingFor('Alpha', [2]), writable: false }, view: viewFor('card') });
-    assert.deepEqual(notes.started[0], [1, { project: { id: 'alpha', name: 'Alpha' }, writable: false }]);
+    assert.deepEqual(notes.started[0], [1, { project: { id: 'alpha', name: 'Alpha', repositories: [{ id: 2, path: 'o/r2' }] }, writable: false }]);
     notes.fire({ type: 'notes', set: { id: 'old' }, generation: 99 });
     notes.fire({ type: 'notes', set: { id: 'mine' }, generation: 1 });
     assert.deepEqual(f.events.filter((e) => e.type === 'notes').map((e) => e.set.id), ['mine']);
@@ -2074,7 +2074,8 @@ test('in a project call a notes event from another generation is not forwarded; 
     notes.fire({ type: 'notes', set: { id: 'late' }, generation: 1 });
     assert.equal(f.events.filter((e) => e.type === 'notes').length, 1);
     await f.manager.start('link', { binding: { ...bindingFor('Beta', [1, 2]), writable: true }, view: viewFor('card') });
-    assert.deepEqual(notes.started[1], [2, { project: { id: 'beta', name: 'Beta' }, writable: true }]);
+    assert.deepEqual(notes.started[1], [2, { project: { id: 'beta', name: 'Beta',
+      repositories: [{ id: 1, path: 'o/r1' }, { id: 2, path: 'o/r2' }] }, writable: true }]);
     assert.deepEqual(f.manager.current().filter((e) => e.type === 'notes'), []);
     await endCall(f);
   } finally { f.restore(); }

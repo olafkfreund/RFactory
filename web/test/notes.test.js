@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { makeRedactor } = require('@rfactory/core/src/redact.js');
 const { loadRoles } = require('@rfactory/core/src/roles.js');
 const { toMarkdown, notesHash } = require('@rfactory/core/src/notes.js');
@@ -22,7 +23,10 @@ function setup(options = {}) {
       await new Promise((resolve) => setImmediate(resolve));
     } };
   const lines = [], events = [], calls = [];
-  const record = { append: async (entry) => { if (options.append) await options.append(entry); lines.push(entry); } };
+  const record = options.record ?? {
+    append: async (entry) => { if (options.append) await options.append(entry); lines.push(entry); },
+    notePublications: () => [...new Map(lines.filter(({ kind }) => kind === 'notes-publication').map((line) => [line.id, line])).values()],
+  };
   const listeners = new Set();
   let n = 0;
   const fake = { calls,
@@ -34,10 +38,10 @@ function setup(options = {}) {
       return { status: 202, text: 'ok', action: { id: `a${++n}` } };
     } };
   const manager = createNotesManager({ record, redactor: makeRedactor([KEY]),
-    roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,other@example.com', RFACTORY_APPROVERS: 'owner@example.com' }),
-    actions: 'actions' in options ? options.actions : fake, clock });
+    roles: options.roles ?? loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,other@example.com', RFACTORY_APPROVERS: 'owner@example.com' }),
+    actions: 'actions' in options ? options.actions : fake, publication: options.publication, clock });
   manager.subscribe((event) => events.push(event));
-  return { manager, clock, lines, events, fake, calls };
+  return { manager, clock, lines, events, fake, calls, record };
 }
 
 const say = (f, raw, generation = 1) => f.manager.note(raw, { snapshotKeys: KEYS, speaker: 'Someone', generation });
@@ -426,4 +430,222 @@ test('the headline counts the running call', () => {
   say(f, { kind: 'decision', text: 'a' }); say(f, { kind: 'blocker', text: 'b' });
   assert.equal(f.manager.count(), 2);
   assert.match(f.manager.headline(), /^I noted 1 decision and 1 blocker\./);
+});
+
+const REPO_URL = 'https://github.com/org/notes';
+const PR_URL = `${REPO_URL}/pull/1`;
+const SECOND = 'other@example.com';
+
+async function publicationSetup(options = {}) {
+  const writes = [], lookups = [], signers = new Set([OWNER, SECOND]);
+  const repo = { id: 42, name: 'org/notes', url: REPO_URL, visibility: 'private', publicAllowed: false };
+  const project = { id: 'p1', name: 'One', repositories: [{ id: 42, name: repo.name }] };
+  const current = structuredClone(project);
+  const publication = {
+    destination: async ({ projectId, repositoryId }) => projectId === 'p1' && repositoryId === '42' ? { ...repo } : null,
+    publish: async (request, expected) => {
+      assert.deepEqual(expected, { repository_url: REPO_URL });
+      writes.push(request);
+      return options.publish ? options.publish(request) : { outcome: 'succeeded', pull_request_url: PR_URL };
+    },
+    status: async (request, expected) => {
+      lookups.push({ request, expected });
+      return options.status ? options.status(request) : { outcome: 'succeeded', pull_request_url: PR_URL };
+    },
+  };
+  const roles = { has: (email, role) => signers.has(email) && role === 'approver' };
+  const f = setup({ ...options, publication, roles });
+  const set = await ended(f, { project });
+  await approveFor(f, set, OWNER, project.id);
+  const request = { setId: set.id, email: OWNER, projectId: project.id, repositoryId: '42',
+    resolveProject: async () => current };
+  const pub = f.manager.publications;
+  const confirmWith = (preview, overrides) => ({ ...request, operationId: preview.operation_id, hash: preview.hash, ...overrides });
+  return { ...f, project, current, repo, writes, lookups, signers, roles, publication, pub, request, confirmWith };
+}
+
+test('publication offers only currently authorized snapshot repositories and writes the frozen download', async () => {
+  const f = await publicationSetup();
+  assert.equal(setup().manager.publications, null);
+  assert.equal(setup({ publication: { publish() {} } }).manager.publications, null);
+  const approved = sets(f, 'p1')[0];
+  assert.equal(approved.can_publish, true);
+  assert.deepEqual(approved.project, { id: 'p1', name: 'One' });
+  assert.equal(sets(f, 'p1', 'visitor')[0].can_publish, undefined);
+  // Later mutation cannot add a repository to the call's recorded scope.
+  f.project.repositories[0].id = 100;
+  f.current.repositories.push({ id: 100, name: 'new' });
+  assert.deepEqual(await f.pub.list(f.request), { status: 200, repositories: [{ id: '42', name: 'org/notes' }] });
+  assert.equal((await f.pub.preview({ ...f.request, repositoryId: undefined })).status, 409);
+  assert.equal((await f.pub.preview({ ...f.request, repositoryId: '100' })).status, 409);
+  const preview = await f.pub.preview(f.request);
+  const download = await f.manager.download(approved.id, 'p1');
+  assert.deepEqual([preview.repository_id, preview.repository, preview.visibility, preview.path, preview.markdown],
+    ['42', 'org/notes', 'private', 'standups/2026-11-27.md', download.body]);
+  assert.equal((await f.pub.confirm(f.confirmWith(preview, { hash: 'bad' }))).status, 409);
+  assert.equal((await f.pub.confirm(f.confirmWith(preview, { email: SECOND }))).status, 409);
+  assert.equal((await f.pub.confirm(f.confirmWith(preview, { projectId: 'foreign' }))).status, 404);
+  const confirmed = await f.pub.confirm(f.confirmWith(preview));
+  assert.deepEqual([confirmed.outcome, confirmed.pull_request_url], ['succeeded', PR_URL]);
+  assert.deepEqual(f.writes, [{ operation_id: preview.operation_id, repository_id: '42', path: preview.path,
+    content: download.body, content_sha256: createHash('sha256').update(download.body).digest('hex') }]);
+  assert.equal((await f.pub.confirm(f.confirmWith(preview))).status, 409);
+  assert.equal((await f.pub.preview(f.request)).status, 409);
+  assert.equal((await f.manager.download(approved.id, 'p1')).body, download.body);
+  assert.equal((await f.manager.discard(approved.id, OWNER, 'p1')).status, 200);
+  assert.equal((await f.manager.download(approved.id, 'p1')).status, 404);
+  assert.deepEqual(f.lines.filter(({ kind }) => kind === 'notes-publication').map(({ state }) => state), ['approved', 'succeeded']);
+  assert.doesNotMatch(JSON.stringify(f.lines), /Ship the thing|Write the plan|Sam|Friday/);
+});
+
+test('confirmation reserves the operation and path while the approval append is pending', async () => {
+  const waiting = deferred(), appending = deferred();
+  const f = await publicationSetup({ append: (row) => {
+    if (row.kind === 'notes-publication' && row.state === 'approved') {
+      appending.resolve();
+      return waiting.promise;
+    }
+  } });
+  const first = await f.pub.preview(f.request);
+  const second = await f.pub.preview({ ...f.request, email: SECOND });
+  f.clock.t += 1;
+  const laterSet = await ended(f, { project: f.project });
+  await approveFor(f, laterSet, OWNER, 'p1');
+  const third = await f.pub.preview({ ...f.request, setId: laterSet.id });
+  const confirming = f.pub.confirm(f.confirmWith(first));
+  await Promise.race([appending.promise, confirming.then(() => assert.fail('confirmation returned before audit append'))]);
+  assert.equal((await f.pub.confirm(f.confirmWith(first))).status, 409);
+  assert.equal((await f.pub.confirm(f.confirmWith(second, { email: SECOND }))).status, 409);
+  assert.equal((await f.pub.confirm(f.confirmWith(third, { setId: laterSet.id }))).status, 409);
+  assert.equal(f.writes.length, 0);
+  waiting.resolve();
+  assert.equal((await confirming).outcome, 'succeeded');
+  assert.equal(f.writes.length, 1);
+});
+
+test('a public destination needs permission and a visibility change invalidates the preview', async () => {
+  const f = await publicationSetup();
+  const first = await f.pub.preview(f.request);
+  f.repo.visibility = 'public';
+  assert.deepEqual(await f.pub.list(f.request), { status: 200, repositories: [] });
+  assert.equal((await f.pub.preview(f.request)).status, 409);
+  f.repo.publicAllowed = true;
+  assert.equal((await f.pub.confirm(f.confirmWith(first))).status, 409);
+  const fresh = await f.pub.preview(f.request);
+  assert.equal(fresh.visibility, 'public');
+  assert.equal((await f.pub.confirm(f.confirmWith(fresh))).outcome, 'succeeded');
+  assert.equal(f.writes.length, 1);
+});
+
+test('failed audit append, expired set, removed repository and revoked role all prevent dispatch', async (t) => {
+  for (const failure of ['disk', 'expiry', 'repo', 'role']) {
+    await t.test(failure, async () => {
+      let f;
+      f = await publicationSetup({ append: async (row) => {
+        if (row.kind !== 'notes-publication' || row.state !== 'approved') return;
+        if (failure === 'disk') throw new Error(KEY);
+        if (failure === 'expiry') await f.clock.advance(DAY);
+        if (failure === 'repo') f.current.repositories = [];
+        if (failure === 'role') f.signers.delete(OWNER);
+      } });
+      const preview = await f.pub.preview(f.request);
+      const response = await f.pub.confirm(f.confirmWith(preview));
+      assert.equal(response.outcome, failure === 'disk' ? 'refused' : 'no-write');
+      assert.equal(f.writes.length, 0);
+      assert.equal(f.lookups.length, 0);
+      assert.doesNotMatch(JSON.stringify(response), new RegExp(KEY));
+      if (failure === 'disk') assert.equal(f.record.notePublications().length, 0);
+    });
+  }
+});
+
+test('ambiguous dispatch blocks fresh and preexisting confirmations until status proves no write', async () => {
+  let status = 'pending';
+  const f = await publicationSetup({ publish: () => { throw new Error(KEY); }, status: () => ({ outcome: status }) });
+  const preview = await f.pub.preview(f.request);
+  const second = await f.pub.preview({ ...f.request, email: SECOND });
+  const request = f.confirmWith(preview);
+  const first = await f.pub.confirm(request);
+  assert.equal(first.outcome, 'unconfirmed');
+  assert.doesNotMatch(JSON.stringify(first), new RegExp(KEY));
+  assert.equal((await f.pub.status(request)).outcome, 'pending');
+  assert.equal((await f.pub.preview(f.request)).status, 409);
+  assert.equal((await f.pub.confirm(f.confirmWith(second, { email: SECOND }))).status, 409);
+  status = 'no-write';
+  assert.equal((await f.pub.status(request)).outcome, 'no-write');
+  assert.equal((await f.pub.confirm(f.confirmWith(second, { email: SECOND }))).status, 409);
+  assert.equal((await f.pub.confirm(request)).status, 409);
+  const fresh = await f.pub.preview(f.request);
+  assert.notEqual(fresh.operation_id, preview.operation_id);
+  assert.equal((await f.pub.confirm(f.confirmWith(fresh))).outcome, 'unconfirmed');
+  assert.equal(f.writes.length, 2);
+});
+
+test('postdispatch audit failure recovers by status after restart and expiry, with current access checks', async () => {
+  let fail = true;
+  const f = await publicationSetup({ append: (row) => {
+    if (fail && row.kind === 'notes-publication' && row.state === 'succeeded') throw new Error(KEY);
+  } });
+  const preview = await f.pub.preview(f.request);
+  const request = f.confirmWith(preview);
+  const response = await f.pub.confirm(request);
+  assert.equal(response.outcome, 'unconfirmed');
+  assert.equal(response.pull_request_url, undefined);
+  assert.equal(f.record.notePublications()[0].state, 'approved');
+  await f.clock.advance(DAY);
+  assert.equal((await f.manager.download(request.setId, 'p1')).status, 404);
+  const restarted = setup({ record: f.record, roles: f.roles, publication: f.publication }).manager.publications;
+  fail = false;
+  await restarted.recover();
+  assert.deepEqual(f.lookups, [{ request: { operation_id: preview.operation_id }, expected: {
+    repository_id: '42', path: preview.path, repository_url: REPO_URL, visibility: 'private',
+    content_sha256: f.writes[0].content_sha256 } }]);
+  assert.equal(f.writes.length, 1);
+  assert.equal((await restarted.status({ ...request, projectId: 'foreign' })).status, 404);
+  assert.equal((await restarted.status({ ...request, setId: 'foreign' })).status, 404);
+  assert.equal((await restarted.status({ ...request, repositoryId: 'foreign' })).status, 404);
+  f.signers.delete(OWNER);
+  assert.equal((await restarted.status(request)).status, 403);
+  const secondRequest = { ...request, email: SECOND };
+  assert.equal((await restarted.status(secondRequest)).pull_request_url, PR_URL);
+  f.current.repositories = [];
+  assert.equal((await restarted.status(secondRequest)).status, 403);
+  assert.equal(f.lookups.length, 1);
+});
+
+test('malformed success is unconfirmed and terminal conflict prevents another write', async () => {
+  const f = await publicationSetup({ publish: () => ({ outcome: 'succeeded' }), status: () => ({ outcome: 'conflict' }) });
+  const preview = await f.pub.preview(f.request);
+  const request = f.confirmWith(preview);
+  assert.equal((await f.pub.confirm(request)).outcome, 'unconfirmed');
+  assert.equal((await f.pub.status(request)).outcome, 'conflict');
+  assert.equal((await f.pub.preview(f.request)).status, 409);
+  assert.equal(f.writes.length, 1);
+});
+
+test('a lost reply reconciles a completed write by ID without revealing it after role removal', async () => {
+  let completed = false;
+  const checking = deferred(), finishCheck = deferred();
+  const f = await publicationSetup({
+    publish: () => { completed = true; throw new Error('reply lost'); },
+    status: async () => {
+      assert.equal(completed, true);
+      checking.resolve();
+      await finishCheck.promise;
+      return { outcome: 'succeeded', pull_request_url: PR_URL };
+    },
+  });
+  const preview = await f.pub.preview(f.request);
+  const request = f.confirmWith(preview);
+  assert.equal((await f.pub.confirm(request)).outcome, 'unconfirmed');
+  const checkingStatus = f.pub.status(request);
+  await Promise.race([checking.promise, checkingStatus.then(() => assert.fail('status returned before provider lookup'))]);
+  f.signers.delete(OWNER);
+  finishCheck.resolve();
+  const response = await checkingStatus;
+  assert.equal(response.status, 403);
+  assert.equal(response.pull_request_url, undefined);
+  assert.equal((await f.pub.status({ ...request, email: SECOND })).pull_request_url, PR_URL);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.lookups.length, 1);
 });

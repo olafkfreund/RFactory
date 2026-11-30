@@ -2,13 +2,14 @@
 
 const { randomUUID } = require('node:crypto');
 const { checkNote, sentence, headline, toMarkdown, notesHash } = require('@rfactory/core/src/notes.js');
+const { createPublications, repositoriesOf } = require('./notes-publication.js');
 
 const MAX_NOTES = 50;
 const KEEP = 24 * 60 * 60 * 1000;
 const reply = (status, text, extra) => ({ status, text, ...extra });
 const same = (a, b) => (a == null ? b == null : b != null && String(a) === String(b));
 
-function createNotesManager({ record, redactor, roles, actions, clock = globalThis }) {
+function createNotesManager({ record, redactor, roles, actions, publication = null, clock = globalThis }) {
   const now = () => (typeof clock.now === 'function' ? clock.now() : Date.now());
   const iso = () => new Date(now()).toISOString();
   const listeners = new Set();
@@ -17,6 +18,7 @@ function createNotesManager({ record, redactor, roles, actions, clock = globalTh
 
   const lower = (email) => String(email).toLowerCase();
   const isApprover = (email) => roles.has(email, 'approver');
+  const publications = createPublications({ publication, record, find, isApprover });
   const counts = (set) => Object.fromEntries(['decision', 'action', 'blocker', 'discussed']
     .map((kind) => [kind, set.notes.filter((note) => note.kind === kind).length]));
   const busy = (set) => set.proposals.some((p) => p.state === 'submitting' || p.state === 'pending');
@@ -61,6 +63,7 @@ function createNotesManager({ record, redactor, roles, actions, clock = globalTh
   function startCall(generation, { project = null, writable = false } = {}) {
     endCall();
     running = { id: randomUUID(), generation, project: project ? { id: project.id, name: project.name } : null,
+      repositories: repositoriesOf(project),
       writable: writable === true, intake: true, started_at: iso(), ended_at: null, state: 'open',
       notes: [], proposals: [], approved_by: null, frozen: null, hash: null };
   }
@@ -101,6 +104,7 @@ function createNotesManager({ record, redactor, roles, actions, clock = globalTh
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
+        if (publications && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && set.state === 'open' && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
           out.hash = notesHash({ text: out.markdown, setId: set.id, projectId: set.project?.id });
@@ -249,7 +253,7 @@ function createNotesManager({ record, redactor, roles, actions, clock = globalTh
   });
 
   return { startCall, closeIntake, endCall, note, count, headline: spoken, list, edit, remove, propose, approve,
-    discard, download, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+    discard, download, publications, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 }
 
 module.exports = { createNotesManager };
