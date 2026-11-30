@@ -1,7 +1,7 @@
 # Graph Report - RFactory-publish58  (2026-11-30)
 
 ## Corpus Check
-- 392 files · ~658,567 words
+- 392 files · ~658,577 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `8b7ff85a`
+- Built from commit: `669a70a8`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1355,10 +1355,10 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.07080200501253132 - nodes in this community are weakly interconnected._
 - **Why does `Steps` connect `createCallManager` to `createNotesManager`, `current`, `Steps`, `el`, `RFB`, `core/test/notes.test.js`, `Steps`, `server.js`, `wireProjectCall`, `createInvestigationManager`, `.expired`, `Steps`, `checkFacts`, `createHearing`, `Plan: project-aware calls, slice B (writes for every project)`, `state`, `web/test/actions.test.js`, `rfactory-auth.js`, `Steps`, `proxy.js`?**
-  _High betweenness centrality (0.079) - this node is a cross-community bridge._
+  _High betweenness centrality (0.078) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.10591133004926108 - nodes in this community are weakly interconnected._
 - **Why does `Steps` connect `Steps` to `Design`, `createCallManager`, `Steps`, `web/test/actions.test.js`, `rfactory-auth.js`, `Plan: an MCP server for agents, slice A: read RFactory with a read key`, `RFB`, `makeRedactor`, `@rfactory/core`, `agents.test.js`, `createInvestigationManager`, `loadScope`, `Steps`, `core/test/notes.test.js`, `rfactory-standup.js`, `Steps`, `server.js`, `state`?**
-  _High betweenness centrality (0.056) - this node is a cross-community bridge._
+  _High betweenness centrality (0.055) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
   _Cohesion score 0.055288461538461536 - nodes in this community are weakly interconnected._

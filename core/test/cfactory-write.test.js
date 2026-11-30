@@ -42,11 +42,13 @@ test('notes publication validates provider output without sending approval metad
     reply = { ...confirmed, ...fields };
     assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'unconfirmed' });
   }
-  reply = { outcome: 'no-write' };
-  assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'unconfirmed' });
-  reply.operation_id = operation_id;
-  assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'no-write' });
-  reply = { outcome: 'conflict', secret: content, pull_request_url: confirmed.pull_request_url };
+  for (const outcome of ['no-write', 'conflict', 'refused']) {
+    reply = { outcome };
+    assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'unconfirmed' });
+    reply.operation_id = operation_id;
+    assert.deepEqual(await sink.status({ operation_id }, expected), { outcome });
+  }
+  reply = { outcome: 'conflict', operation_id, secret: content, pull_request_url: confirmed.pull_request_url };
   assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'conflict' });
 });
 test('a stalled publication status returns unconfirmed by the timeout', async () => {

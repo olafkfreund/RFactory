@@ -159,7 +159,7 @@ function createNotesPublicationSink({ destination, publish, status, githubHost =
         request(),
         new Promise((_, reject) => { timer = setTimeout(reject, timeoutMs); }),
       ]);
-      if ((result?.operation_id !== undefined || ['succeeded', 'no-write'].includes(result?.outcome)) &&
+      if ((result?.operation_id !== undefined || ['succeeded', 'no-write', 'conflict', 'refused'].includes(result?.outcome)) &&
           result?.operation_id !== fields.operation_id) return uncertain();
       if (['pending', 'conflict', 'refused', 'unconfirmed', 'no-write'].includes(result?.outcome)) return { outcome: result.outcome };
       if (result?.outcome !== 'succeeded' || String(result.repository_id) !== fields.repository_id ||

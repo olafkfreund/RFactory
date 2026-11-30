@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1796027457.6835768,
-    "seen": 1796027532.239204,
-    "ast_hash": "7486ca5e2d5db42add2a719a25ea7b0c",
+    "mtime": 1796027632.2351134,
+    "seen": 1796027643.4598596,
+    "ast_hash": "3836c620c113381f7e84a7a365154c9f",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
@@ -204,9 +204,9 @@
     "semantic_hash": "d7818c2d6d80f9f19f5ed1d1f38d8e63"
   },
   "core/test/cfactory-write.test.js": {
-    "mtime": 1796027495.404665,
-    "seen": 1796027532.2392383,
-    "ast_hash": "3ed271dc5bf676b82791b18cd6364657",
+    "mtime": 1796027632.235335,
+    "seen": 1796027643.4598937,
+    "ast_hash": "3ef0b18be6e5c44a138894127ce230a6",
     "semantic_hash": ""
   },
   "core/test/cfactory.test.js": {
