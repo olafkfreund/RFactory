@@ -105,7 +105,7 @@ function toMarkdown(set, { approver, redactor }) {
     return `- ${escape(action)} ${escape(proposal.card_key || proposal.title || '')}: ${escape(proposal.state)}`;
   });
   blocks.push(`## Cards created or closed from the notes\n${proposals.length ? proposals.join('\n') : '- None'}`);
-  return `${blocks.join('\n\n')}\n`;
+  return `${blocks.join('\n\n')}\n`.toWellFormed();
 }
 
 function notesHash({ text, setId, projectId }) {
