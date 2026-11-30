@@ -1000,3 +1000,194 @@ test('Jira reply in Jira mode renders the five lists, Jira texts, no links, and 
     assert.equal(byId.summary.textContent, 'No summary (bad). The board above is still current.');
   }
 });
+
+test('notes repository publication: capability gate, explicit selection, preview, duplicate-click guard, outcomes, HTTPS link validation, and stale project guard', async (t) => {
+  const { doc, byId } = notesShim();
+  for (const id of [
+    'status', 'call-project', 'call-projects', 'call-join', 'call-leave', 'call-state-text', 'call-mic',
+    'call-voice', 'call-error', 'call-log', 'call-link', 'call-listen', 'project-info', 'run',
+    'actions', 'actions-pending', 'actions-history', 'actions-count', 'history',
+    'share', 'share-list', 'investigation', 'investigation-list', 'stale', 'summary-card',
+  ]) byId[id] = new Node('x');
+  const list = byId['notes-list'];
+  const hostile = '<img src=x onerror=alert(1)>';
+  const approvedBase = {
+    id: 'set-pub',
+    project: { id: 'proj-a', name: 'Alpha' },
+    started_at: '2026-11-29T09:00:00Z',
+    ended_at: '2026-11-29T09:30:00Z',
+    state: 'approved',
+    approved_by: 'approver@example.test',
+    notes: [],
+  };
+
+  const calls = [];
+  let notesResponse = { sets: [approvedBase], can_approve: true };
+  let confirmGate = null;
+  let confirmResult = { ok: true, status: 200, body: { outcome: 'unconfirmed', text: `Pending check ${hostile}` } };
+  let statusResult = { ok: true, status: 200, body: { outcome: 'succeeded', pull_request_url: 'https://github.com/org/repo/pull/42', text: 'PR #42 opened.' } };
+  let activeSlug = 'alpha';
+  let existingPublication;
+
+  const realFetch = global.fetch;
+  const realInterval = global.setInterval;
+  t.after(() => { global.fetch = realFetch; global.setInterval = realInterval; });
+  global.setInterval = () => 0;
+  global.fetch = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, method, headers: options.headers || null, body });
+    if (url === '/api/projects') return { ok: true, status: 200, json: async () => [{ id: 'proj-a', slug: 'alpha', name: 'Alpha', repositories: [{ path: 'org/repo' }] }, { id: 'proj-b', slug: 'beta', name: 'Beta', repositories: [{ path: 'org/other' }] }] };
+    if (url.startsWith('/api/projects/resolve')) {
+      return activeSlug === 'alpha'
+        ? { ok: true, status: 200, json: async () => ({ id: 'proj-a', slug: 'alpha', name: 'Alpha', repositories: [{ path: 'org/repo' }] }) }
+        : { ok: true, status: 200, json: async () => ({ id: 'proj-b', slug: 'beta', name: 'Beta', repositories: [{ path: 'org/other' }] }) };
+    }
+    if (url.startsWith('/api/standup')) return { ok: true, status: 200, json: async () => ({ ...base, items: [], unknown: [] }) };
+    if (url.startsWith('/api/review') || url.startsWith('/api/actions') || url.startsWith('/api/shares') || url.startsWith('/api/investigations')) {
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
+    if (url.startsWith('/api/notes?')) return { ok: true, status: 200, json: async () => notesResponse };
+    if (url.startsWith('/api/notes/set-pub/publication?')) {
+      return { ok: true, status: 200, json: async () => ({ repositories: [{ id: 'r1', name: 'org/repo' }, { id: 'r2', name: `org/second ${hostile}` }] }) };
+    }
+    if (url.startsWith('/api/notes/set-pub/publication/preview?')) {
+      if (existingPublication) return { ok: false, status: 409, json: async () => existingPublication };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          operation_id: `op-${body.repository_id}`,
+          repository_id: body.repository_id,
+          repository: body.repository_id === 'r1' ? 'org/repo' : `org/second ${hostile}`,
+          visibility: 'private',
+          path: 'standups/2026-11-29.md',
+          markdown: `# Standup ${hostile}`,
+          hash: `hash-${body.repository_id}`,
+        }),
+      };
+    }
+    if (url.startsWith('/api/notes/set-pub/publication/confirm?')) {
+      if (confirmGate) await confirmGate;
+      return { ok: confirmResult.ok, status: confirmResult.status, json: async () => confirmResult.body };
+    }
+    if (url.startsWith('/api/notes/set-pub/publication/status?')) {
+      return { ok: statusResult.ok, status: statusResult.status, json: async () => statusResult.body };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: 'not-found' }) };
+  };
+
+  await openPage(doc, { pathname: '/p/alpha' }, Promise.resolve({ projects: true }));
+
+  // Without can_publish:true, Repository publication is absent while Download and Discard remain
+  const btnTexts = () => list.all().filter((n) => n.tag === 'button').map((n) => n.textContent);
+  assert.ok(!btnTexts().includes('Repository publication'));
+  assert.ok(list.all().some((n) => n.tag === 'a' && n.textContent === 'Download' && n.attrs.href === '/api/notes/set-pub/download?project=proj-a'));
+  assert.ok(btnTexts().includes('Discard'));
+
+  // With can_publish:true, Repository publication appears and loads repositories on click
+  notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };
+  await loadNotes(doc);
+  assert.ok(btnTexts().includes('Repository publication'));
+  await list.all().find((n) => n.tag === 'button' && n.textContent === 'Repository publication').listeners.click();
+  assert.ok(calls.some((c) => c.method === 'GET' && c.url === '/api/notes/set-pub/publication?project=proj-a'));
+
+  const select = () => list.all().find((n) => n.tag === 'select');
+  const previewBtn = () => list.all().find((n) => n.tag === 'button' && n.textContent === 'Preview');
+  assert.equal(select().value, '');
+  assert.equal(previewBtn().disabled, true);
+
+  // Selecting r1 enables Preview; Preview posts with same-origin headers and renders destination fields + markdown as textContent
+  select().value = 'r1';
+  select().listeners.change();
+  assert.equal(previewBtn().disabled, false);
+  await previewBtn().listeners.click();
+  const previewCall = calls.findLast((c) => c.method === 'POST' && c.url.includes('/publication/preview'));
+  assert.deepEqual(previewCall, {
+    url: '/api/notes/set-pub/publication/preview?project=proj-a',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' },
+    body: { repository_id: 'r1' },
+  });
+  assert.ok(list.textContent.includes('Repository: org/repo'));
+  assert.ok(list.textContent.includes('Visibility: private'));
+  assert.ok(list.textContent.includes('Path: standups/2026-11-29.md'));
+  assert.ok(list.all().some((n) => n.tag === 'pre' && n.textContent === `# Standup ${hostile}`));
+  assert.ok(!list.all().some((n) => n.tag === 'img'));
+
+  // Changing destination clears the previous preview
+  select().value = 'r2';
+  select().listeners.change();
+  assert.ok(!list.all().some((n) => n.tag === 'button' && n.textContent === 'Confirm publication'));
+  await previewBtn().listeners.click();
+
+  // Duplicate clicks on Confirm publication while in-flight send only once
+  let releaseConfirm;
+  confirmGate = new Promise((r) => { releaseConfirm = r; });
+  const confirmBtn = list.all().find((n) => n.tag === 'button' && n.textContent === 'Confirm publication');
+  const p1 = confirmBtn.listeners.click();
+  const p2 = confirmBtn.listeners.click();
+  await loadNotes(doc); // The regular refresh must preserve the in-flight confirmation result.
+  releaseConfirm();
+  await Promise.all([p1, p2]);
+  confirmGate = null;
+  const confirmCalls = calls.filter((c) => c.url.includes('/publication/confirm'));
+  assert.equal(confirmCalls.length, 1);
+  assert.deepEqual(confirmCalls[0].body, { operation_id: 'op-r2', repository_id: 'r2', hash: 'hash-r2' });
+
+  // Unconfirmed shows Check status (no blind retry of confirm) and hostile text stays text; Check status uses ?operation_id=...&project=...
+  assert.ok(list.textContent.includes(`Pending check ${hostile}`));
+  assert.ok(!list.all().some((n) => n.tag === 'img'));
+  assert.ok(!list.all().some((n) => n.tag === 'button' && n.textContent === 'Confirm publication'));
+  const statusBtn = list.all().find((n) => n.tag === 'button' && n.textContent === 'Check status');
+  await statusBtn.listeners.click();
+  assert.ok(calls.some((c) => c.method === 'GET' && c.url === '/api/notes/set-pub/publication/status?operation_id=op-r2&project=proj-a'));
+  const prLink = list.all().find((n) => n.tag === 'a' && n.textContent === 'View pull request');
+  assert.equal(prLink.attrs.href, 'https://github.com/org/repo/pull/42');
+
+  // A fresh page rediscovers an earlier operation, then checks status without sending another confirmation.
+  existingPublication = { operation_id: 'op-r2', outcome: 'unconfirmed' };
+  const reopened = notesShim();
+  for (const id of Object.keys(byId)) reopened.byId[id] ||= new Node('x');
+  await openPage(reopened.doc, { pathname: '/p/alpha' }, Promise.resolve({ projects: true }));
+  const onReopened = (text) => reopened.byId['notes-list'].all().find((n) => n.tag === 'button' && n.textContent === text);
+  await onReopened('Repository publication').listeners.click();
+  const reopenedSelect = reopened.byId['notes-list'].all().find((n) => n.tag === 'select');
+  reopenedSelect.value = 'r2';
+  reopenedSelect.listeners.change();
+  await onReopened('Preview').listeners.click();
+  await onReopened('Check status').listeners.click();
+  assert.equal(calls.at(-1).url, '/api/notes/set-pub/publication/status?operation_id=op-r2&project=proj-a');
+  assert.equal(calls.filter((c) => c.url.includes('/publication/confirm')).length, 1);
+  existingPublication = null;
+
+  // Non-HTTPS or unsafe pull_request_url is never turned into a link; conflict/refused/no-write render plain text without links
+  for (const [outcome, url, expectedText] of [
+    ['succeeded', 'javascript:alert(1)', 'Done'],
+    ['succeeded', 'http://github.com/org/repo/pull/1', 'Done'],
+    ['conflict', 'https://github.com/org/repo/pull/99', `Already exists ${hostile}`],
+    ['refused', undefined, 'Not allowed'],
+    ['no-write', undefined, 'No write'],
+  ]) {
+    select().value = 'r1';
+    select().listeners.change();
+    await previewBtn().listeners.click();
+    confirmResult = { ok: outcome === 'succeeded', status: outcome === 'succeeded' ? 200 : 409, body: { outcome, pull_request_url: url, text: expectedText } };
+    await list.all().find((n) => n.tag === 'button' && n.textContent === 'Confirm publication').listeners.click();
+    assert.ok(list.textContent.includes(expectedText));
+    assert.ok(!list.all().some((n) => n.tag === 'a' && n.textContent === 'View pull request'));
+    assert.ok(!list.all().some((n) => n.tag === 'img'));
+  }
+
+  // Stale project click: capture button under proj-a, switch doc to proj-b, click stale button -> never sends under proj-b
+  select().value = 'r1';
+  select().listeners.change();
+  await previewBtn().listeners.click();
+  const staleConfirmBtn = list.all().find((n) => n.tag === 'button' && n.textContent === 'Confirm publication');
+  activeSlug = 'beta';
+  notesResponse = { sets: [], can_approve: true };
+  await openPage(doc, { pathname: '/p/beta' }, Promise.resolve({ projects: true }));
+  const beforeCount = calls.length;
+  await staleConfirmBtn.listeners.click();
+  assert.equal(calls.length, beforeCount);
+});

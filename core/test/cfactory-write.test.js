@@ -2,13 +2,62 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createCfactoryWriter } = require('../src/sinks/cfactory-write.js');
+const { createCfactoryWriter, createNotesPublicationSink } = require('../src/sinks/cfactory-write.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const KEY = `cfk_${'A'.repeat(24)}`;
+
+test('notes publication validates provider output without sending approval metadata or exposing provider errors', async () => {
+  const content = '# Approved notes\n';
+  const content_sha256 = createHash('sha256').update(content).digest('hex');
+  const operation_id = '32d7e481-ee2f-4091-b362-0eeb6d44afb3';
+  const input = { operation_id, repository_id: '2', path: 'standups/2026-11-29.md', content, content_sha256 };
+  const repository_url = 'https://github.com/example/project';
+  const confirmed = { outcome: 'succeeded', operation_id, repository_id: 2, github_repository_id: 29, path: input.path, content_sha256,
+    pull_request_number: 42, pull_request_url: `${repository_url}/pull/42` };
+  const calls = [];
+  let reply = confirmed;
+  const sink = createNotesPublicationSink({
+    destination: async () => ({ id: 2, url: repository_url, visibility: 'private' }),
+    publish: async (body) => { calls.push(body); return reply; },
+    status: async (body) => { calls.push(body); return reply; },
+  });
+  const expected = { operation_id, repository_id: input.repository_id, github_repository_id: 29, path: input.path, content_sha256, repository_url };
+  assert.deepEqual(await sink.destination({ projectId: 'fixture', repositoryId: '2' }),
+    { id: '2', name: 'example/project', url: repository_url, visibility: 'private', publicAllowed: false });
+  assert.equal(await sink.destination({ projectId: 'fixture', repositoryId: 'foreign' }), null);
+  assert.equal((await sink.publish({ ...input, content: 'changed' }, expected)).outcome, 'refused');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await sink.publish(input, expected), { outcome: 'succeeded', pull_request_url: confirmed.pull_request_url });
+  assert.deepEqual(calls.at(-1), input);
+  assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'succeeded', pull_request_url: confirmed.pull_request_url });
+  assert.deepEqual(calls.at(-1), { operation_id });
+  for (const fields of [{ repository_id: 3 }, { github_repository_id: 30 }, { github_repository_id: undefined }, { path: 'standups/2026-11-30.md' }, { content_sha256: 'changed' },
+    { pull_request_number: 43 }, { pull_request_url: 'https://github.com/other/project/pull/42' },
+    { pull_request_url: 'https://github.com@other.example/example/project/pull/42' }]) {
+    reply = { ...confirmed, ...fields };
+    assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'unconfirmed' });
+  }
+  for (const outcome of ['no-write', 'conflict', 'refused']) {
+    reply = { outcome };
+    assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'unconfirmed' });
+    reply.operation_id = operation_id;
+    assert.deepEqual(await sink.status({ operation_id }, expected), { outcome });
+  }
+  reply = { outcome: 'conflict', operation_id, secret: content, pull_request_url: confirmed.pull_request_url };
+  assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'conflict' });
+});
+test('a stalled publication status returns unconfirmed by the timeout', async () => {
+  const sink = createNotesPublicationSink({
+    destination() {}, publish() {}, status: () => new Promise(() => {}), timeoutMs: 5,
+  });
+  assert.deepEqual(await sink.status({ operation_id: 'fixture' }), { outcome: 'unconfirmed' });
+});
+
 // CFactory cards.py:330-356 defines the bare Card model; mcp.py:1145-1167 returns model_dump(mode="json") for create/update/move/reprioritise.
 const card = { card_key: 'FCT-9', tenant_id: 'tenant', title: 'Fix build', description: null,
   acceptance_criteria: [], status: 'ready', priority: 10, tier: 'low', assignee: null,

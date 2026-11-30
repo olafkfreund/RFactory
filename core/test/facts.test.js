@@ -148,3 +148,13 @@ test('Jira evidence stays separate from Factory cards on key collisions', () => 
   assert.equal(check('1 blocked.'), '1 blocked.');
   assert.equal(check('1 done.'), refused);
 });
+
+test('captions emit one refusal even after a snapshot-only first pass', () => {
+  const raw = '#99 is done. #3 is blocked. #98 is done.\n#1 is done.';
+  const firstPass = checked(raw);
+  assert.deepEqual(checkFactsDetailed(raw, snapshot, { dedupeRefusals: false }),
+    { text: `${refused} #3 is blocked. ${refused}\n#1 is done.`, cut: true });
+  const expected = `${refused} #3 is blocked.\n#1 is done.`;
+  assert.deepEqual(checkFactsDetailed(raw, snapshot, { dedupeRefusals: true }), { text: expected, cut: true });
+  assert.equal(checkFacts(firstPass, snapshot, { dedupeRefusals: true }), expected);
+});

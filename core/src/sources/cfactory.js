@@ -308,4 +308,4 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
   };
 }
 
-module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, FAILED };
+module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, FAILED, boundedFetch };
