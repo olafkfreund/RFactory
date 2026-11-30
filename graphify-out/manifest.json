@@ -168,15 +168,15 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1796027632.2351134,
-    "seen": 1796027643.4598596,
-    "ast_hash": "3836c620c113381f7e84a7a365154c9f",
+    "mtime": 1796032794.1333911,
+    "seen": 1796032856.1447546,
+    "ast_hash": "ebfb43d62f4f48cd1c737ac177e1b8ac",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
-    "mtime": 1795961380.7648458,
-    "seen": 1796027279.6073086,
-    "ast_hash": "ae4ef79e180b79b01673b8182c61dd9b",
+    "mtime": 1796032326.1592643,
+    "seen": 1796032611.2400546,
+    "ast_hash": "3785c844495d927681404476d19c3072",
     "semantic_hash": ""
   },
   "core/src/sources/github.js": {
@@ -204,9 +204,9 @@
     "semantic_hash": "d7818c2d6d80f9f19f5ed1d1f38d8e63"
   },
   "core/test/cfactory-write.test.js": {
-    "mtime": 1796027632.235335,
-    "seen": 1796027643.4598937,
-    "ast_hash": "3ef0b18be6e5c44a138894127ce230a6",
+    "mtime": 1796032824.8517194,
+    "seen": 1796032856.1447983,
+    "ast_hash": "7aab12a8a3ad6b5ff05d67c951656e90",
     "semantic_hash": ""
   },
   "core/test/cfactory.test.js": {
@@ -846,9 +846,9 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1796027457.6840594,
-    "seen": 1796027532.2397385,
-    "ast_hash": "3bc2b0196e453c0ae8ba2f94dd10615a",
+    "mtime": 1796032794.133843,
+    "seen": 1796032856.145452,
+    "ast_hash": "7e04ba3092d6c0de4cc903c457c9e548",
     "semantic_hash": ""
   },
   "web/share-desktop.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1796027507.2783012,
-    "seen": 1796027532.2397876,
-    "ast_hash": "62e03e064c54954391d6d9b5b5df6087",
+    "mtime": 1796032824.8555996,
+    "seen": 1796032856.1455243,
+    "ast_hash": "0f4e0085476fe14117b26d6a61888e4c",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -3066,9 +3066,9 @@
     "semantic_hash": ""
   },
   "core/src/notes.js": {
-    "mtime": 1795961380.7648458,
-    "seen": 1796027279.6072752,
-    "ast_hash": "5f6c807eb9aebcf28a43ca5052e07b2b",
+    "mtime": 1796032326.1602645,
+    "seen": 1796032611.2400298,
+    "ast_hash": "ce1537a511d4bb68702da4afaa72875f",
     "semantic_hash": ""
   },
   "core/test/notes.test.js": {
@@ -3078,15 +3078,15 @@
     "semantic_hash": ""
   },
   "web/notes.js": {
-    "mtime": 1796026982.8867657,
-    "seen": 1796027279.6078813,
-    "ast_hash": "769a21c9b761b76ccc623c233b179534",
+    "mtime": 1796032359.4017627,
+    "seen": 1796032611.240392,
+    "ast_hash": "9b3acfa5ec5d2f65356e0dd91ffc724f",
     "semantic_hash": ""
   },
   "web/test/notes.test.js": {
-    "mtime": 1796027283.192452,
-    "seen": 1796027398.4749415,
-    "ast_hash": "5d0f3777e339a3c53839b88c2367a341",
+    "mtime": 1796032447.6727934,
+    "seen": 1796032611.2405918,
+    "ast_hash": "27d000c7602c1d11fbf8a5d70654e49b",
     "semantic_hash": ""
   },
   "core/src/brains/claude-note-system-prompt.txt": {
@@ -3342,9 +3342,9 @@
     "semantic_hash": ""
   },
   "web/notes-publication.js": {
-    "mtime": 1796027457.6838124,
-    "seen": 1796027532.239578,
-    "ast_hash": "bb167be3ae74f520a3ad072e2c24f1fa",
+    "mtime": 1796032794.133605,
+    "seen": 1796032856.1452265,
+    "ast_hash": "5e1cfcc310cbd81d3ee0b6af962124a9",
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
@@ -3372,9 +3372,9 @@
     "semantic_hash": ""
   },
   "plan/2026-11-29-58-publish-approved-notes.md": {
-    "mtime": 1796027507.2786157,
-    "seen": 1796027532.2403443,
-    "ast_hash": "ffa2db7fdfe91167653e06dc03e9f7a2",
+    "mtime": 1796032794.1354165,
+    "seen": 1796032856.1463356,
+    "ast_hash": "31f9a2a359449664cc9ad87b71b8f948",
     "semantic_hash": ""
   },
   "spec/2026-11-28-25-user-operator-guide.md": {

@@ -39,6 +39,7 @@ function createPublications({ publication, record, find, isApprover }) {
   if (!['destination', 'publish', 'status'].every((key) => typeof publication?.[key] === 'function') ||
       typeof record?.notePublications !== 'function') return null;
   const previews = new WeakMap();
+  const canPublish = publication.canPublish !== false;
   const active = new Set();
   const rows = () => record.notePublications();
   const pathKey = (repositoryId, path) => JSON.stringify([repositoryId, path]);
@@ -66,6 +67,7 @@ function createPublications({ publication, record, find, isApprover }) {
   }
 
   async function list(request) {
+    if (!canPublish) return MISSING;
     const checked = setFor(request);
     if (!checked.set) return checked;
     const allowed = await current(request);
@@ -89,6 +91,7 @@ function createPublications({ publication, record, find, isApprover }) {
   }
 
   async function preview(request) {
+    if (!canPublish) return MISSING;
     const checked = setFor(request);
     if (!checked.set) return checked;
     const { set } = checked;
@@ -103,6 +106,7 @@ function createPublications({ publication, record, find, isApprover }) {
     if (active.has(pathKey(repositoryId, path))) return BUSY;
     const entry = { kind: KIND, id: randomUUID(), set_id: set.id, project_id: String(set.project.id),
       by: String(request.email).toLowerCase(), repository_id: repositoryId, repository_url: repo.url,
+      ...(repo.github_repository_id === undefined ? {} : { github_repository_id: repo.github_repository_id }),
       visibility: repo.visibility, path, content_sha256: sha256(set.frozen), previous: history.at(-1)?.id ?? null };
     entry.hash = sha256(JSON.stringify(entry));
     if (!previews.has(set)) previews.set(set, new Map());
@@ -128,12 +132,14 @@ function createPublications({ publication, record, find, isApprover }) {
     return result(state, link);
   }
 
-  const matching = (entry, repo) => repo?.visibility === entry.visibility && repo.url === entry.repository_url;
+  const matching = (entry, repo) => repo && repo.visibility === entry.visibility && repo.url === entry.repository_url &&
+    repo.github_repository_id === entry.github_repository_id;
 
   async function canRead(request, entry) {
     if (!isApprover(request.email)) return false;
     const repo = await destination(request, entry.repository_id);
-    return repo?.url === entry.repository_url &&
+    return repo?.url === entry.repository_url && repo.visibility === entry.visibility &&
+      (entry.github_repository_id === undefined || repo.github_repository_id === entry.github_repository_id) &&
       (await current(request)).some(({ id }) => id === entry.repository_id) && isApprover(request.email);
   }
 
@@ -144,6 +150,7 @@ function createPublications({ publication, record, find, isApprover }) {
   }
 
   async function confirm(request) {
+    if (!canPublish) return MISSING;
     const checked = setFor(request);
     if (!checked.set) return checked;
     const { set } = checked;
@@ -168,10 +175,11 @@ function createPublications({ publication, record, find, isApprover }) {
       if (!matching(entry, await eligible(request, set, repositoryId))) {
         return await recordResult({ ...entry, state: 'approved' }, () => ({ outcome: 'no-write' }));
       }
+      const { project_id, github_repository_id, repository_url, visibility } = entry;
       const response = await recordResult({ ...entry, state: 'approved' }, () => publication.publish({
         operation_id: entry.id, repository_id: repositoryId, path: entry.path,
         content: set.frozen, content_sha256: entry.content_sha256,
-      }, { repository_url: entry.repository_url }));
+      }, { project_id, github_repository_id, repository_url, visibility }));
       return await canRead(request, entry) ? response : result('unconfirmed');
     } finally {
       active.delete(claim);
@@ -183,9 +191,10 @@ function createPublications({ publication, record, find, isApprover }) {
     if (active.has(claim)) return result(entry.state);
     active.add(claim);
     try {
-      const { id, repository_id, path, repository_url, visibility, content_sha256 } = entry;
+      const { id, repository_id, path, repository_url, github_repository_id, visibility, content_sha256 } = entry;
       return await recordResult(entry, () => publication.status({ operation_id: id },
-        { repository_id, path, repository_url, visibility, content_sha256 }));
+        { repository_id, path, repository_url, visibility, content_sha256,
+          ...(github_repository_id === undefined ? {} : { github_repository_id }) }));
     } finally {
       active.delete(claim);
     }
@@ -215,7 +224,7 @@ function createPublications({ publication, record, find, isApprover }) {
     }
   }
 
-  return { list, preview, confirm, status, recover };
+  return { canPublish, list, preview, confirm, status, recover };
 }
 
 module.exports = { createPublications, repositoriesOf };

@@ -450,7 +450,10 @@ function refuseJiraEnv(env) {
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, notesPublication = null, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, notesPublication = null,
+  notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
+  if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
+    throw new Error('notes-publication-mode');
   let actions = null, shares = null, investigations = null, notes = null;
   if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
   const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
@@ -472,8 +475,16 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   }
   if (scope.notes_enabled) {
     if (typeof brain?.note !== 'function') throw new Error('notes-need-brain');
-    // The normal entry point supplies no publication provider until the upstream capability is verified.
-    const publication = notesPublication && require('@rfactory/core/src/sinks/cfactory-write.js').createNotesPublicationSink(notesPublication);
+    const { createCfactoryNotesPublication, createNotesPublicationSink } = require('@rfactory/core/src/sinks/cfactory-write.js');
+    let publication = null;
+    if (notesPublication) publication = createNotesPublicationSink(notesPublication);
+    else if (notesPublicationMode === 'on' || notesPublicationMode === 'drain') {
+      const { kind, mcp_url, notes_publication_key_file, key_file, write_key_file } = scope.source;
+      if (kind !== 'cfactory' || !scope.projects)
+        throw new Error('notes-publication-scope');
+      publication = createCfactoryNotesPublication({ mcpUrl: mcp_url, notesKeyFile: notes_publication_key_file,
+        redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
+    }
     notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }

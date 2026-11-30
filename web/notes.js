@@ -104,7 +104,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
-        if (publications && approver && set.state === 'approved') out.can_publish = true;
+        if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && set.state === 'open' && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
           out.hash = notesHash({ text: out.markdown, setId: set.id, projectId: set.project?.id });

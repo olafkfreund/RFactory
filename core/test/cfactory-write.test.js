@@ -17,7 +17,7 @@ test('notes publication validates provider output without sending approval metad
   const operation_id = '32d7e481-ee2f-4091-b362-0eeb6d44afb3';
   const input = { operation_id, repository_id: '2', path: 'standups/2026-11-29.md', content, content_sha256 };
   const repository_url = 'https://github.com/example/project';
-  const confirmed = { outcome: 'succeeded', operation_id, repository_id: 2, path: input.path, content_sha256,
+  const confirmed = { outcome: 'succeeded', operation_id, repository_id: 2, github_repository_id: 29, path: input.path, content_sha256,
     pull_request_number: 42, pull_request_url: `${repository_url}/pull/42` };
   const calls = [];
   let reply = confirmed;
@@ -26,7 +26,7 @@ test('notes publication validates provider output without sending approval metad
     publish: async (body) => { calls.push(body); return reply; },
     status: async (body) => { calls.push(body); return reply; },
   });
-  const expected = { operation_id, repository_id: input.repository_id, path: input.path, content_sha256, repository_url };
+  const expected = { operation_id, repository_id: input.repository_id, github_repository_id: 29, path: input.path, content_sha256, repository_url };
   assert.deepEqual(await sink.destination({ projectId: 'fixture', repositoryId: '2' }),
     { id: '2', name: 'example/project', url: repository_url, visibility: 'private', publicAllowed: false });
   assert.equal(await sink.destination({ projectId: 'fixture', repositoryId: 'foreign' }), null);
@@ -36,7 +36,7 @@ test('notes publication validates provider output without sending approval metad
   assert.deepEqual(calls.at(-1), input);
   assert.deepEqual(await sink.status({ operation_id }, expected), { outcome: 'succeeded', pull_request_url: confirmed.pull_request_url });
   assert.deepEqual(calls.at(-1), { operation_id });
-  for (const fields of [{ repository_id: 3 }, { path: 'standups/2026-11-30.md' }, { content_sha256: 'changed' },
+  for (const fields of [{ repository_id: 3 }, { github_repository_id: 30 }, { github_repository_id: undefined }, { path: 'standups/2026-11-30.md' }, { content_sha256: 'changed' },
     { pull_request_number: 43 }, { pull_request_url: 'https://github.com/other/project/pull/42' },
     { pull_request_url: 'https://github.com@other.example/example/project/pull/42' }]) {
     reply = { ...confirmed, ...fields };

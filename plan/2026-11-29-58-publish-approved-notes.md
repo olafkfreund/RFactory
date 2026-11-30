@@ -44,3 +44,9 @@ Run `npm --prefix core test` and `npm --prefix web test` with the existing Chrom
 ## Rollback
 
 Disable the publication capability and leave page approval and download available. Preserve read-only status reconciliation and the audit metadata for writes already requested. Existing branches and pull requests remain subject to normal repository review. Revert the application changes through the normal release approval once no pending operation requires the new reconciliation code.
+
+## Deviations
+
+- Steps 2–4 supply CFactory #601's final MCP contract through the existing authenticated client. Approval now binds the immutable GitHub repository ID along with the CFactory repository row ID, canonical URL, project and visibility. Normalize malformed surrogate pairs before freezing Markdown so the preview, download and CFactory request encode the same UTF-8 bytes.
+- Step 6 adds the opt-in `RFACTORY_NOTES_PUBLICATION=on` and a dedicated `source.notes_publication_key_file` with mode `0600`. The key needs CFactory's `notes_read` and `notes_write` scopes. `drain` stops new confirmations and keeps status available with `notes_read`. The deployed configuration and isolated live acceptance are still pending.
+- Success must echo the immutable GitHub ID when the approval recorded one. Older rows without that ID remain queryable through CFactory's own operation binding after RFactory rechecks the repository row, URL, visibility and approver. Drain mode offers read-only startup reconciliation and status by a known ID.

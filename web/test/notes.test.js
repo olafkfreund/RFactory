@@ -444,7 +444,8 @@ async function publicationSetup(options = {}) {
   const publication = {
     destination: async ({ projectId, repositoryId }) => projectId === 'p1' && repositoryId === '42' ? { ...repo } : null,
     publish: async (request, expected) => {
-      assert.deepEqual(expected, { repository_url: REPO_URL });
+      assert.deepEqual(expected, { project_id: 'p1', github_repository_id: repo.github_repository_id,
+        repository_url: REPO_URL, visibility: repo.visibility });
       writes.push(request);
       return options.publish ? options.publish(request) : { outcome: 'succeeded', pull_request_url: PR_URL };
     },
@@ -537,8 +538,8 @@ test('a public destination needs permission and a visibility change invalidates 
   assert.equal(f.writes.length, 1);
 });
 
-test('failed audit append, expired set, removed repository and revoked role all prevent dispatch', async (t) => {
-  for (const failure of ['disk', 'expiry', 'repo', 'role']) {
+test('failed audit append, expiry, repository changes and revoked role all prevent dispatch', async (t) => {
+  for (const failure of ['disk', 'expiry', 'repo', 'github-id', 'role']) {
     await t.test(failure, async () => {
       let f;
       f = await publicationSetup({ append: async (row) => {
@@ -546,8 +547,10 @@ test('failed audit append, expired set, removed repository and revoked role all 
         if (failure === 'disk') throw new Error(KEY);
         if (failure === 'expiry') await f.clock.advance(DAY);
         if (failure === 'repo') f.current.repositories = [];
+        if (failure === 'github-id') f.repo.github_repository_id = 11;
         if (failure === 'role') f.signers.delete(OWNER);
       } });
+      if (failure === 'github-id') f.repo.github_repository_id = 10;
       const preview = await f.pub.preview(f.request);
       const response = await f.pub.confirm(f.confirmWith(preview));
       assert.equal(response.outcome, failure === 'disk' ? 'refused' : 'no-write');
