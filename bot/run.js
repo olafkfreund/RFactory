@@ -53,7 +53,9 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   const ac = new AbortController();
   const handles = new Set();
   let call = null, host = null, bridge = null, dir = null, timer = null, pollTimer = null, retryTimer = null, joinWait = null;
-  let leftTimer = null, rosterTimer = null, noAudioTimer = null, noticeTimer = null, closing = false, heardPcm = false, segment = 0;
+  let leftTimer = null, rosterTimer = null, noAudioTimer = null, noticeTimer = null, captionsDialogTimer = null;
+  let captionsDialogVisibleAt = null;
+  let closing = false, heardPcm = false, segment = 0;
   let holdChat = false, chatSent = false, captionsKnown = false;
   let avatarPage = null, displayReady = false, pairingUpdate = Promise.resolve();
   const gates = new Map(), playback = [], lastSpeech = new Map(), recent = new Map();
@@ -187,6 +189,28 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
       }
     } catch { /* page busy or navigating: check again */ }
     if (!closing) leftTimer = d.clock.setTimeout(watchLeft, 4000);
+  }
+
+  // shortcut: uses the provider's private page until its post-admission sweep can handle this in captions mode.
+  async function watchCaptionsDialog() {
+    if (closing) return;
+    const page = call?._inner?.page;
+    try {
+      if (page) {
+        const close = page.locator('[role="dialog"]:visible').filter({ hasText: /captions and translation/i })
+          .getByRole('button', { name: /^(close|dismiss)( (dialog|captions and translation))?$/i }).first();
+        if (await close.isVisible()) {
+          // Give the provider time to toggle captions through this same popup.
+          const now = d.clock.now();
+          captionsDialogVisibleAt ??= now;
+          if (!closing && now - captionsDialogVisibleAt >= 2500) {
+            await close.click({ timeout: 1000 });
+            captionsDialogVisibleAt = null;
+          }
+        } else captionsDialogVisibleAt = null;
+      }
+    } catch { captionsDialogVisibleAt = null; }
+    if (!closing) captionsDialogTimer = d.clock.setTimeout(watchCaptionsDialog, 1000);
   }
 
   async function pollRoster() {
@@ -332,6 +356,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     if (leftTimer) d.clock.clearTimeout(leftTimer);
     if (noAudioTimer) d.clock.clearTimeout(noAudioTimer);
     if (noticeTimer) d.clock.clearTimeout(noticeTimer);
+    if (captionsDialogTimer) d.clock.clearTimeout(captionsDialogTimer);
     stopping = Promise.resolve().then(async () => {
       if (code) exitCode = code;
       stopStarted = Date.now();
@@ -489,17 +514,39 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     return stop;
   }
 
+  function watchJoinClick(context, report) {
+    const onConsole = (message) => {
+      const page = message.page();
+      if (closing || message.type() !== 'log' || !page || page !== context.pages()[0] ||
+          !page.url().startsWith('https://meet.google.com/')) return;
+      const text = message.text();
+      // The pinned provider logs regular joins just before dispatch, and recording consent just after.
+      if (text.startsWith('[electron-meet] Clicking join: ') || text === '[rfactory] guest join click' ||
+          text === '[electron-meet] Accepted call-recording disclosure (clicked "Join now") — recording/transcription consented on the user\'s behalf') {
+        context.off('console', onConsole);
+        report();
+      }
+    };
+    context.on('console', onConsole);
+    return () => context.off('console', onConsole);
+  }
+
   async function start(link) {
+    const timing = link.startsWith('https://meet.google.com/') ? d.startupTiming : null;
     const deadline = d.clock.now() + 300000;
     let prev = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
+      if (attempt > 1) timing?.('retry', attempt);
       try {
         const join = d.join || require('@vibeconferencing/calls').join;
         const playwrightHost = d.playwrightHost || require('@vibeconferencing/calls/hosts/playwright').playwrightHost;
         dir = await d.mkdtemp(path.join(os.tmpdir(), 'rfactory-bot-'));
         if (closing) return;
+        timing?.('chrome-start', attempt);
         host = await playwrightHost({ userDataDir: dir, ...(env.CHROME_PATH ? { executablePath: env.CHROME_PATH } : {}) });
         if (closing) return;
+        timing?.('browser-ready', attempt);
+        const stopClickObserver = timing && watchJoinClick(host.context, () => timing('join-click', attempt));
         const stopGuestHelper = link.startsWith('https://meet.google.com/') ? guestHelper(host.context.pages()[0], ac.signal) : () => {};
         try {
           if (audio) bridge = await d.installSttBridge(host, { onAudio, log });
@@ -511,11 +558,18 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
             name: BOT_NAME, host, timeoutMs: remaining, signal: ac.signal,
             onState: (s) => { if (s === 'joining' || s === 'lobby') sendState(s); },
           });
-        } finally { stopGuestHelper(); }
+        } finally {
+          stopGuestHelper();
+          stopClickObserver?.();
+        }
         if (closing) return;
+        timing?.('admitted', attempt);
         break;
       } catch (e) {
         if (closing) return;
+        const code = failureCode(e);
+        timing?.(code === 'denied' || code === 'blocked-by-admin' ? 'refused'
+          : code === 'timeout' || code === 'lobby-timeout' ? 'timeout' : 'join-error', attempt);
         const wait = attempt === 1 ? 15000 : 45000;
         const retrying = failureCode(e) === 'denied' && attempt < 3 && deadline - d.clock.now() - 2000 - wait >= 60000;
         await failureReport(e, attempt, retrying);
@@ -544,6 +598,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
       }
       // registered before the 'heard' forwarder, so "captions on" reaches the manager before the caption itself
       call.once('caption', () => { if (!captionsKnown) captions(true); }); // an explicit state from the library wins
+      watchCaptionsDialog();
     }
     if (!audio) call.on('caption', (t) => send({ type: 'heard', id: t.id, speaker: t.speaker, text: t.text, final: t.final }));
     call.on('state', (s) => { if (TERMINAL.includes(s)) { sendState(s); stop(`state ${s}`, s === 'error' ? 1 : 0); } });

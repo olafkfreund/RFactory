@@ -10,7 +10,7 @@ const { platformOf } = require('./vm-call.js');
 const { toWhisperLanguage } = require('../core/src/stt-languages.js');
 const { toSpeech } = require('@rfactory/core/src/call/speech.js');
 const { checkFacts, checkFactsDetailed } = require('@rfactory/core/src/facts.js');
-const { FACTORY, GITHUB } = require('@rfactory/core/src/lookups.js');
+const { FACTORY, GITHUB, JIRA } = require('@rfactory/core/src/lookups.js');
 const { summarise } = require('@rfactory/core/src/items.js');
 const { buildStandup, speakStandupHeadline } = require('@rfactory/core/src/standup.js');
 const { createShareDesktop } = require('./share-desktop.js');
@@ -30,11 +30,14 @@ const usd = (n) => Math.round(n * 1e6) / 1e6;
 const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
+const firstSentences = (text, count) => text.split(/(?<=[.!?])\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
-function spoken(text, sentences = 3) {
+function spoken(text, jiraBound) {
+  if (jiraBound) text = text.replace(/\b(Jira(?: issue)?) ([A-Z][A-Z0-9_]*_[A-Z0-9_]*)-(\d+)\b/gi,
+      (_, label, project, number) => `${label} ${[...project].map((c) => c === '_' ? 'underscore' : c).join(' ')} ${number}`);
   const plain = String(text).replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim();
-  return plain.split(/(?<=[.!?])\s+/).slice(0, sentences).join(' ');
+  return firstSentences(plain, 3);
 }
 
 // what the turn delivered, one entry per card, issue, PR or file
@@ -42,7 +45,7 @@ function sourcesOf(reads) {
   const sources = new Map();
   for (const { ok, kind, ref, title, repo } of reads) {
     if (!ok) continue;
-    for (const one of (kind === 'card' ? String(ref).split(',') : [String(ref)]).filter(Boolean)) { // find_cards: 'FCT-1,FCT-4'; a file name may hold a comma
+    for (const one of (kind === 'card' || kind === 'jira' ? String(ref).split(',') : [String(ref)]).filter(Boolean)) { // find_cards / jira_list: 'FCT-1,FCT-4'; a file name may hold a comma
       const key = `${kind}:${repo || ''}:${one}`;
       if (!sources.get(key)?.title) sources.set(key, { kind, ref: one, title, ...(repo ? { repo } : {}) });
     }
@@ -331,7 +334,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const controller = new AbortController();
     const { signal } = controller;
     const ctx = { project: c.project, ...(c.lookups ? { lookups: c.lookups } : {}), deadline, controller, signal,
-      tools: [...FACTORY, ...(c.project?.github || c.project?.githubs?.length ? GITHUB : [])],
+      tools: [...FACTORY, ...(c.project?.github || c.project?.githubs?.length ? GITHUB : []),
+        ...(c.project?.jira?.projects?.length ? JIRA : [])],
       rounds: 0, roundLimited: false, commit: null, reads: [] };
     const token = endpoint.register(ctx);
     c.lookupTurn = ctx;
@@ -386,9 +390,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           cost = result.cost ?? cost;
           if (typeof result.model === 'string') model = redactor.toModel(result.model);
           if (signal.aborted) throw new Error('aborted');
-          const checked = checkFactsDetailed(redactor.toModel(result.text), snap, { repo: repositoryName(c.project)?.toLowerCase() ?? null,
+          const answerReads = ctx.reads.slice(beforeReads).filter((read) => read.ok);
+          const checked = checkFactsDetailed(redactor.toModel(result.text), snap, {
+            dedupeRefusals: c.listen === 'platform', repo: repositoryName(c.project)?.toLowerCase() ?? null,
             ...(c.project?.bound ? { repos: c.project.githubs.map((g) => `${g.owner}/${g.repo}`) } : {}),
-            evidence: ctx.reads.slice(beforeReads).filter((r) => r.ok && r.evidence).map((r) => r.evidence) });
+            jiraBound: !!c.project?.jira, jiraListed: answerReads.some((read) => read.tool === 'jira_list'),
+            evidence: answerReads.filter((read) => read.evidence).flatMap((read) => read.evidence) });
           text = checked.text;
           outcome = checked.cut || ctx.roundLimited ? 'answered-partial' : 'answered';
         } catch (error) {
@@ -424,9 +431,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (!interrupted) {
       for (const { provider, model, text, ...response } of responses) {
         if (stale()) return;
-        const brief = choices.length > 1 ? spoken(text, 2) : text;
+        const brief = choices.length > 1 ? firstSentences(text, 2) : text;
         if (response.snapshot || attributed) emit({ type: 'answer', text: brief, ...response, ...(attributed ? { provider, model } : {}) });
-        await queueSpeech(c, attributed ? `${providerName(provider)}: ${spoken(brief)}` : spoken(brief), generation);
+        const speech = spoken(brief, !!c.project?.jira);
+        await queueSpeech(c, attributed ? `${providerName(provider)}: ${speech}` : speech, generation);
       }
     }
     if (!stale() && choices.some((choice) => !sameProvider(choice, c.provider))) announceProvider(c.provider);
@@ -487,7 +495,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     try {
       const result = await brain.turn(snap, { deadline: now() + 55000,
         ...(question.kind === 'question' ? { question: question.text } : {}) });
-      text = checkFacts(redactor.toModel(result.text), snap);
+      text = checkFacts(redactor.toModel(result.text), snap, { dedupeRefusals: c.listen === 'platform' });
     } catch (error) {
       if (c.generation === generation && !c.stopping) log(`brain failed: ${error.message}`);
       text = SORRY;
@@ -501,7 +509,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     let text;
     try {
       const result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
-        : await actions.request(item.text, item.speaker);
+        : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
       if (result.question) return answer(c, { ...item, kind: 'question' }, generation);
       text = result.text;
     }
@@ -550,7 +558,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   async function requestInvestigation(c, item, generation) {
     let result;
-    try { result = investigations ? await investigations.request(item.text, item.speaker, c.showLog) : { text: 'Investigations are turned off here.' }; }
+    try { result = investigations ? await investigations.request(item.text, item.speaker, c.showLog, { captionsMode: c.listen === 'platform' }) : { text: 'Investigations are turned off here.' }; }
     catch (error) {
       if (c.generation === generation && !c.stopping) log(`investigation failed: ${error.message}`);
       result = { text: "Sorry, I can't do that right now." };
@@ -783,7 +791,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       sessionId: randomUUID(), linkHash: hashLink(link), projectId: binding ? binding.projectId : null,
       maskLink: (text) => link.startsWith('https://') ? text.replaceAll(link, '[redacted]') : text,
       project: binding && project ? { repositoryId: project.repositoryId, github: own?.githubs.length === 1 ? own.githubs[0] : null,
-        githubs: own?.githubs ?? [], bound: true } : project,
+        githubs: own?.githubs ?? [], jira: own?.jira ?? null, bound: true } : project,
       lookups: own?.lookups ?? null,
       projectCall: target ?? null, // what the desktop routes may do, and read
       child, exit: exited, exited: false, stopping: null, generation: 0, seq: 0,
@@ -803,7 +811,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
     child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
     try {
-      c.hearing = createHearing({ quietMs, clock, selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
+      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');
@@ -830,7 +838,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop
-      notes?.startCall(generation, { project: binding ? { id: binding.projectId, name: binding.name } : null,
+      notes?.startCall(generation, { project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
         writable: !!(actions && (!binding || binding.writable)) });
       if (investigations) Promise.resolve(investigations.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
       if (shares) Promise.resolve(shares.startCall(generation, { desktop: shareDesktop, ...target })).catch((error) => logFor(c, `shares start failed: ${error.message}`));
@@ -841,6 +849,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       emit({ type: 'state', state: 'joining' });
       if (lookupsOn) emitLimits(c);
       if (providerSelection) announceProvider(provider);
+      child.acceptStartup?.(generation, platform);
       child.stdin.write(`${link}\n`);
     } catch (error) { // a call that cannot be set up is torn down; its slot is free once its child has gone
       killGroup(c, 'SIGKILL');

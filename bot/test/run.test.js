@@ -34,13 +34,14 @@ function setup(over = {}) {
       mediaPage: {}, getParticipants: async () => over.participants || [] }),
   });
   const deps = {
+    startupTiming: over.startupTiming,
     clock: { setTimeout: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; }, clearTimeout: (t) => { t.cleared = true; }, now: () => over.now?.value ?? 0 },
     mkdtemp: over.mkdtemp || (async (p) => p + 'X' + (calls.hosts.length || '')),
     rm: async (p) => { calls.rm.push(p); calls.order.push('rm'); await over.rm?.(p); },
     readFile: over.readFile || (async (file) => fs.readFileSync(file)),
     playwrightHost: async (o) => {
       calls.hostOpts = o;
-      const host = { context: { pages: () => over.pages || [] }, close: async () => {
+      const host = { context: over.context || { pages: () => over.pages || [] }, close: async () => {
         calls.close++; calls.order.push('close'); await over.close?.();
       } };
       calls.hosts.push({ host, opts: o });
@@ -122,6 +123,78 @@ test('the guest helper does not run for a Teams link, and a throwing page never 
   s.stdin.write('https://teams.microsoft.com/l/meetup-join/x\n'); await tick();
   assert.strictEqual(polled, false);
   s.stdin.end(); await s.done;
+});
+
+test('the Meet captions watcher dismisses only the visible matching dialog after admission and stops polling on leave', async () => {
+  const clicked = [];
+  const now = { value: 0 };
+  let releaseJoin, polls = 0, releaseVisibility;
+  const captions = { text: 'CAPTIONS AND TRANSLATION', visible: false, buttons: ['Turn off captions', 'Dismiss dialog'] };
+  const dialogs = [{ text: 'Settings', visible: true, buttons: ['Close'] }, captions];
+  const page = {
+    evaluate: async () => false,
+    locator: (selector) => {
+      polls++;
+      assert.strictEqual(selector, '[role="dialog"]:visible');
+      return { filter };
+    },
+  };
+  function filter({ hasText }) {
+    const visible = dialogs.filter((dialog) => dialog.visible && hasText.test(dialog.text));
+    return { getByRole: (role, { name }) => {
+      assert.strictEqual(role, 'button');
+      const button = visible.flatMap((dialog) => dialog.buttons).find((label) => name.test(label));
+      return { first: () => ({
+        isVisible: async () => button === 'Dismiss dialog' && clicked.length > 0
+          ? new Promise((resolve) => { releaseVisibility = resolve; }) : Boolean(button),
+        click: async () => clicked.push(button),
+      }) };
+    } };
+  }
+  const s = await joined({ page, now, join: () => new Promise((resolve) => { releaseJoin = resolve; }) });
+  const poll = () => s.timers.filter((t) => t.ms === 1000).at(-1);
+  try {
+    assert.strictEqual(polls, 0);
+    releaseJoin(s.call); await tick();
+    assert.strictEqual(polls, 1);
+    assert.deepStrictEqual(clicked, []);
+
+    captions.visible = true;
+    await poll().fn();
+    now.value = 1000;
+    await poll().fn();
+    assert.deepStrictEqual(clicked, []);
+
+    captions.visible = false;
+    now.value = 2000;
+    await poll().fn();
+    captions.visible = true;
+    now.value = 3000;
+    await poll().fn();
+    assert.deepStrictEqual(clicked, []);
+    now.value = 6000;
+    await poll().fn();
+    assert.deepStrictEqual(clicked, ['Dismiss dialog']);
+
+    const timer = poll();
+    const inFlight = timer.fn(); await tick();
+    s.msg({ type: 'leave' }); await s.done;
+    assert.strictEqual(timer.cleared, true);
+    releaseVisibility(true); await inFlight;
+    assert.strictEqual(poll(), timer);
+    assert.deepStrictEqual(clicked, ['Dismiss dialog']);
+  } finally { releaseJoin?.(s.call); s.stdin.end(); await s.done; }
+});
+
+test('the Meet captions dialog watcher is off in audio mode and for other platforms', async () => {
+  let polls = 0;
+  const page = { evaluate: async () => false, locator: () => { polls++; } };
+  const audio = await audioJoined({ page });
+  const teams = await joined({ page, platform: 'teams' });
+  for (const s of [audio, teams]) {
+    s.stdin.end(); await s.done;
+  }
+  assert.strictEqual(polls, 0);
 });
 
 test('joining and lobby via onState, then in-call; options as planned', async () => {
@@ -1111,4 +1184,28 @@ test('a removal shown by the page stops the bot within one 4 s check (Teams repo
   assert.ok(s.states().includes('removed'));
   assert.strictEqual(s.calls.leave, 1);
   assert.strictEqual(s.calls.close, 1);
+});
+
+test('Meet startup timing observes one join click per attempt and emits only fixed markers', async () => {
+  for (const signal of ['[electron-meet] Clicking join: Ask to join',
+    '[electron-meet] Accepted call-recording disclosure (clicked "Join now") — recording/transcription consented on the user\'s behalf',
+    '[rfactory] guest join click']) {
+    const stages = [];
+    const page = { url: () => 'https://meet.google.com/test' };
+    const context = Object.assign(new EventEmitter(), { pages: () => [page] });
+    const observe = (text, origin = page) => context.emit('console', { type: () => 'log', text: () => text, page: () => origin });
+    const s = setup({ context, startupTiming: (stage, attempt) => stages.push([stage, attempt]),
+      join: async () => {
+        observe(signal, { url: page.url });
+        observe('unrelated sensitive content');
+        assert.deepStrictEqual(stages, [['chrome-start', 1], ['browser-ready', 1]]);
+        observe(signal); observe(signal);
+        return s.call;
+      } });
+    s.stdin.write('https://meet.google.com/example\n');
+    await tick();
+    assert.deepStrictEqual(stages, [['chrome-start', 1], ['browser-ready', 1], ['join-click', 1], ['admitted', 1]]);
+    assert.strictEqual(context.listenerCount('console'), 0);
+    s.msg({ type: 'leave' }); await s.done;
+  }
 });

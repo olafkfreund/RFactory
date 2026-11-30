@@ -222,6 +222,37 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }));
       return;
     }
+    const publicationRoute = notes && /^\/api\/notes\/([\w-]{1,64})\/publication(?:\/(preview|confirm|status))?$/.exec(url);
+    if (publicationRoute) {
+      const [, setId, verb] = publicationRoute;
+      const publications = notes.publications;
+      if (!publications || !allowed) { req.resume(); return json(res, 404, { error: 'not-found' }); }
+      const projectId = query.get('project');
+      if (!allowed.has(projectId) || !roles.has(email, 'approver')) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      const context = { setId, projectId, email, resolveProject: bind };
+      const done = ({ status, ...rest }) => json(res, status, rest);
+      const fail = () => json(res, 500, { error: 'internal' });
+      const operation = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const bad = () => json(res, 400, { error: 'bad-request' });
+      if (req.method === 'GET' && !verb) return publications.list(context).then(done, fail);
+      if (req.method === 'GET' && verb === 'status') {
+        const operationId = query.get('operation_id');
+        return operation.test(operationId) ? publications.status({ ...context, operationId }).then(done, fail) : bad();
+      }
+      if (req.method === 'POST' && (verb === 'preview' || verb === 'confirm')) {
+        if (!sameOrigin(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+        return readJson(req).then((body) => {
+          const repositoryId = body?.repository_id;
+          if (typeof repositoryId !== 'string' || !/^[\w:-]{1,80}$/.test(repositoryId)) return bad();
+          if (verb === 'preview') return publications.preview({ ...context, repositoryId }).then(done, fail);
+          const { operation_id: operationId, hash } = body;
+          if (typeof operationId !== 'string' || !operation.test(operationId) || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return bad();
+          return publications.confirm({ ...context, repositoryId, operationId, hash }).then(done, fail);
+        }, bad);
+      }
+      req.resume();
+      return json(res, 404, { error: 'not-found' });
+    }
     const noteRoute = notes && /^\/api\/notes(?:\/([\w-]{1,64})(?:\/([\w-]{1,64})\/(edit|remove|propose)|\/(approve|discard|download))?)?$/.exec(url);
     if (noteRoute) {
       const [, setId, noteId, change, verb] = noteRoute;
@@ -433,7 +464,10 @@ function refuseJiraEnv(env) {
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, notesPublication = null,
+  notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
+  if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
+    throw new Error('notes-publication-mode');
   let actions = null, shares = null, investigations = null, notes = null;
   if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
   const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
@@ -455,14 +489,27 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   }
   if (scope.notes_enabled) {
     if (typeof brain?.note !== 'function') throw new Error('notes-need-brain');
-    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions });
+    const { createCfactoryNotesPublication, createNotesPublicationSink } = require('@rfactory/core/src/sinks/cfactory-write.js');
+    let publication = null;
+    if (notesPublication) publication = createNotesPublicationSink(notesPublication);
+    else if (notesPublicationMode === 'on' || notesPublicationMode === 'drain') {
+      const { kind, mcp_url, notes_publication_key_file, key_file, write_key_file } = scope.source;
+      if (kind !== 'cfactory' || !scope.projects)
+        throw new Error('notes-publication-scope');
+      publication = createCfactoryNotesPublication({ mcpUrl: mcp_url, notesKeyFile: notes_publication_key_file,
+        redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
+    }
+    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication });
+    notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
   return { actions, shares, investigations, notes, record };
 }
 
 // #51: the read-only lookup tools and their endpoint; GitHub only when its binding is the board's own repository.
 // The lookups read CFactory through their own bounded source; the app's source is untouched.
-async function composeLookups({ scope, key, redactor, token, tokens = {}, createSource = require('@rfactory/core/src/sources/cfactory.js').createCfactorySource }) {
+async function composeLookups({ scope, key, redactor, token, tokens = {}, jiraTokens = {},
+  createSource = require('@rfactory/core/src/sources/cfactory.js').createCfactorySource,
+  createJiraRead = require('@rfactory/core/src/sources/jira.js').createJiraRead }) {
   if (!scope.lookups_enabled) return null;
   const source = createSource({ mcpUrl: scope.source.mcp_url, key, repositoryId: scope.source.repository_id, redactor, bounded: true });
   await source.start();
@@ -482,8 +529,9 @@ async function composeLookups({ scope, key, redactor, token, tokens = {}, create
   const endpoint = createLookupEndpoint({ lookups: { tools: (ctx) => own(ctx).tools(ctx), call: (ctx, name, args) => own(ctx).call(ctx, name, args) } });
   const lookupsFor = (binding) => {
     const selected = [];
+    const allowEntry = scope.projects?.allow?.find((p) => p.id === binding.projectId);
     const candidates = binding.repositories.map((r) => {
-      const config = scope.projects?.allow.find((p) => p.id === binding.projectId)?.github_read?.find((g) => g.repository_id === r.id)
+      const config = allowEntry?.github_read?.find((g) => g.repository_id === r.id)
         ?? (r.id === scope.source.repository_id && token ? scope.source.github_read : null);
       return { repository: r, config };
     });
@@ -503,8 +551,18 @@ async function composeLookups({ scope, key, redactor, token, tokens = {}, create
     const clients = new Map(selected.map((g) => [`${g.owner}/${g.repo}`.toLowerCase(),
       g.repositoryId === scope.source.repository_id && token ? github
         : require('@rfactory/core/src/sources/github-read.js').createGithubRead({ token: tokens[g.repositoryId] })]));
+    let jira = null, jiraBinding = null;
+    const jiraConfig = allowEntry?.jira_read;
+    const jiraToken = jiraConfig ? jiraTokens[binding.projectId] : null;
+    if (jiraConfig && jiraToken) {
+      const captured = structuredClone(jiraConfig);
+      jira = createJiraRead({ binding: captured, token: jiraToken });
+      jiraBinding = { projects: captured.projects };
+    } else if (jiraConfig) {
+      console.error(`rfactory-web: jira-token-missing ${binding.projectId}`);
+    }
     return { lookups: createLookups({ source: source.forRepositories(binding.repositories.map((r) => r.id)),
-      github: selected.length > 1 ? clients : clients.values().next().value ?? null, redactor }), githubs: selected };
+      github: selected.length > 1 ? clients : clients.values().next().value ?? null, jira, redactor }), githubs: selected, jira: jiraBinding };
   };
   const lookupUrl = await endpoint.start();
   return { lookups, lookupsFor, endpoint, lookupUrl, project: { repositoryId: scope.source.repository_id, github: binding } };
@@ -549,7 +607,7 @@ async function main() {
   const slot = { starting: false }; // one call slot, shared by the page and the agents' status
   const scope = loadScope(process.env.RFACTORY_SCOPE_FILE, process.env, secrets, extras);
   const jira = scope.source.kind === 'jira';
-  if (jira) refuseJiraEnv(process.env);
+  if (jira || extras.jiraTokens) refuseJiraEnv(process.env);
   if (jira || scope.source.kind === 'github') {
     const source = await composeStandalone({ scope, token: jira ? extras.jiraToken : extras.githubToken, env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
@@ -565,7 +623,7 @@ async function main() {
   const dir = process.env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir,
     rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
-  const lookup = await composeLookups({ scope, key: secrets[0], redactor, token: extras.githubToken, tokens: extras.githubTokens });
+  const lookup = await composeLookups({ scope, key: secrets[0], redactor, token: extras.githubToken, tokens: extras.githubTokens, jiraTokens: extras.jiraTokens });
   const openAi = extras.openAiKeys && ((config, snapshot, options) => require('@rfactory/core/src/brains/openai-responses.js')
     .openAiTurn(config, extras.openAiKeys.get(config.key_file), snapshot, options, { redactor }));
   console.log(lookup ? `lookups: on (factory${lookup.project.github ? ', github' : ''})` : 'lookups: off');

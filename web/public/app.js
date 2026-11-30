@@ -160,7 +160,12 @@ function render(doc, data, now = Date.now()) {
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
 const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira'): no review, no call, no approval lists
-const scoped = (doc, url) => (projectIds.has(doc) ? `${url}?project=${encodeURIComponent(projectIds.get(doc))}` : url);
+const scoped = (doc, url) => (projectIds.has(doc)
+  ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
+  : url);
+const scopeWith = (projectId, url) => (projectId !== undefined
+  ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectId)}`
+  : url);
 const UNAVAILABLE = "This project isn't available for calls";
 const PROVIDER_UNAVAILABLE = 'The selected provider is not available for this project.';
 const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI' };
@@ -452,7 +457,8 @@ async function loadActions(doc) {
 
 // Notes (#58): one store per document; each load replaces the stored sets, and a live event replaces the running set.
 const notesStores = new WeakMap();
-const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0 }); return notesStores.get(doc); };
+const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map() }); return notesStores.get(doc); };
+const ACTION_HEADERS = { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' };
 const NOTE_KINDS = [
   ['decision', 'Decisions'],
   ['action', 'Action items'],
@@ -460,11 +466,22 @@ const NOTE_KINDS = [
   ['discussed', 'Cards discussed'],
 ];
 
+function safeHttpsUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
 async function postNote(doc, tail, payload = {}) {
   const status = doc.getElementById('notes-status');
   try {
     const r = await fetch(scoped(doc, `/api/notes/${tail}`), { method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify(payload) });
+      headers: ACTION_HEADERS, body: JSON.stringify(payload) });
     const body = await r.json().catch(() => ({}));
     if (status) status.textContent = body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
   } catch {
@@ -554,6 +571,202 @@ function renderNote(doc, set, n, store) {
   return li;
 }
 
+const PUB_OUTCOME_TEXT = {
+  succeeded: 'Publication succeeded.',
+  pending: 'Publication pending.',
+  conflict: 'Publication conflict.',
+  refused: 'Publication refused.',
+  unconfirmed: 'Publication unconfirmed.',
+  'no-write': 'No write occurred.',
+};
+
+function pubResultText(res, selectedRepoId) {
+  if (res.outcome === 'conflict' && res.repository_id && res.repository_id !== selectedRepoId) {
+    return PUB_OUTCOME_TEXT.conflict;
+  }
+  return res.text || PUB_OUTCOME_TEXT[res.outcome] || PUB_OUTCOME_TEXT.unconfirmed;
+}
+
+function renderPublication(doc, li, set, store) {
+  const activeProject = projectIds.get(doc);
+  const setProjectId = set.project?.id;
+  const sid = encodeURIComponent(set.id);
+  const existing = store.pub.get(set.id);
+  const pub = (existing && existing.projectId === activeProject)
+    ? existing
+    : { projectId: activeProject, open: false, busy: false, repositories: null, selectedRepoId: '', preview: null, operationId: null, result: null, error: '' };
+  store.pub.set(set.id, pub);
+
+  const isStale = () => projectIds.get(doc) !== activeProject || store.pub.get(set.id) !== pub ||
+    (setProjectId && activeProject && setProjectId !== activeProject);
+  const runPub = async (fn) => {
+    if (pub.busy) return;
+    if (isStale()) { pub.error = 'Project changed; reload notes before publishing.'; renderNotes(doc); return; }
+    pub.busy = true;
+    pub.error = '';
+    renderNotes(doc);
+    try {
+      await fn();
+    } finally {
+      pub.busy = false;
+      if (!isStale()) renderNotes(doc);
+    }
+  };
+
+  const box = el(doc, 'div', undefined, 'publication');
+  if (!pub.open) {
+    const openBtn = el(doc, 'button', 'Repository publication', 'btn');
+    openBtn.setAttribute('type', 'button');
+    openBtn.disabled = pub.busy;
+    openBtn.addEventListener('click', () => runPub(async () => {
+      try {
+        const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication`));
+        const body = await r.json().catch(() => ({}));
+        if (isStale()) return;
+        if (!r.ok) { pub.error = body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`); return; }
+        pub.open = true;
+        pub.repositories = Array.isArray(body.repositories) ? body.repositories : [];
+        pub.selectedRepoId = '';
+        pub.preview = null;
+        pub.operationId = null;
+        pub.result = null;
+      } catch {
+        if (!isStale()) pub.error = 'Failed: network';
+      }
+    }));
+    box.appendChild(openBtn);
+  } else {
+    box.appendChild(el(doc, 'h3', 'Repository publication', 'panel-title'));
+    const repos = pub.repositories || [];
+    if (!repos.length) {
+      box.appendChild(el(doc, 'div', 'No repositories available.', 'evidence'));
+    } else {
+      const row = el(doc, 'div', undefined, 'action-buttons');
+      const select = el(doc, 'select');
+      select.setAttribute('aria-label', 'Repository');
+      const blank = el(doc, 'option', 'Select a repository');
+      blank.value = '';
+      select.appendChild(blank);
+      for (const repo of repos) {
+        const opt = el(doc, 'option', repo.name || repo.id);
+        opt.value = String(repo.id);
+        select.appendChild(opt);
+      }
+      select.value = pub.selectedRepoId;
+      select.disabled = pub.busy;
+      select.addEventListener('change', () => {
+        if (pub.busy) return;
+        if (isStale()) { pub.error = 'Project changed; reload notes before publishing.'; renderNotes(doc); return; }
+        pub.selectedRepoId = select.value;
+        pub.preview = null;
+        pub.operationId = null;
+        pub.result = null;
+        pub.error = '';
+        renderNotes(doc);
+      });
+      const previewBtn = el(doc, 'button', 'Preview', 'btn');
+      previewBtn.setAttribute('type', 'button');
+      previewBtn.disabled = pub.busy || !pub.selectedRepoId;
+      previewBtn.addEventListener('click', () => {
+        if (!pub.selectedRepoId) return;
+        return runPub(async () => {
+          try {
+            const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/preview`), {
+              method: 'POST',
+              headers: ACTION_HEADERS,
+              body: JSON.stringify({ repository_id: pub.selectedRepoId }),
+            });
+            const body = await r.json().catch(() => ({}));
+            if (isStale()) return;
+            if (!r.ok) {
+              if (typeof body.operation_id === 'string' && typeof body.outcome === 'string') {
+                pub.preview = null;
+                pub.operationId = body.operation_id;
+                pub.result = body;
+              } else pub.error = body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`);
+              return;
+            }
+            if (body.repository_id !== pub.selectedRepoId || !body.operation_id || !body.hash) {
+              pub.error = 'Failed: invalid preview response';
+              return;
+            }
+            pub.preview = body;
+            pub.operationId = body.operation_id;
+            pub.result = null;
+          } catch {
+            if (!isStale()) pub.error = 'Failed: network';
+          }
+        });
+      });
+      row.appendChild(select);
+      row.appendChild(previewBtn);
+      box.appendChild(row);
+    }
+
+    if (pub.preview && !pub.result) {
+      box.appendChild(el(doc, 'div', `Repository: ${pub.preview.repository}`, 'evidence'));
+      box.appendChild(el(doc, 'div', `Visibility: ${pub.preview.visibility}`, 'evidence'));
+      box.appendChild(el(doc, 'div', `Path: ${pub.preview.path}`, 'evidence'));
+      box.appendChild(el(doc, 'pre', pub.preview.markdown, 'action-payload'));
+      const confirmBtn = el(doc, 'button', 'Confirm publication', 'btn');
+      confirmBtn.setAttribute('type', 'button');
+      confirmBtn.disabled = pub.busy;
+      confirmBtn.addEventListener('click', () => runPub(async () => {
+        const { operation_id, repository_id, hash } = pub.preview;
+        try {
+          const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/confirm`), {
+            method: 'POST',
+            headers: ACTION_HEADERS,
+            body: JSON.stringify({ operation_id, repository_id, hash }),
+          });
+          const body = await r.json().catch(() => ({}));
+          if (isStale()) return;
+          if (body && typeof body.outcome === 'string') pub.result = body;
+          else if (!r.ok && r.status === 409) pub.result = { outcome: 'conflict', text: body.text || (body.error ? `Conflict: ${body.error}` : PUB_OUTCOME_TEXT.conflict) };
+          else if (!r.ok && r.status < 500) pub.result = { outcome: 'refused', text: body.text || (body.error ? `Refused: ${body.error}` : `Failed: ${r.status}`) };
+          else pub.result = { outcome: 'unconfirmed', text: body.text || `Publication unconfirmed (${r.status}).` };
+          if (typeof body.operation_id === 'string') pub.operationId = body.operation_id;
+          if (pub.result.outcome === 'no-write') pub.preview = null;
+        } catch {
+          if (!isStale()) pub.result = { outcome: 'unconfirmed', text: 'Publication unconfirmed: network error.' };
+        }
+      }));
+      box.appendChild(confirmBtn);
+    }
+
+    if (pub.result) {
+      box.appendChild(el(doc, 'div', pubResultText(pub.result, pub.selectedRepoId), 'evidence'));
+      const href = pub.result.outcome === 'succeeded' ? safeHttpsUrl(pub.result.pull_request_url) : null;
+      if (href) {
+        const link = el(doc, 'a', 'View pull request', 'btn');
+        link.setAttribute('href', href);
+        box.appendChild(link);
+      }
+      if ((pub.result.outcome === 'pending' || pub.result.outcome === 'unconfirmed') && pub.operationId) {
+        const statusBtn = el(doc, 'button', 'Check status', 'btn');
+        statusBtn.setAttribute('type', 'button');
+        statusBtn.disabled = pub.busy;
+        statusBtn.addEventListener('click', () => runPub(async () => {
+          try {
+            const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/status?operation_id=${encodeURIComponent(pub.operationId)}`));
+            const body = await r.json().catch(() => ({}));
+            if (isStale()) return;
+            if (body && typeof body.outcome === 'string') pub.result = body;
+            else if (!r.ok && r.status < 500) pub.result = { outcome: 'refused', text: body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`) };
+            else pub.error = body.text || `Status check failed (${r.status}).`;
+            if (pub.result?.outcome === 'no-write') pub.preview = null;
+          } catch {
+            if (!isStale()) pub.error = 'Failed: network';
+          }
+        }));
+        box.appendChild(statusBtn);
+      }
+    }
+  }
+  if (pub.error) box.appendChild(el(doc, 'div', pub.error, 'evidence'));
+  li.appendChild(box);
+}
+
 function renderNotes(doc) {
   const panel = doc.getElementById('notes');
   const ul = doc.getElementById('notes-list');
@@ -589,6 +802,10 @@ function renderNotes(doc) {
         const a = el(doc, 'a', 'Download', 'btn');
         a.setAttribute('href', scoped(doc, `/api/notes/${sid}/download`));
         li.appendChild(a);
+        if (set.can_publish === true) renderPublication(doc, li, set, store);
+        else store.pub.delete(set.id);
+      } else {
+        store.pub.delete(set.id);
       }
       if (store.canApprove && (set.state === 'open' || set.state === 'approved')) {
         const row = el(doc, 'div', undefined, 'action-buttons');
@@ -807,7 +1024,7 @@ function sourceUrl(repo, { kind, ref }) {
 
 function renderSource(doc, source) {
   const row = el(doc, 'div', undefined, 'who');
-  const name = source.kind === 'issue' || source.kind === 'pr' ? `${source.kind} #${source.ref}` : `${source.kind} ${source.ref}`;
+  const name = source.kind === 'issue' || source.kind === 'pr' ? `${source.kind} #${source.ref}` : `${source.kind === 'jira' ? 'Jira' : source.kind} ${source.ref}`;
   const label = source.title && source.title !== source.ref && source.title !== `#${source.ref}` ? `${name}: ${source.title}` : name;
   if (source.kind === 'card' && /^[A-Z][A-Z0-9]+-\d+$/.test(String(source.ref))) {
     const btn = el(doc, 'button', label, 'card-key');

@@ -1040,7 +1040,7 @@ test('caption credentials are redacted for brain, events and logs; malformed and
 
 function fakeActions() {
   const a = { requests: [], started: [], ended: 0, subs: new Set() };
-  a.request = async (text, speaker) => { a.requests.push([text, speaker]); return { status: 202, text: 'Server sentence.' }; };
+  a.request = async (...args) => { a.requests.push(args); return { status: 202, text: 'Server sentence.' }; };
   a.startCall = (g) => { a.started.push(g); };
   a.endCall = async () => { a.ended++; };
   a.subscribe = (fn) => { a.subs.add(fn); return () => a.subs.delete(fn); };
@@ -1066,7 +1066,7 @@ test('action utterances go to actions.request and the server sentence is spoken;
     assert.deepEqual(actions.started, [1]);
     children[0].stdout.emit('data', `${JSON.stringify({ type: 'heard', id: 1, speaker: 'Eve', text: 'Factory, create a card called Login', final: true })}\n`);
     clock.tick(1500); await flush(); await flush();
-    assert.deepEqual(actions.requests, [['create a card called Login', 'Eve']]);
+    assert.deepEqual(actions.requests, [['create a card called Login', 'Eve', { captionsMode: true }]]);
     const wav = spoken.filter((s) => s.startsWith('{')).map((s) => JSON.parse(s)).find((m) => m.type === 'speak');
     assert.equal(Buffer.from(wav.wav, 'base64').toString(), 'Server sentence.');
     children[0].stdout.emit('data', `${JSON.stringify({ type: 'spoke', seq: wav.seq, result: 'done' })}\n`);
@@ -1264,13 +1264,30 @@ function fakeInvestigations(result) {
   return s;
 }
 
+test('audio requests pass captionsMode false to actions and investigations', async () => {
+  for (const [manager, text, expected] of [
+    ['actions', 'create a card called Login', ['Participant', { captionsMode: false }]],
+    ['investigations', 'investigate the login failure', ['Participant', false, { captionsMode: false }]],
+  ]) {
+    const receiver = fakeManager();
+    const f = setup({ stt: { transcribe: async () => ({ text: `Factory, ${text}` }) }, extra: { [manager]: receiver } });
+    try {
+      await f.manager.start(MEET, { listen: 'audio' });
+      f.children[0].output(audio(0));
+      await flush(); f.clock.tick(1200); await flush();
+      assert.deepEqual(receiver.requests, [[text, ...expected]]);
+      await stopNow(f);
+    } finally { f.restore(); }
+  }
+});
+
 test('investigate utterances reach investigations, not the desktop; sentences are spoken once, only in the asking call', async () => {
   const original = process.kill; process.kill = () => {};
   try {
     const investigations = fakeInvestigations({ status: 202, text: 'Approve the investigation on the RFactory page.', investigation: { id: 'i1' } });
     const f = await shareCall({ investigations, desktop: { request: async () => { throw new Error('desktop must not be asked'); } } });
     await f.heard('Factory, open a terminal on notes-api and run the tests');
-    assert.deepEqual(investigations.requests, [['open a terminal on notes-api and run the tests', 'Eve', false]]);
+    assert.deepEqual(investigations.requests, [['open a terminal on notes-api and run the tests', 'Eve', false, { captionsMode: true }]]);
     assert.deepEqual(investigations.started, [[1]]);
     const update = (id, state, reason) => investigations.fire({ type: 'investigation-updated', investigation: { id, state, reason } });
     update('other', 'running');
@@ -1351,7 +1368,7 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
@@ -1371,7 +1388,7 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, brai
     const ctx = options.lookup && contexts.get(options.lookup.token);
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
   }, extra: { lookups: {}, endpoint, lookupUrl: 'http://127.0.0.1:1/mcp', project: { repositoryId: 2, github },
-    lookupsFor: () => ({ lookups: {}, githubs: [] }), openAi,
+    lookupsFor: () => ({ lookups: {}, githubs: [], jira }), openAi,
     scope: { lookups_enabled: true, ...scope }, record: { append: async (line) => { records.push(line); } } } });
   const said = () => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
   const end = async () => { const stopping = f.manager.stop(); f.children[0].close(); await stopping; f.restore(); };
@@ -1456,6 +1473,31 @@ test('second opinion shares deadline, tools and cost, and the other provider sti
     assert.equal(second.text, 'FCT-1 is blocked. Some work is pending.');
     assert.equal(second.sources[0].ref, 'FCT-1');
     assert.equal(f.manager.current().find(({ type }) => type === 'limits').spent_usd, 0.25);
+  } finally { await f.end(); }
+});
+
+test('a Jira-bound second opinion checks each provider against its own reads and preserves Jira keys', async () => {
+  const questionText = 'Jira issue AB_1-2 is open.';
+  const f = lookupCall({
+    scope: providerScope(),
+    jira: { projects: ['AB_1'] },
+    brainTurn: async (ctx) => {
+      ctx.reads.push({ tool: 'jira_list', kind: 'jira', ref: 'AB_1', ok: true,
+        evidence: [{ id: 'AB_1-2', kind: 'jira', state: 'left', title: 'Jira item' }] });
+      return { text: questionText, model: 'claude-x', cost: 0 };
+    },
+    openAi: async () => ({ text: questionText, model: 'gpt-5-mini', cost: 0 }),
+  });
+  try {
+    await startWithProviders(f);
+    await f.heard('1', 'Factory, second opinion on what is in Jira?');
+    await finishSpeech(f);
+    const context = [...f.contexts.values()][0];
+    assert.deepEqual(context.tools.filter((tool) => tool.startsWith('jira_')), ['jira_issue', 'jira_list']);
+    const answers = f.events.filter(({ type }) => type === 'answer');
+    assert.deepEqual(answers.map(({ provider, text }) => [provider, text]),
+      [['anthropic', questionText], ['openai', "I couldn't confirm that."]]);
+    assert.ok(f.said().some((text) => text.includes('A B underscore 1 2')));
   } finally { await f.end(); }
 });
 
@@ -1923,6 +1965,55 @@ test('two bound repositories offer GitHub tools and keep same-number and same-pa
   } finally { f.restore(); }
 });
 
+test('Jira-bound project call advertises Jira tools, keeps colliding card/Jira sources distinct, and checks facts', async () => {
+  const contexts = [];
+  const endpoint = { register: (ctx) => { contexts.push(ctx); return `token-${contexts.length}`; }, revoke: () => {} };
+  const f = setup({
+    brainTurn: async () => {
+      const reads = contexts.at(-1).reads;
+      reads.push({ tool: 'jira_list', ok: false, ref: '' });
+      reads.push({ tool: 'get_card', ok: true, kind: 'card', ref: 'FCT-1', title: 'Card',
+        evidence: { id: 'FCT-1', kind: 'card', state: 'blocked', title: 'Card' } });
+      reads.push({ tool: 'jira_issue', ok: true, kind: 'jira', ref: 'FCT-1', title: 'Jira item',
+        evidence: { id: 'FCT-1', kind: 'jira', state: 'done', title: 'Jira item' } });
+      reads.push({ tool: 'jira_issue', ok: true, kind: 'jira', ref: 'AB_1-2', title: 'Other Jira item',
+        evidence: { id: 'AB_1-2', kind: 'jira', state: 'left', title: 'Other Jira item' } });
+      return { text: 'Factory card FCT-1 is blocked. Jira issue FCT-1 is done. Jira issue AB_1-2 is open. 1 blocked.', cost: 0 };
+    },
+    extra: {
+      lookups: {}, endpoint, lookupUrl: 'url', scope: { lookups_enabled: true },
+      project: { repositoryId: 9, github: null },
+      lookupsFor: (binding) => ({
+        lookups: { call: () => {} },
+        githubs: [],
+        jira: binding.projectId === 'alpha' ? { projects: ['FCT', 'AB_1'] } : null,
+      }),
+    },
+  });
+  try {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: viewFor('card') });
+    await f.heard('q1', 'Factory, what happened?');
+    await speakAll(f);
+    assert.deepEqual(contexts[0].tools.filter((t) => t.startsWith('jira_')), ['jira_issue', 'jira_list']);
+    const answer = f.events.filter((e) => e.type === 'answer').at(-1);
+    assert.equal(answer.text, 'Factory card FCT-1 is blocked. Jira issue FCT-1 is done. Jira issue AB_1-2 is open. 1 blocked.');
+    assert.ok(said(f).includes('Jira issue F C T 1 is done.'));
+    assert.ok(said(f).includes('Jira issue A B underscore 1 2 is open.'));
+    assert.deepEqual(answer.sources, [
+      { kind: 'card', ref: 'FCT-1', title: 'Card' },
+      { kind: 'jira', ref: 'FCT-1', title: 'Jira item' },
+      { kind: 'jira', ref: 'AB_1-2', title: 'Other Jira item' },
+    ]);
+    await endCall(f);
+
+    await f.manager.start('link', { binding: bindingFor('Beta', [2]), view: viewFor('card') });
+    await f.heard('q2', 'Factory, what happened?');
+    await speakAll(f);
+    assert.deepEqual(contexts[1].tools.filter((t) => t.startsWith('jira_')), []);
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
 test('an earlier call\'s farewell, Leave timer and STT cannot stop or log into the next call', async () => {
   const farewell = deferred(), heard = deferred();
   const f = setup({ ttsSay: async (s) => { if (s === 'Leaving now.') await farewell.promise; return Buffer.from(s); },
@@ -2155,7 +2246,7 @@ test('in a project call a notes event from another generation is not forwarded; 
   const f = setup({ extra: { notes, actions: fakeManager() } });
   try {
     await f.manager.start('link', { binding: { ...bindingFor('Alpha', [2]), writable: false }, view: viewFor('card') });
-    assert.deepEqual(notes.started[0], [1, { project: { id: 'alpha', name: 'Alpha' }, writable: false }]);
+    assert.deepEqual(notes.started[0], [1, { project: { id: 'alpha', name: 'Alpha', repositories: [{ id: 2, path: 'o/r2' }] }, writable: false }]);
     notes.fire({ type: 'notes', set: { id: 'old' }, generation: 99 });
     notes.fire({ type: 'notes', set: { id: 'mine' }, generation: 1 });
     assert.deepEqual(f.events.filter((e) => e.type === 'notes').map((e) => e.set.id), ['mine']);
@@ -2164,7 +2255,8 @@ test('in a project call a notes event from another generation is not forwarded; 
     notes.fire({ type: 'notes', set: { id: 'late' }, generation: 1 });
     assert.equal(f.events.filter((e) => e.type === 'notes').length, 1);
     await f.manager.start('link', { binding: { ...bindingFor('Beta', [1, 2]), writable: true }, view: viewFor('card') });
-    assert.deepEqual(notes.started[1], [2, { project: { id: 'beta', name: 'Beta' }, writable: true }]);
+    assert.deepEqual(notes.started[1], [2, { project: { id: 'beta', name: 'Beta',
+      repositories: [{ id: 1, path: 'o/r1' }, { id: 2, path: 'o/r2' }] }, writable: true }]);
     assert.deepEqual(f.manager.current().filter((e) => e.type === 'notes'), []);
     await endCall(f);
   } finally { f.restore(); }
