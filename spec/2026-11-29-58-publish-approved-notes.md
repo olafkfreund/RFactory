@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 58
 intent: intent/2026-11-29-58-publish-approved-notes.md
 ---
