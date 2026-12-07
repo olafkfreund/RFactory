@@ -34,6 +34,35 @@ function setup(quietMs, notes = false) {
   return { clock, addressed, heard: (id, text, speaker = 'Owner') => hearing.heard({ id, text, speaker }) };
 }
 
+test('Meet captions recover a completed move without replaying the slot', () => {
+  const clock = fakeClock();
+  const addressed = [];
+  const { heard } = createHearing({ clock, captionsMode: true, recoverCaptionMoves: true,
+    onAddressed: ({ kind, text }) => addressed.push([kind, text]) });
+  const say = (id, text, speaker = 'Owner', source) => {
+    heard({ id, text, speaker, source });
+    clock.tick(1500);
+  };
+
+  say('one', 'Hey Factory, move card fct 16');
+  say('one', 'Hey Factory, move card fct 161 to');
+  assert.deepEqual(addressed, []);
+  say('one', 'Hey Factory, move card fct 161 to ready');
+  say('one', 'Hey Factory, move card FCT-161 to ready!');
+  say('one', 'Hey Factory, move card FCT-162 to backlog. Kay Factory, move FCT-3 to ready.');
+  say('two', 'Hey Factory, move card FCT-4 already');
+  say('self', 'Hey Factory, move card FCT-5 to ready', 'Factory (AI)');
+  say('other', 'Hey Factory, what is blocked?');
+  say('audio', 'Hey Factory, move card FCT-6', 'Owner', 'audio');
+  assert.deepEqual(addressed, [
+    ['action', 'move card fct 161 to ready'],
+    ['action', 'move FCT-3 to ready.'],
+    ['action', 'move card FCT-4 already'],
+    ['question', 'what is blocked?'],
+    ['action', 'move card FCT-6'],
+  ]);
+});
+
 test('every wake form works at opening positions with optional greetings', () => {
   const forms = ['factory', 'factories'];
   for (const form of forms) {

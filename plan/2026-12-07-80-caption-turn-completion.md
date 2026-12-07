@@ -59,7 +59,11 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `node --test --test-name-pattern='Meet captions recover' core/test/hearing.test.js` → the original hearing path dispatched `move card fct 16` before the complete caption.
+- 1: `node --test core/test/hearing.test.js web/test/call.test.js web/test/actions.test.js` → included in the passing microVM suite. The complete caption made one pending proposal, and the simulated writer saw zero calls.
+- 2 red: `node --test --test-name-pattern='Chromium dismisses' bot/test/run.test.js` → Chromium left the accessible-name-only dialog visible with the original watcher.
+- 2: `RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=<chromium> node --test bot/test/*.test.js` → included in the passing microVM suite, including dialog and control replacement, ambiguity, and stop behavior.
+- 3: `graphify update .` → rebuilt the tracked graph. The combined hearing, actions, call, investigations, and bot suites in `rf-80-build-dec07` passed 364 checks with zero failures or skips. No hosted call was used.
 
 ## Review triage
 

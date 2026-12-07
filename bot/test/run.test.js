@@ -7,6 +7,12 @@ const path = require('path');
 const { runInNewContext } = require('node:vm');
 const { run } = require('../run.js');
 const { ZOOM } = require('../node_modules/@vibeconferencing/calls/providers/zoom-selectors.js');
+const { chromium } = require('playwright-core');
+
+const chrome = process.env.RF_TEST_CHROME;
+if (process.env.RFACTORY_REQUIRE_BROWSER === '1') {
+  assert.ok(chrome && fs.existsSync(chrome), 'RF_TEST_CHROME must point to Chrome');
+}
 
 const tick = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 const SECRET = 'ghp_' + 'a'.repeat(36);
@@ -125,70 +131,109 @@ test('the guest helper does not run for a Teams link, and a throwing page never 
   s.stdin.end(); await s.done;
 });
 
-test('the Meet captions watcher dismisses only the visible matching dialog after admission and stops polling on leave', async () => {
-  const clicked = [];
-  const now = { value: 0 };
-  let releaseJoin, polls = 0, releaseVisibility;
-  const captions = { text: 'CAPTIONS AND TRANSLATION', visible: false, buttons: ['Turn off captions', 'Dismiss dialog'] };
-  const dialogs = [{ text: 'Settings', visible: true, buttons: ['Close'] }, captions];
-  const page = {
-    evaluate: async () => false,
-    locator: (selector) => {
-      polls++;
-      assert.strictEqual(selector, '[role="dialog"]:visible');
-      return { filter };
-    },
+test('the Meet captions watcher waits for admission and does not restart after leave', async () => {
+  let releaseJoin, finishLookup, polls = 0;
+  const locator = {
+    or: () => locator,
+    filter: () => locator,
+    elementHandles: () => { polls++; return new Promise((resolve) => { finishLookup = resolve; }); },
   };
-  function filter({ hasText }) {
-    const visible = dialogs.filter((dialog) => dialog.visible && hasText.test(dialog.text));
-    return { getByRole: (role, { name }) => {
-      assert.strictEqual(role, 'button');
-      const button = visible.flatMap((dialog) => dialog.buttons).find((label) => name.test(label));
-      return { first: () => ({
-        isVisible: async () => button === 'Dismiss dialog' && clicked.length > 0
-          ? new Promise((resolve) => { releaseVisibility = resolve; }) : Boolean(button),
-        click: async () => clicked.push(button),
-      }) };
-    } };
-  }
-  const s = await joined({ page, now, join: () => new Promise((resolve) => { releaseJoin = resolve; }) });
-  const poll = () => s.timers.filter((t) => t.ms === 1000).at(-1);
+  const page = { evaluate: async () => false, getByRole: () => locator, getByText: () => locator };
+  const s = await joined({ page, join: () => new Promise((resolve) => { releaseJoin = resolve; }) });
   try {
-    assert.strictEqual(polls, 0);
+    assert.equal(polls, 0);
     releaseJoin(s.call); await tick();
-    assert.strictEqual(polls, 1);
-    assert.deepStrictEqual(clicked, []);
-
-    captions.visible = true;
-    await poll().fn();
-    now.value = 1000;
-    await poll().fn();
-    assert.deepStrictEqual(clicked, []);
-
-    captions.visible = false;
-    now.value = 2000;
-    await poll().fn();
-    captions.visible = true;
-    now.value = 3000;
-    await poll().fn();
-    assert.deepStrictEqual(clicked, []);
-    now.value = 6000;
-    await poll().fn();
-    assert.deepStrictEqual(clicked, ['Dismiss dialog']);
-
-    const timer = poll();
-    const inFlight = timer.fn(); await tick();
+    assert.equal(polls, 1);
     s.msg({ type: 'leave' }); await s.done;
-    assert.strictEqual(timer.cleared, true);
-    releaseVisibility(true); await inFlight;
-    assert.strictEqual(poll(), timer);
-    assert.deepStrictEqual(clicked, ['Dismiss dialog']);
-  } finally { releaseJoin?.(s.call); s.stdin.end(); await s.done; }
+    finishLookup([]); await tick();
+    assert.equal(s.timers.some((timer) => timer.ms === 1000), false);
+  } finally { releaseJoin?.(s.call); finishLookup?.([]); s.stdin.end(); await s.done; }
 });
+
+test('Chromium dismisses the uniquely named Meet captions dialog after the grace period',
+  { skip: !chrome || !fs.existsSync(chrome) }, async () => {
+    const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    try {
+      const page = await browser.newPage();
+      const button = '<button class="dismiss">Dismiss dialog</button>';
+      const render = (label, body, extra = '') => page.setContent(`
+        <div role="dialog" aria-label="Settings"><button>Close</button></div>
+        <div id="captions" role="dialog" aria-label="${label}">${body}</div>${extra}
+        <script>document.addEventListener('click', ({target}) => {
+          document.body.dataset.clicked = target.textContent;
+          if (target.matches('.dismiss')) target.closest('#captions').hidden = true;
+        });</script>`);
+      await render('CAPTIONS and  translation', `<button>Turn off captions</button>${button}
+        <button hidden>Close</button><button disabled>Close</button>`);
+      const now = { value: 0 };
+      const s = await joined({ page, now });
+      const poll = () => s.timers.filter((t) => t.ms === 1000).at(-1);
+      async function advance(ms) {
+        for (let i = 0; i < 100 && !poll(); i++) await new Promise((r) => setTimeout(r, 10));
+        now.value = ms;
+        assert.ok(poll(), 'watcher is polling');
+        await poll().fn();
+      }
+      async function assertOpen() {
+        assert.equal(await page.locator('#captions').isVisible(), true);
+        assert.equal(await page.locator('body').getAttribute('data-clicked'), null);
+      }
+      async function assertDismissed() {
+        assert.equal(await page.locator('#captions').isVisible(), false);
+        assert.equal(await page.locator('body').getAttribute('data-clicked'), 'Dismiss dialog');
+        assert.ok(await page.getByRole('dialog', { name: 'Settings' }).isVisible());
+      }
+      try {
+        await advance(0);
+        await advance(2000);
+        await assertOpen();
+        await advance(3000);
+        await assertDismissed();
+
+        const title = '<h2>Captions and translation</h2>';
+        await render('', title + button);
+        await advance(4000);
+        await page.locator('#captions').evaluate((dialog) => { dialog.hidden = true; });
+        await advance(5000);
+        await page.locator('#captions').evaluate((dialog) => { dialog.hidden = false; });
+        await advance(7000);
+        await assertOpen();
+        await advance(10000);
+        await assertDismissed();
+
+        await render('Captions and translation', title + button);
+        await advance(11000);
+        await page.locator('.dismiss').evaluate((control) => control.replaceWith(control.cloneNode(true)));
+        await advance(14000);
+        await assertOpen();
+        await page.locator('#captions').evaluate((dialog) => {
+          const replacement = dialog.cloneNode(false);
+          replacement.append(...dialog.childNodes);
+          dialog.replaceWith(replacement);
+        });
+        await advance(17000);
+        await assertOpen();
+        await advance(20000);
+        await assertDismissed();
+
+        for (const [body, extra] of [
+          ['<button>Turn off captions</button>', ''],
+          [button + '<button>Close</button>', ''],
+          [button, '<div role="dialog" aria-label="Captions and translation"><button>Close</button></div>'],
+        ]) {
+          await render('Captions and translation', body, extra);
+          const start = now.value + 1000;
+          await advance(start);
+          await advance(start + 3000);
+          await assertOpen();
+        }
+      } finally { s.stdin.end(); await s.done; }
+    } finally { await browser.close(); }
+  });
 
 test('the Meet captions dialog watcher is off in audio mode and for other platforms', async () => {
   let polls = 0;
-  const page = { evaluate: async () => false, locator: () => { polls++; } };
+  const page = { evaluate: async () => false, getByRole: () => { polls++; } };
   const audio = await audioJoined({ page });
   const teams = await joined({ page, platform: 'teams' });
   for (const s of [audio, teams]) {

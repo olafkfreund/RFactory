@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createCallManager } = require('../call.js');
+const { createActionManager } = require('../actions.js');
 const { createInvestigationManager } = require('../investigations.js');
 const { createGrantManager } = require('../grants.js');
 const { hashLink } = require('../schedule.js');
@@ -1802,6 +1803,64 @@ const viewFor = (title) => ({ snapshot: async () => ({ items: [{ id: 'FCT-1', st
   standupData: async () => ({ cards: [{ card_key: 'FCT-1', title, status: 'ready' }], conflicting: 0,
     freshness: { state: 'current', last_polled_at: 'today' }, fetched_at: 'today' }) });
 const endCall = async (f) => { const stopping = f.manager.stop(); f.children.at(-1).close(); await stopping; };
+
+test('Meet delivers a completed caption move to scoped pending actions only once', async () => {
+  const binding = bindingFor('Alpha', [1]);
+  const readKeys = [], requests = [], writes = [];
+  const card = { card_key: 'FCT-161', title: 'Disposable test card', status: 'backlog', repository_id: 1 };
+  const view = {
+    snapshot: async () => ({ items: [161, 162].map((n) => ({ id: `FCT-${n}` })) }),
+    getCard: async (key) => {
+      readKeys.push(key);
+      const repositoryId = key === card.card_key ? 1 : 2;
+      return { card: { ...card, card_key: key, repository_id: repositoryId }, repositoryId, inRepository: true };
+    },
+  };
+  const actions = createActionManager({ readSource: view, writer: { apply: async (...args) => writes.push(args) },
+    record: { append: async () => {}, unfinished: () => [] }, redactor: makeRedactor([]),
+    scope: { writes_enabled: true, source: { repository_id: 1 } }, roles: { has: () => false }, enabled: true,
+    brain: { propose: async (_snapshot, { request, captionsMode }) => {
+      requests.push(request);
+      assert.equal(captionsMode, true);
+      const key = /fct[- ](\d+)/i.exec(request)?.[1];
+      return { action: 'move_card', args: { card_key: `FCT-${key}`, status: 'ready' } };
+    } },
+  });
+  await actions.recover();
+  const f = setup({ extra: { actions } });
+  try {
+    await f.manager.start(MEET, { binding, view, listen: 'platform' });
+    await f.heard('move', 'Hey Factory, move card fct 16');
+    assert.deepEqual(requests, []);
+    assert.deepEqual(actions.list().pending, []);
+    await f.heard('move', 'Hey Factory, move card fct 161 to ready');
+    await finishSpeech(f);
+    await f.heard('move', 'Hey Factory, move card fct 162 to ready.');
+    assert.deepEqual(requests, ['move card fct 161 to ready']);
+    const [proposal] = actions.list().pending;
+    assert.deepEqual(proposal.args, { card_key: 'FCT-161', status: 'ready' });
+    assert.equal(proposal.project_id, binding.projectId);
+    assert.match(proposal.hash, /^[a-f0-9]{64}$/);
+    await f.heard('missing', 'Hey Factory, move card fct 999 to ready');
+    await finishSpeech(f, f.messages().filter((m) => m.type === 'speak').length - 1);
+    await f.heard('foreign', 'Hey Factory, move card fct 162 to ready');
+    await flush();
+    assert.ok(requests.includes('move card fct 162 to ready'));
+    assert.deepEqual(readKeys, ['FCT-161', 'FCT-162']);
+    assert.deepEqual(actions.list().pending.map(({ id }) => id), [proposal.id]);
+    assert.deepEqual(writes, []);
+  } finally { await endCall(f); f.restore(); }
+});
+
+test('non-Meet platform captions keep the existing move routing', async () => {
+  const actions = fakeManager();
+  const f = setup({ extra: { actions } });
+  try {
+    await f.manager.start('https://teams.microsoft.com/l/meetup-join/test', { listen: 'platform' });
+    await f.heard('move', 'Hey Factory, move card fct 16');
+    assert.deepEqual(actions.requests, [['move card fct 16', 'Person', { captionsMode: true }]]);
+  } finally { await endCall(f); f.restore(); }
+});
 const said = (f) => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
 async function speakAll(f) {
   const done = new Set();
