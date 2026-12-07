@@ -59,9 +59,9 @@ None yet.
 
 ## Evidence
 
-- 1 red: `node --test --test-name-pattern='Meet captions recover' core/test/hearing.test.js` → the original hearing path dispatched `move card fct 16` before the complete caption.
+- 1 red: `node --test --test-name-pattern='Meet captions recover|Chromium dismisses' core/test/hearing.test.js bot/test/run.test.js` → the original hearing path dispatched `move card fct 16` before the complete caption.
 - 1: `node --test core/test/hearing.test.js web/test/call.test.js web/test/actions.test.js` → included in the passing microVM suite. The complete caption made one pending proposal, and the simulated writer saw zero calls.
-- 2 red: `node --test --test-name-pattern='Chromium dismisses' bot/test/run.test.js` → Chromium left the accessible-name-only dialog visible with the original watcher.
+- 2 red: `node --test --test-name-pattern='Meet captions recover|Chromium dismisses' core/test/hearing.test.js bot/test/run.test.js` → with Chromium required, the original watcher left the accessible-name-only dialog visible.
 - 2: `RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=<chromium> node --test bot/test/*.test.js` → included in the passing microVM suite, including dialog and control replacement, ambiguity, and stop behavior.
 - 3: `graphify update .` → rebuilt the tracked graph. The combined hearing, actions, call, investigations, and bot suites in `rf-80-build-dec07` passed 364 checks with zero failures or skips. No hosted call was used.
 
@@ -70,3 +70,11 @@ None yet.
 - claude-plan r1: not obtained (timed_out)
 
 Manager check: `web/call.js:771,814` has the platform at hearing initialisation and uses the existing captions flag for all providers. Step 1 now gates recovery separately and requires a non-Meet regression.
+
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 Chromium fixture is skipped unless RF_TEST_CHROME is set => rejected: the approved check requires real Chromium in the microVM and follows the existing bot suite convention. A CI workflow change is outside this plan.
+- claude-diff r1 F2 Other incomplete phrasings can still dispatch => rejected: the exception is deliberately limited to the move forms covered by this spec. The parser and prior behavior still apply to other phrases.
+- claude-diff r1 F3 Stop does not await disposal of the retained browser handles => rejected: stop initiates disposal synchronously and closes the browser host. Waiting for a page RPC could delay call termination. The in-flight regression checks that the watcher cannot restart after stop.
+- claude-diff r1 F4 Predecessor intent and spec are outside the implementation file list => rejected: they are the linked workflow artifacts, with their separate approval commits. All implementation files are listed.
+
+Claude Opus (medium) returned READY and independently reran the red regressions and all 364 focused checks locally. The reviewer did not verify the microVM, generated graph, or hosted Meet. The microVM result and graph rebuild are recorded above. Hosted Meet acceptance remains pending.
