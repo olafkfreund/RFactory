@@ -75,3 +75,11 @@ None yet.
 - claude-plan r1 F5 The Containerfile test does not verify the APT change => fixed (steps 2 and 3 distinguish copy regression coverage from installed-package acceptance)
 
 Claude Opus (medium) returned NOT READY on the initial draft. Both required fixes and the three smaller corrections are incorporated above. The original findings, versions, SDK range and release workflow digest checks were confirmed from the pinned source and release log. Debian publishes the fixed package, and its installation in the actual candidate remains to be verified. No application, image or cluster changes were made during review.
+
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 Package-version commands were absent from the test logs => fixed (production installs and version-query output recorded in step 1 evidence, and read-only image inspection confirmed 7.1.2)
+- claude-diff r1 F2 Scan log omitted scanner version, database date, invocation and exit code => fixed (the manager verified the scanner metadata and invocation; step 3 records 0.77.0, the active database timestamp, release flags and exit 0)
+- claude-diff r1 F3 Candidate was built before the source commit => fixed (the copied lockfile and the committed lockfile both hash to `5c1c49fe480e7c81215219c45ff154ccb73d4df5030c1fe11a21de8918b6b9d9`; the build log shows the committed APT refresh argument. Release CI still scans the exact signed release candidate)
+- claude-diff r1 F4 Evidence did not show the registry metadata comparison => fixed (`npm view cross-spawn@7.1.2 license engines dependencies --json` confirmed MIT, Node `>= 8`, and the unchanged `which`, `path-key`, and `shebang-command` ranges)
+
+Claude Opus (medium) returned READY for the diff. The manager also reran the Containerfile test and confirmed one pass. The reviewer did not execute builds, scans or tests, or verify the later GitOps and Meet steps.
