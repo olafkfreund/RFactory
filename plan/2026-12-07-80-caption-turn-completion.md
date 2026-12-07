@@ -1,0 +1,65 @@
+---
+status: draft
+issue: 80
+spec: spec/2026-12-07-80-caption-turn-completion.md
+tiers:
+  1: "heavy — caption replay controls whether a privileged proposal can be queued twice"
+  2: "heavy — automated browser input must stay within the unique post-admission dialog"
+  3: "standard — existing suite coverage and generated repository graph"
+reviewers:
+  - "claude (plan) — independent check of move uniqueness, scope and dialog identity"
+  - "claude (diff) — fresh check of the patch against approval and browser boundaries"
+files:
+  - core/src/call/hearing.js
+  - core/test/hearing.test.js
+  - web/test/call.test.js
+  - bot/run.js
+  - bot/test/run.test.js
+  - graphify-out/**
+  - plan/2026-12-07-80-caption-turn-completion.md
+dependencies: []
+---
+
+# Plan: Recover complete commands and dismiss the captions dialog in Meet
+
+Meet captions can deliver a truncated move, then complete the same addressed slot after the quiet window. Hold the incomplete move and dispatch the first complete move once. Keep the existing action parser, project binding, hash, approval and revalidation. Keep the CFactory investigation-card guard. After admission, dismiss only a uniquely identified visible Captions and translation dialog with one safe button. Apply the existing grace period to that same dialog and button.
+
+## Steps
+
+1. `core/src/call/hearing.js:14,54,61–95`, `core/test/hearing.test.js:196,271,538`, `web/test/call.test.js` (action routing fixtures): classify an addressed slot before updating dispatch history. Only for Meet platform captions, hold a direct move that ends at a card key or a dangling `to`. Recognise the existing move introducers and card-key spellings within that narrow condition. No timer extension, fallback question, or history entry for the fragment. Mark the slot as having dispatched a move before sending its first complete move to `onAddressed`. Suppress subsequent moves in that slot, including changed key or destination. Preserve ordinary replay semantics, separate wakes and new blocks, existing caption-tolerant complete forms such as `already` for `to ready`, no-self-wake and audio input. Keep the action parser and all writer paths unchanged. Add a same-block regression for `move card fct 16` → `move card fct 161 to ready`, advancing the existing quiet clock between deliveries. Add checks for a dangling `to`, repeats, punctuation edits, changed key and destination, a new wake and block, an untouched unrelated request and own transcription. Exercise the real action manager from the call test harness with an ordinary card and a fake scoped reader, proposer and writer. Assert one pending hash-bound proposal, zero writer calls before approval, and no proposal or write for unresolved or out-of-scope targets. Verify with `node --test core/test/hearing.test.js web/test/call.test.js web/test/actions.test.js`. Capture a failing same-block test before changing the implementation.
+   Deps: none
+   Traps: Slot bookkeeping currently uses wake order and prefix comparisons. Keep existing slot-alignment regression tests and avoid changing which snapshots or speakers can wake the bot. Never turn a partial or ambiguous key into a target. Do not approve the regression proposal.
+
+2. `bot/run.js:195–214,359,601`, `bot/test/run.test.js:128–196`: keep the existing Meet captions-only watcher and its lifecycle. Use the union of visible dialogs matched by the normalized accessible name or visible title, deduplicated by DOM element. Require exactly one dialog, then exactly one visible, enabled, recognized close or dismiss control inside it. Keep the identity of the observed dialog and button during the 2.5-second grace period. Reset the observation on a missing, ambiguous, detached or replaced candidate. Re-resolve uniqueness and verify the same DOM elements immediately before clicking a pinned button, so the click cannot retarget a replacement. Check the call is still active after asynchronous observations. Release temporary DOM handles on reset or exit. Add Chromium coverage in the existing bot test file using its fake clock and the established `RF_TEST_CHROME` test convention. Exercise visible and accessible-only title variants, both identifying the same dialog, missing/hidden/disabled and competing controls, a short-lived dialog, replaced dialog and replaced button, a pending poll at call stop, the regression for pre-admission, and the audio and non-Meet exclusions. Assert that toggles and outside controls receive no clicks. Verify with `RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=<chromium> node --test bot/test/run.test.js` and capture the failing accessible-only fixture before the fix.
+   Deps: none
+   Traps: Do not broaden the button names, use a generic page close, send Escape, or change the provider's admission or caption toggle. Only the existing watcher may perform the dismiss click. No dependency change.
+
+3. `graphify-out/**` and this plan: after both steps, run `graphify update .` on the changed checkout. In a disposable microVM, stage the same source revision and dependencies from the existing lockfiles and run the tests below with Chromium required. Record the red and green results and fixture limits in `## Evidence`. Obtain a fresh read-only diff review before opening the PR.
+   Deps: 1, 2
+   Traps: Keep VM scratch inputs separate from the repo, clean up the VM, and report fixture evidence separately from hosted acceptance. Preserve the existing issue's in-call approval boundary.
+
+## Tests
+
+- `node --test core/test/hearing.test.js core/test/actions.test.js core/test/claude-cli.test.js web/test/call.test.js web/test/actions.test.js web/test/investigations.test.js`
+- `RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=<chromium> node --test bot/test/*.test.js`
+- Confirm the focused red checks fail on the original code for their intended assertions, and the final microVM runs pass with no Chromium skips.
+
+## Post-merge
+
+1. With separate authorisation for the hosted release and acceptance run, use a project-bound Meet captions call. Check a spoken repository alias, a move of an ordinary disposable card through to one pending proposal, and the board-share request. Leave all proposals unapproved. Observe the captions dialog after admission if it appears, otherwise mark it unobserved. Do not count a fixture result as that live check.
+
+## Rollback
+
+Revert the implementation commits together. No schemas, dependencies or external action contracts change. A hosted rollback requires separate authorisation under #80.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+Pending implementation.
+
+## Review triage
+
+Pending plan review.
