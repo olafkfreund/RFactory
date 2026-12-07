@@ -811,7 +811,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
     child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
     try {
-      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
+      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
+        selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');

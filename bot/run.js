@@ -54,7 +54,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   const handles = new Set();
   let call = null, host = null, bridge = null, dir = null, timer = null, pollTimer = null, retryTimer = null, joinWait = null;
   let leftTimer = null, rosterTimer = null, noAudioTimer = null, noticeTimer = null, captionsDialogTimer = null;
-  let captionsDialogVisibleAt = null;
+  let captionsDismiss = null;
   let closing = false, heardPcm = false, segment = 0;
   let holdChat = false, chatSent = false, captionsKnown = false;
   let avatarPage = null, displayReady = false, pairingUpdate = Promise.resolve();
@@ -191,26 +191,66 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     if (!closing) leftTimer = d.clock.setTimeout(watchLeft, 4000);
   }
 
+  const disposeCaptionTarget = async (target) => {
+    if (target) await Promise.allSettled([target.dialog.dispose(), target.button.dispose()]);
+  };
+
+  async function findCaptionDismiss(page) {
+    const title = /^captions\s+and\s+translation$/i;
+    const dialogs = await page.getByRole('dialog', { name: title }).or(page.getByRole('dialog').filter({
+      has: page.getByText(title).filter({ visible: true }),
+    })).filter({ visible: true }).elementHandles();
+    if (dialogs.length !== 1) {
+      await Promise.allSettled(dialogs.map((dialog) => dialog.dispose()));
+      return null;
+    }
+    const [dialog] = dialogs;
+    const buttons = [];
+    let button;
+    try {
+      buttons.push(...await dialog.$$('role=button[name=/^(close|dismiss)( (dialog|captions and translation))?$/i]'));
+      const eligible = [];
+      for (const candidate of buttons) {
+        if (await candidate.isVisible() && await candidate.isEnabled() &&
+          await candidate.evaluate((node, root) => node.closest('[role="dialog"], dialog') === root, dialog)) {
+          eligible.push(candidate);
+        }
+      }
+      if (eligible.length !== 1) return null;
+      [button] = eligible;
+      return { dialog, button };
+    } finally {
+      const unused = buttons.filter((candidate) => candidate !== button);
+      if (!button) unused.push(dialog);
+      await Promise.allSettled(unused.map((handle) => handle.dispose()));
+    }
+  }
+
   // shortcut: uses the provider's private page until its post-admission sweep can handle this in captions mode.
   async function watchCaptionsDialog() {
     if (closing) return;
     const page = call?._inner?.page;
+    const previous = captionsDismiss;
+    captionsDismiss = null;
+    let target;
     try {
-      if (page) {
-        const close = page.locator('[role="dialog"]:visible').filter({ hasText: /captions and translation/i })
-          .getByRole('button', { name: /^(close|dismiss)( (dialog|captions and translation))?$/i }).first();
-        if (await close.isVisible()) {
-          // Give the provider time to toggle captions through this same popup.
-          const now = d.clock.now();
-          captionsDialogVisibleAt ??= now;
-          if (!closing && now - captionsDialogVisibleAt >= 2500) {
-            await close.click({ timeout: 1000 });
-            captionsDialogVisibleAt = null;
-          }
-        } else captionsDialogVisibleAt = null;
+      target = page && await findCaptionDismiss(page);
+      if (target && !closing) {
+        const same = previous && await target.button.evaluate((button, handles) =>
+          button === handles.previousButton && handles.dialog === handles.previousDialog,
+        { previousButton: previous.button, previousDialog: previous.dialog, dialog: target.dialog });
+        const now = d.clock.now();
+        // Allow the provider to finish using this exact popup before closing it.
+        target.since = same ? previous.since : now;
+        if (!closing && now - target.since >= 2500) await target.button.click({ timeout: 1000 });
+        else if (!closing) { captionsDismiss = target; target = null; }
       }
-    } catch { captionsDialogVisibleAt = null; }
-    if (!closing) captionsDialogTimer = d.clock.setTimeout(watchCaptionsDialog, 1000);
+    } catch { /* page busy, navigating or target changed: start a new observation */ }
+    finally {
+      await disposeCaptionTarget(previous);
+      await disposeCaptionTarget(target);
+      if (!closing) captionsDialogTimer = d.clock.setTimeout(watchCaptionsDialog, 1000);
+    }
   }
 
   async function pollRoster() {
@@ -357,6 +397,8 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     if (noAudioTimer) d.clock.clearTimeout(noAudioTimer);
     if (noticeTimer) d.clock.clearTimeout(noticeTimer);
     if (captionsDialogTimer) d.clock.clearTimeout(captionsDialogTimer);
+    void disposeCaptionTarget(captionsDismiss);
+    captionsDismiss = null;
     stopping = Promise.resolve().then(async () => {
       if (code) exitCode = code;
       stopStarted = Date.now();
