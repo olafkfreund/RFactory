@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 80
 spec: spec/2026-12-07-80-web-release-security.md
 tiers:
