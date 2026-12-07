@@ -58,7 +58,12 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `npm --prefix core ci --omit=dev --no-audit --no-fund` followed by `node -p 'require("./core/node_modules/cross-spawn/package.json").version'` → the original production install resolved `7.0.6`. The targeted suite passed 92 tests before editing.
+- 1: `npm --prefix core ci --omit=dev --no-audit --no-fund` followed by the same version query → `7.1.2`. The targeted suite passed 92 tests after editing. A parsed JSON comparison confirmed only that record's version, tarball URL and integrity changed.
+- 2 red: `gh run view 47828127617 --log-failed` → release Trivy scan reported `libtiff6` `4.5.0-6+deb12u4`, with the fix available in `4.5.0-6+deb12u5`.
+- 2: `node --test web/test/containerfile.test.js` → one copy-coverage check passed. Inspection in the candidate confirmed `libtiff6` `4.5.0-6+deb12u5`, satisfying `dpkg --compare-versions`.
+- 3: `docker buildx build --platform linux/amd64 --load -f web/Containerfile --build-arg CHROME_VERSION= --build-arg RFACTORY_COMMIT=ffb8fe67ae37669d26e2b0f662fc64bd3f3604cb -t rfactory-local:80-security-dec07 .` → amd64 image ID `sha256:b7cf9295d749eea9b14bfdded1ce0deffab261416413aaeffae48bf7f6fc4691`. Read-only inspection found `libtiff6` `4.5.0-6+deb12u5` and `cross-spawn` `7.1.2`.
+- 3: `trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 rfactory-local:80-security-dec07` → exit 0 using Trivy 0.77.0 with the 2026-12-07 13:03 UTC database. The candidate had zero findings under the release gate. `git diff --check` passed, and the guest runtime sources and release workflow had no diff against the merged captions source base `ffb8fe6`.
 
 ## Review triage
 
