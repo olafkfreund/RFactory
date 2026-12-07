@@ -12,6 +12,7 @@ reviewers:
 files:
   - core/src/call/hearing.js
   - core/test/hearing.test.js
+  - web/call.js
   - web/test/call.test.js
   - bot/run.js
   - bot/test/run.test.js
@@ -26,7 +27,7 @@ Meet captions can deliver a truncated move, then complete the same addressed slo
 
 ## Steps
 
-1. `core/src/call/hearing.js:14,54,61–95`, `core/test/hearing.test.js:196,271,538`, `web/test/call.test.js` (action routing fixtures): classify an addressed slot before updating dispatch history. Only for Meet platform captions, hold a direct move that ends at a card key or a dangling `to`. Recognise the existing move introducers and card-key spellings within that narrow condition. No timer extension, fallback question, or history entry for the fragment. Mark the slot as having dispatched a move before sending its first complete move to `onAddressed`. Suppress subsequent moves in that slot, including changed key or destination. Preserve ordinary replay semantics, separate wakes and new blocks, existing caption-tolerant complete forms such as `already` for `to ready`, no-self-wake and audio input. Keep the action parser and all writer paths unchanged. Add a same-block regression for `move card fct 16` → `move card fct 161 to ready`, advancing the existing quiet clock between deliveries. Add checks for a dangling `to`, repeats, punctuation edits, changed key and destination, a new wake and block, an untouched unrelated request and own transcription. Exercise the real action manager from the call test harness with an ordinary card and a fake scoped reader, proposer and writer. Assert one pending hash-bound proposal, zero writer calls before approval, and no proposal or write for unresolved or out-of-scope targets. Verify with `node --test core/test/hearing.test.js web/test/call.test.js web/test/actions.test.js`. Capture a failing same-block test before changing the implementation.
+1. `core/src/call/hearing.js:14,54,61–95`, `core/test/hearing.test.js:196,271,538`, `web/call.js:771,814`, `web/test/call.test.js` (action routing fixtures): pass a switch for move recovery only when the platform is `meet` and the selected listen mode is `platform`. Keep the existing `captionsMode` behavior for all platforms. Classify the addressed slot before updating dispatch history. For move recovery, hold a direct move that ends at a card key or a dangling `to`. Recognise the existing move introducers and card-key spellings within that narrow condition. Leave the quiet window unchanged and keep the fragment out of the question path and dispatch history. Mark the slot as having dispatched a move before sending its first complete move to `onAddressed`. Suppress subsequent moves in that slot, including changed key or destination. Preserve ordinary replay semantics, separate wakes and new blocks, existing caption-tolerant complete forms such as `already` for `to ready`, no-self-wake and audio input. Keep the action parser and all writer paths unchanged. Add a same-block regression for `move card fct 16` → `move card fct 161 to ready`, advancing the existing quiet clock between deliveries. Add checks for a dangling `to`, repeats, punctuation edits, changed key and destination, a new wake and block, an untouched unrelated request, non-Meet captions and own transcription. Exercise the real action manager from the call test harness with an ordinary card and a fake scoped reader, proposer and writer. Assert one pending hash-bound proposal, zero writer calls before approval, and zero proposals and writes for unresolved or out-of-scope targets. Verify with `node --test core/test/hearing.test.js web/test/call.test.js web/test/actions.test.js`. Capture a failing same-block test before changing the implementation.
    Deps: none
    Traps: Slot bookkeeping currently uses wake order and prefix comparisons. Keep existing slot-alignment regression tests and avoid changing which snapshots or speakers can wake the bot. Never turn a partial or ambiguous key into a target. Do not approve the regression proposal.
 
@@ -62,4 +63,6 @@ Pending implementation.
 
 ## Review triage
 
-Pending plan review.
+- claude-plan r1: not obtained (timed_out)
+
+Manager check: `web/call.js:771,814` has the platform at hearing initialisation and uses the existing captions flag for all providers. Step 1 now gates recovery separately and requires a non-Meet regression.
