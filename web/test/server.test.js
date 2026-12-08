@@ -1799,3 +1799,47 @@ test('workspace HTTP and event projections enforce project membership and reques
   const list = await (await get('/api/meetings?project=repo:1')).json();
   assert.equal(list.active_href, '/meetings/' + id);
 });
+
+test('legacy notes routes apply the workspace grant to a bound set and honour deletion', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-workspace-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { randomUUID } = require('node:crypto');
+  const { createMeetings } = require('../meetings.js');
+  const { createNotesManager } = require('../notes.js');
+  const { createRecord } = require('../actions-record.js');
+  const id = randomUUID(), projectId = 'repo:1', outsider = 'outside@example.com';
+  const meetings = createMeetings({ dir: path.join(dir, 'meetings') });
+  const roles = rolesFor([ME, outsider].join(','), [ME, outsider].join(','));
+  const redactor = makeRedactor([]);
+  const record = createRecord({ dir: path.join(dir, 'actions'), redactor });
+  const notes = createNotesManager({ record, redactor, roles, meetings,
+    mayUseMeeting: (project, email) => project === projectId && email === ME });
+  meetings.start(id, projectId);
+  notes.startCall(1, { meetingId: id, project: { id: projectId, name: 'Alpha' } });
+  notes.note({ kind: 'decision', text: 'Approved only by the test approver' }, { generation: 1 });
+  meetings.finish(id);
+  notes.endCall();
+  const { id: setId, hash } = notes.list(ME, projectId).sets[0];
+
+  const get = await start(t, {
+    source: { ...source, listProjects: async () => [], listRepositories: async () => [] },
+    roles, redactor, meetings, notes,
+    scope: { projects: { allow: [{ id: projectId }] }, meeting_workspaces: { members: { [projectId]: [ME] } } },
+  });
+  const project = '?project=' + encodeURIComponent(projectId);
+  assert.deepEqual((await (await get('/api/notes' + project, {}, outsider)).json()).sets, []);
+  const root = '/api/notes/' + setId;
+  const headers = { origin: get.base, 'x-rfactory-action': '1' };
+  const post = { method: 'POST', headers, body: JSON.stringify({ hash }) };
+  for (const operation of ['approve', 'discard', 'note/edit', 'note/remove', 'note/propose']) {
+    assert.equal((await get(root + '/' + operation + project, post, outsider)).status, 404);
+  }
+  assert.equal((await get(root + '/approve' + project, post)).status, 200);
+  assert.equal((await get(root + '/download' + project, {}, outsider)).status, 404);
+  assert.match(await (await get(root + '/download' + project)).text(), /Approved only/);
+  const outcome = await (await get('/api/meetings/' + id)).json();
+  assert.equal(outcome.recap.state, 'saved');
+  assert.equal((await get('/api/meetings/' + id, { method: 'DELETE', headers })).status, 204);
+  assert.equal((await get(root + '/download' + project)).status, 404);
+  assert.equal((await get(root + '/approve' + project, post)).status, 404);
+});

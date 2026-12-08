@@ -111,3 +111,5 @@ a.card-title:hover { text-decoration: underline; text-decoration-color: var(--c,
   font: 500 .75rem/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .action-buttons, .share-buttons, .investigation-buttons { display: flex; gap: .5rem; margin-top: .5rem; }
 .footer { max-width: 78rem; margin: 0 auto; padding: 0 1.6rem 1.5rem; color: var(--muted); font: 500 .75rem var(--font-mono); }
+
+.meeting-recap-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }

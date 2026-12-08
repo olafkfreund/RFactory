@@ -501,6 +501,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         const snap = await snapshot(c);
         if (now() >= deadline || c.closed) throw Error('timeout');
         const result = await brain.turn(snap, { deadline, question: question.text, privateTurn: true });
+        if (now() >= deadline) throw Error('timeout');
         const text = c.maskLink(checkFacts(redactor.toModel(result.text), snap));
         typedResult(c, question, generation, 'answered', { answer: text });
       } catch { typedResult(c, question, generation, 'failed', { answer: SORRY }); }
