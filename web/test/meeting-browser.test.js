@@ -159,7 +159,8 @@ test('real browser uses the project meeting link, private question, and same-lin
       await once(f.server, 'listening');
       await page.goto(origin + href);
       await page.getByText('Saved', { exact: true }).waitFor();
-      await page.locator('#recap-markdown').getByText(decision, { exact: false }).waitFor();
+      await page.locator('#recap-markdown').waitFor();
+      assert.ok((await page.locator('#recap-markdown').textContent()).includes(decision));
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /backlog|abc-defg-hij|Private fixture/);
       console.log('workspace acceptance passed; source', process.env.RFACTORY_TEST_SHA || 'working tree');
     } finally {

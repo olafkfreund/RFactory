@@ -14,6 +14,8 @@ function createMeetings({ dir, now = Date.now }) {
   const file = (id) => path.join(dir, id + '.json');
   const expired = (record) => now() >= (record.endedAt ?? record.startedAt + CALL_MS) + KEEP_MS;
   const locks = new Map();
+  let catalog;
+  const summary = ({ id, projectId, startedAt, endedAt, state }) => ({ id, projectId, startedAt, endedAt, state });
 
   function ids() {
     try { return fs.readdirSync(dir).filter((name) => name.endsWith('.json') && UUID.test(name.slice(0, -5))).map((name) => name.slice(0, -5)); }
@@ -61,6 +63,7 @@ function createMeetings({ dir, now = Date.now }) {
       try { fs.writeFileSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       fs.renameSync(scratch, file(record.id));
       syncDir();
+      catalog?.set(record.id, summary(record));
     } finally {
       fs.rmSync(scratch, { force: true });
     }
@@ -73,6 +76,7 @@ function createMeetings({ dir, now = Date.now }) {
       const record = read(id);
       if (record && !expired(record)) continue;
       fs.rmSync(file(id), { force: true });
+      catalog?.delete(id);
       changed = true;
     }
     if (changed) syncDir();
@@ -96,8 +100,11 @@ function createMeetings({ dir, now = Date.now }) {
     }
   }
 
-  const recent = (projectId) => ids().map(stored).filter((record) => record?.projectId === projectId)
-    .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)).slice(0, 20).map(safe);
+  function recent(projectId) {
+    catalog ??= new Map(ids().map(stored).filter(Boolean).map((record) => [record.id, summary(record)]));
+    return [...catalog.values()].filter((record) => record.projectId === projectId && !expired(record))
+      .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)).slice(0, 20);
+  }
 
   function locked(id, fn) {
     const result = Promise.resolve(locks.get(id)).catch(() => {}).then(fn);
@@ -126,6 +133,12 @@ function createMeetings({ dir, now = Date.now }) {
   }
 
   async function recover(hasApproval) {
+    if (fs.existsSync(dir)) {
+      const scratchName = /^[0-9a-f-]{36}\.[0-9a-f-]{36}\.tmp$/;
+      const scratch = fs.readdirSync(dir).filter((name) => scratchName.test(name));
+      for (const name of scratch) fs.rmSync(path.join(dir, name), { force: true });
+      if (scratch.length) syncDir();
+    }
     for (const id of ids()) {
       const record = stored(id);
       if (!record) continue;
@@ -146,6 +159,7 @@ function createMeetings({ dir, now = Date.now }) {
       const record = stored(id);
       if (!record || record.state === 'active') return false;
       fs.unlinkSync(file(id));
+      catalog?.delete(id);
       syncDir();
       return true;
     });

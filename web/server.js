@@ -118,7 +118,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
         : { state: 'unavailable' };
     return { id, project: { id: projectId, name: binding?.name ?? projectId }, state, hearing: live?.hearing ?? null,
       started_at: new Date(startedAt).toISOString(), ended_at: endedAt === null ? null : new Date(endedAt).toISOString(),
-      recap, outcomes, can_ask: state === 'in-call', can_delete: state !== 'in-call' && state !== 'joining' && roles.has(email, 'approver'),
+      recap, outcomes, can_ask: state === 'in-call' && !live?.closing, can_delete: state !== 'in-call' && state !== 'joining' && roles.has(email, 'approver'),
       ...(live?.question ? { question: live.question } : {}) };
   }
 

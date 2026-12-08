@@ -946,7 +946,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     subscribeMeeting(fn) { meetingListeners.add(fn); return () => meetingListeners.delete(fn); },
     meetingState(id, email) {
       if (!call || call.meetingId !== id) return null;
-      return { state: call.closed ? 'ended' : call.inCall ? 'in-call' : 'joining',
+      const state = call.closed ? current.get('state')?.state : call.inCall ? 'in-call' : 'joining';
+      return { state: state === 'in-call' ? state : 'joining', closing: call.closed,
         hearing: current.get('hearing')?.state ?? null, outcomes: meetingOutcomes(),
         question: call.typed.get(typeof email === 'string' ? email.toLowerCase() : '') };
     },
