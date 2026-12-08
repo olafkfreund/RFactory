@@ -26,7 +26,10 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   // The set a route names: unknown when it is another project's or past its 24 hours.
   function find(setId, projectId) {
     const set = running?.id === setId ? running : ended.get(setId);
-    if (!set || !same(set.project?.id, projectId) || (set.meetingId && !meetings.get(set.meetingId))) return null;
+    if (!set || !same(set.project?.id, projectId)) return null;
+    try {
+      if (set.meetingId && !meetings.get(set.meetingId)) return null;
+    } catch { return null; }
     if (set !== running && now() >= Date.parse(set.ended_at) + KEEP) return null;
     return set;
   }
@@ -38,10 +41,12 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
 
   function allowedOnLegacyRoute(setId, projectId, email) {
     const set = running?.id === setId ? running : ended.get(setId);
-    const meetingId = set?.meetingId ?? record.meetingForNote?.(setId);
-    if (!meetingId) return true;
-    const meeting = meetings?.get(meetingId);
-    return meeting?.projectId === projectId && mayUseMeeting(projectId, email);
+    try {
+      const meetingId = set ? set.meetingId : record.meetingForNote?.(setId);
+      if (!meetingId) return true;
+      const meeting = meetings?.get(meetingId);
+      return meeting?.projectId === projectId && mayUseMeeting(projectId, email);
+    } catch { return false; }
   }
 
   function awaiting(meetingId) {

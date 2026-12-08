@@ -652,3 +652,11 @@ test('a lost reply reconciles a completed write by ID without revealing it after
   assert.equal(f.writes.length, 1);
   assert.equal(f.lookups.length, 1);
 });
+
+test('legacy note access fails closed when the persisted meeting binding is unreadable', () => {
+  const { manager } = setup({ record: { meetingForNote() { throw new Error('audit unavailable'); } } });
+  assert.equal(manager.allowedOnLegacyRoute('unknown', 'p1', OWNER), false);
+  manager.startCall(1, { project: { id: 'p1' } });
+  const [legacy] = manager.list(OWNER, 'p1').sets;
+  assert.equal(manager.allowedOnLegacyRoute(legacy.id, 'p1', OWNER), true);
+});
