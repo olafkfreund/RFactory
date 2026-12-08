@@ -13,6 +13,7 @@ class Node {
   get firstChild() { return this.children[0] || null; }
   appendChild(c) { this.children.push(c); return c; }
   removeChild(c) { this.children.splice(this.children.indexOf(c), 1); }
+  replaceChildren(...children) { this.children = children; this.text = ''; }
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(ev, fn) { this.listeners[ev] = fn; }
   querySelector(tag) { return this.all().find((n) => n.tag === tag) || null; }
