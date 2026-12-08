@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 99
 intent: intent/2026-12-08-99-meeting-workspace.md
 ---
