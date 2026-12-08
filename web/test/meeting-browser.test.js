@@ -150,7 +150,12 @@ test('real browser uses the project meeting link, private question, and same-lin
       await page.getByText('Awaiting approval', { exact: true }).waitFor();
       await page.getByRole('link', { name: 'Review on the project page' }).click();
       await page.locator('#notes').getByRole('button', { name: 'Approve', exact: true }).click();
-      await page.locator('#notes').getByRole('link', { name: 'Download' }).waitFor();
+      const download = page.locator('#notes').getByRole('link', { name: 'Download' });
+      await download.waitFor();
+      const approved = await page.request.get(new URL(await download.getAttribute('href'), origin).href);
+      assert.equal(approved.status(), 200);
+      const markdown = await approved.text();
+      assert.match(markdown, /Ship the reviewed release Friday/);
       await close();
 
       f = fixture(dir);
@@ -160,7 +165,7 @@ test('real browser uses the project meeting link, private question, and same-lin
       await page.goto(origin + href);
       await page.getByText('Saved', { exact: true }).waitFor();
       await page.locator('#recap-markdown').waitFor();
-      assert.ok((await page.locator('#recap-markdown').textContent()).includes(decision));
+      assert.equal(await page.locator('#recap-markdown').textContent(), markdown);
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /backlog|abc-defg-hij|Private fixture/);
       console.log('workspace acceptance passed; source', process.env.RFACTORY_TEST_SHA || 'working tree');
     } finally {
