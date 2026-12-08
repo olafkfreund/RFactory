@@ -828,9 +828,9 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1796747566.7075133,
-    "seen": 1796747752.6100996,
-    "ast_hash": "6f02c4e82ad399aa66f20ed9acbfc5ba",
+    "mtime": 1796748312.860431,
+    "seen": 1796748333.8807626,
+    "ast_hash": "d4cfdc897ea27c322a19e52bcd691fcf",
     "semantic_hash": ""
   },
   "web/public/desktop.js": {
@@ -846,9 +846,9 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1796747666.7093546,
-    "seen": 1796747752.6102457,
-    "ast_hash": "1c520bf6fc304764a54d9519063adbea",
+    "mtime": 1796748312.8557594,
+    "seen": 1796748333.880898,
+    "ast_hash": "39a117cda85b7cf15b2b158e7c053ae1",
     "semantic_hash": ""
   },
   "web/share-desktop.js": {
@@ -876,9 +876,9 @@
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1796742793.9547937,
-    "seen": 1796747752.610265,
-    "ast_hash": "f64615128b06bb341437a63443565e58",
+    "mtime": 1796748366.3130758,
+    "seen": 1796748391.9706736,
+    "ast_hash": "eb424e3613e51119b66d008d3a47184c",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1796747404.5333083,
-    "seen": 1796747752.610296,
-    "ast_hash": "1ecb792897ffc03d6e85fa1fb9d8cb7d",
+    "mtime": 1796748312.8599863,
+    "seen": 1796748333.8809452,
+    "ast_hash": "f63609d9ea85e263a71fa9888d73322b",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -3078,15 +3078,15 @@
     "semantic_hash": ""
   },
   "web/notes.js": {
-    "mtime": 1796747054.7802951,
-    "seen": 1796747752.6100945,
-    "ast_hash": "8d65703a15c18fd49d4728c324750712",
+    "mtime": 1796748312.855964,
+    "seen": 1796748333.8807576,
+    "ast_hash": "fff7953ef840cf4e076827d0e769b092",
     "semantic_hash": ""
   },
   "web/test/notes.test.js": {
-    "mtime": 1796742793.9547937,
-    "seen": 1796747752.6102889,
-    "ast_hash": "27d000c7602c1d11fbf8a5d70654e49b",
+    "mtime": 1796747857.637861,
+    "seen": 1796748333.8809388,
+    "ast_hash": "f07275775ae0f5d9fbc933372e978e99",
     "semantic_hash": ""
   },
   "core/src/brains/claude-note-system-prompt.txt": {
@@ -3372,9 +3372,9 @@
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
-    "mtime": 1796747377.9037938,
-    "seen": 1796747752.6106598,
-    "ast_hash": "5b8b52a7804aa4d59c12826ec0189aca",
+    "mtime": 1796748312.8579278,
+    "seen": 1796748333.881262,
+    "ast_hash": "2275a652a0a9b57645146613e3f50a09",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
@@ -3504,9 +3504,9 @@
     "semantic_hash": ""
   },
   "web/test/meeting-browser.test.js": {
-    "mtime": 1796747734.1819665,
-    "seen": 1796747752.6102843,
-    "ast_hash": "f03a1591f68e1810a42a03ae7a4d57e3",
+    "mtime": 1796748312.858826,
+    "seen": 1796748333.880934,
+    "ast_hash": "35dddd2a78230430757ae936267d0890",
     "semantic_hash": ""
   },
   "web/test/meetings.test.js": {
