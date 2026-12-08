@@ -115,8 +115,9 @@ None yet.
 - 1: `node --test web/test/meetings.test.js` → four restart, retention, retry and invalid-record checks passed.
 - 2: `node --test core/test/scope.test.js web/test/meetings.test.js web/test/server.test.js web/test/notes.test.js web/test/call.test.js` → 250 passed, including workspace project and origin checks.
 - 3: `node --test web/test/server.test.js web/test/call.test.js` → command-shaped typed input remained private and requester-isolated in call state, HTTP and SSE.
-
+- 4: `node --test web/test/app.test.js web/test/meeting-browser.test.js` → project links, signed-in status, requester-only replies, and the same approved bytes after restart passed in required Chrome.
 - 5: `node --test web/test/call.test.js web/test/vm-call.test.js desktop/guest/agent/call.test.js bot/test/run.test.js` → raw-link ordering, split frames, late link delivery and one-shot notices passed.
+- 6: `RFACTORY_REQUIRE_BROWSER=1 node --test core/test/scope.test.js web/test/meetings.test.js web/test/call.test.js web/test/server.test.js web/test/notes.test.js web/test/app.test.js web/test/containerfile.test.js web/test/vm-call.test.js desktop/guest/agent/call.test.js bot/test/run.test.js web/test/meeting-browser.test.js` → 379 passed, 0 skipped at d573ca04888afa15066fc24bed4876c3a89d04f8 in the disposable microVM. Chrome ran as UID 1000 with only the fixture actions volume writable. The private reply, recap recovery, cross-project denial, and draft discard assertions passed.
 
 ## Review triage
 
@@ -126,5 +127,11 @@ None yet.
 - claude-plan r1 F3 Requester isolation is underspecified on streams => fixed (browser contract and step 3 require per-subscriber projections and a two-user stream test)
 - claude-plan r1 F4 VM transport compatibility is missing a regression check => fixed (step 5 specifies both VM forwarding and guest reconstruction checks)
 - agy-plan r1: not obtained (timed_out)
+- claude-diff r1: not obtained (timed_out)
+- claude-diff r2: 4 findings
+- claude-diff r2 F1 [blocker] The meeting store is outside the mounted persistent actions volume => fixed (c0a1f15 puts it under the mount and exercises restart with only the fixture actions directory writable)
+- claude-diff r2 F2 Discarding a draft also deletes its meeting => fixed (c0a1f15 preserves the meeting and verifies that no saved recap remains)
+- claude-diff r2 F3 A failed finish leaves a permanent joining state until restart => fixed (c0a1f15 hides active records without a live call and ends their event stream)
+- claude-diff r2 F4 The project page has no browser-independent link test => fixed (c0a1f15 and d573ca0 verify the list, workspace link validation, and gated response)
 
-The agy run emitted two partial blocker findings before timing out. Both were confirmed from the existing routes. The browser contract now assigns the backend project-page link to step 2, and step 4 owns browser rendering. It defines response and SSE shapes, same-origin headers and error codes, and uses the canonical project slug for existing panel links. Claude's cited requirements and line ranges were checked against the worktree. Browser, release, and hosted acceptance checks remain to be run during implementation.
+The agy run emitted two partial blocker findings before timing out. Both were confirmed from the existing routes. The browser contract now assigns the backend project-page link to step 2, and step 4 owns browser rendering. It defines response and SSE shapes, same-origin headers and error codes, and uses the canonical project slug for existing panel links. Claude's cited requirements and line ranges were checked against the worktree.
