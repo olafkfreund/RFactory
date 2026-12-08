@@ -30,7 +30,7 @@ function createReads({ scope }) {
     const project = (await source.listProjects()).find((p) => p.id === id);
     if (!project) throw refusal(404, 'project-unknown');
     const repositories = repositoriesOf(project, await source.listRepositories());
-    return { projectId: project.id, name: project.name, repositories,
+    return { projectId: project.id, name: project.name, slug: project.slug, repositories,
       writable: repositories.some((r) => r.id === scope.source.repository_id) };
   }
   const viewOf = (source, binding) => source.forRepositories(binding.repositories.map((r) => r.id), { name: binding.name });

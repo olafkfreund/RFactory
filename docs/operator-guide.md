@@ -18,6 +18,12 @@ Set the deployment's scope in `scope.cluster.json` and keep it aligned with the 
 
 Zoom guest calls require a desktop runner and `RFACTORY_ZOOM_CALLS=1`. The recorded release left this switch off and the live guest check is pending. The user guide describes what the merged slice supports. [Platforms and listening modes](user-guide.md#platforms-and-listening-modes) · [Release record](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130)
 
+## Meeting workspaces
+
+Publish matching web and desktop guest builds before enabling a workspace. Add a `meeting_workspaces` object to the Factory scope. Set `origin` to the canonical HTTPS RFactory origin and `members` to a mapping from each enabled canonical project ID to a list of lowercase sign-in emails. The project must also appear in `projects.allow` and each user must hold the corresponding global role. A workspace approver needs both membership in that mapping and the global approver role.
+
+Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetings` on the existing web data volume. The web app removes workspace content after 30 days from the end of the call or an authorised early deletion. Keep this directory private when operating the deployment or restoring data. Separately published recaps and the approval audit follow their own retention policies. If the workspace is rolled back and the pruner is unavailable, remove expired workspace files from the volume under the same retention policy.
+
 ## Scopes
 
 | Scope | What members see |

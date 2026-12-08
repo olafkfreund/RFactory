@@ -24,13 +24,15 @@ function fake(over = {}) {
 test('vm spawn: lines go both ways like a child process; the first line is buffered until the stream opens', async () => {
   const f = fake({ failOpens: 2 });
   const child = createVmSpawn({ runner: f.runner, scope: 's', retryMs: 0, heartbeatMs: 5, sleep: async () => {} })();
-  child.stdin.write('https://meet.google.com/a-b-c\n');
+  const first = 'https://meet.google.com/a-b-c\n';
+  const workspace = '{"type":"meeting-workspace","url":"https://rfactory.example/meetings/123"}\n';
+  child.stdin.write(first + workspace);
   child.stdin.write('{"type":"leave"}\n');
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   await tick();
   assert.equal(child.desktop_id, 'ab12');
-  assert.equal(f.written.join(''), 'https://meet.google.com/a-b-c\n{"type":"leave"}\n');
+  assert.equal(f.written.join(''), first + workspace + '{"type":"leave"}\n');
   f.sock.push('{"type":"state","state":"in-call"}\n');
   await tick();
   assert.equal(out, '{"type":"state","state":"in-call"}\n');

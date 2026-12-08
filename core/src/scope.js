@@ -101,6 +101,22 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (Object.hasOwn(scope, 'lookups_enabled') && typeof scope.lookups_enabled !== 'boolean') throw new Error('lookups-enabled');
   const budget = scope.lookup_budget_usd;
   if (scope.lookups_enabled === true && Object.hasOwn(scope, 'lookup_budget_usd') && !(typeof budget === 'number' && budget >= 0.1 && budget <= 20)) throw new Error('lookup-budget');
+  if (Object.hasOwn(scope, 'meeting_workspaces')) {
+    const config = scope.meeting_workspaces;
+    const projectIds = new Set((Array.isArray(scope.projects?.allow) ? scope.projects.allow : []).map((project) => project?.id));
+    const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
+    const invalid = () => new Error('invalid-meeting-workspaces');
+    if (!object(config) || Object.keys(config).sort().join() !== 'members,origin' ||
+        !object(config.members) || typeof config.origin !== 'string') throw invalid();
+    let origin;
+    try { origin = new URL(config.origin); } catch { throw invalid(); }
+    if (origin.protocol !== 'https:' || origin.origin !== config.origin) throw invalid();
+    for (const [id, emails] of Object.entries(config.members)) {
+      if (!projectIds.has(id) || !Array.isArray(emails) || !emails.length || emails.length > 100 ||
+          emails.some((email) => typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) ||
+            email !== email.toLowerCase()) || new Set(emails).size !== emails.length) throw invalid();
+    }
+  }
   const providerKeys = new Map();
   if (Object.hasOwn(scope, 'projects')) {
     if (scope.source?.kind !== 'cfactory') throw new Error('invalid-projects'); // projects come from CFactory

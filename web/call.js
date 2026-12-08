@@ -56,7 +56,7 @@ function sourcesOf(reads) {
 function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tts, avatar, random = Math.random,
   redactor, clock = globalThis, quietMs = 1500, botCmd = BOT_CMD, actions = null, desktop = null, shares = null, investigations = null, notes = null, runner = null,
   listen = 'auto', language = 'en', sttUrl = process.env.RFACTORY_STT_URL, sttSecretFile = process.env.RFACTORY_STT_SECRET_FILE,
-  stt = null, lookups = null, endpoint = null, lookupUrl = null, lookupsFor = null, project = null, scope = null, record = null, grants = null, openAi = null }) {
+  stt = null, lookups = null, endpoint = null, lookupUrl = null, lookupsFor = null, project = null, scope = null, record = null, grants = null, openAi = null, meetings = null }) {
   const lookupsOn = !!(lookups && scope?.lookups_enabled);
   const budget = scope?.lookup_budget_usd ?? 2;
   let sttConfigured = !!stt;
@@ -64,6 +64,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     try { sttConfigured = /^[0-9a-f]{32}$/i.test(fs.readFileSync(sttSecretFile, 'utf8')); } catch { /* unavailable */ }
   }
   const listeners = new Set();
+  const meetingListeners = new Set();
   const current = new Map();
   const actionEvents = new Map(); // latest event per action id, replayed on reload
   const shareEvents = new Map(); // latest event per share id, replayed on reload
@@ -225,6 +226,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.generation++;
     notes?.closeIntake();
     c.queue.length = 0;
+    c.typed?.clear();
     clock.clearTimeout(c.limitTimer);
     clock.clearTimeout(c.captionTimer);
     for (const resolve of c.waiters.values()) resolve('cancelled');
@@ -232,6 +234,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.stopping = (async () => {
       log(`stopping: ${reason}`);
       if (actions) await Promise.resolve().then(() => actions.endCall()).catch((error) => logFor(c, `actions end failed: ${error.message}`));
+      if (c.meetingId) {
+        try { meetings.finish(c.meetingId, meetingOutcomes()); }
+        catch { logFor(c, 'meeting record could not be ended'); }
+      }
       notes?.endCall(); // after the proposals expired above, so their notes hear it
       // not awaited: a slow CFactory must not keep the bot in the call; the manager holds its slot until the stop is confirmed
       if (investigations) Promise.resolve().then(() => investigations.endCall()).catch((error) => logFor(c, `investigations end failed: ${error.message}`));
@@ -303,6 +309,42 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     return c.standup;
   }
 
+  function notifyMeeting() {
+    for (const fn of meetingListeners) fn();
+  }
+
+  function typedResult(c, question, generation, state, fields = {}) {
+    if (call !== c || c.closed || c.generation !== generation || c.typed?.get(question.requester)?.id !== question.id) return;
+    Object.assign(c.typed.get(question.requester), fields, { state });
+    notifyMeeting();
+  }
+
+  function askMeeting(id, email, text) {
+    const c = call;
+    if (!c || c.meetingId !== id || !c.inCall || c.closed) return { error: 'stale-meeting' };
+    const requester = email.toLowerCase();
+    const previous = c.typed.get(requester);
+    if (previous && ['queued', 'working'].includes(previous.state)) return { error: 'question-pending' };
+    if (c.queue.length >= 2 || (!previous && c.typed.size >= 100)) return { error: 'queue-full' };
+    const clean = redactor.toModel(c.maskLink(text));
+    const entry = { id: randomUUID(), text: clean, state: 'queued' };
+    c.typed.set(requester, entry);
+    c.queue.push({ id: entry.id, kind: 'question', text: clean, requester, arrivedAt: now() });
+    notifyMeeting();
+    drain(c);
+    return { id: entry.id, state: 'queued' };
+  }
+
+  function meetingOutcomes() {
+    return [...actionEvents.values(), ...shareEvents.values(), ...investigationEvents.values()].flatMap((event) => {
+      for (const kind of ['action', 'share', 'investigation']) {
+        const entry = event[kind];
+        if (entry?.id && entry.state) return [{ kind, id: entry.id, state: entry.state }];
+      }
+      return [];
+    });
+  }
+
   function emitLimits(c) {
     if (call !== c) return;
     emit({ type: 'limits', budget_usd: budget, spent_usd: usd(c.lookupSpend), answer_seconds: ANSWER_MS / 1000,
@@ -318,7 +360,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   function recordLookup(c, question, { outcome, provider = 'anthropic', model = null, reads = [], rounds = 0, cost = null }) {
     const bind = c.binding ? { project_id: c.binding.projectId, repository_ids: c.binding.repositories.map((r) => r.id) } : {};
     Promise.resolve().then(() => record.append({ kind: 'lookup', question_id: question.id, ...bind, provider, model,
-      reads: reads.map(({ tool, ref, ok, repo }) => ({ tool, ref, ok, ...(repo ? { repo } : {}) })),
+      reads: (question.requester ? [] : reads).map(({ tool, ref, ok, repo }) => ({ tool, ref, ok, ...(repo ? { repo } : {}) })),
       failed: reads.filter((r) => !r.ok).length, rounds, cost, outcome }))
       .catch((error) => logFor(c, `lookup record failed: ${error.message}`));
   }
@@ -326,9 +368,14 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   async function lookupAnswer(c, question, generation, choices) {
     const stale = () => c.generation !== generation || c.stopping;
     const deadline = question.arrivedAt + ANSWER_MS;
+    const privateTurn = !!question.requester;
+    const privateReply = (response, state) => typedResult(c, question, generation, state, {
+      answer: c.maskLink(response.text), ...(response.sources?.length ? { sources: response.sources } : {}),
+    });
     if (!stale() && now() >= deadline) {
       recordLookup(c, question, { outcome: 'timeout', provider: choices[0].provider });
-      await queueSpeech(c, SORRY, generation);
+      if (privateTurn) privateReply({ text: SORRY }, 'failed');
+      else await queueSpeech(c, SORRY, generation);
       return;
     }
     const controller = new AbortController();
@@ -341,7 +388,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.lookupTurn = ctx;
     if (stale()) controller.abort();
     let expired = false;
-    const cue = (text) => { if (!signal.aborted) queueSpeech(c, text, generation, () => signal.aborted); };
+    const cue = (text) => { if (!privateTurn && !signal.aborted) queueSpeech(c, text, generation, () => signal.aborted); };
     const timers = [
       clock.setTimeout(() => cue('One moment.'), 3000),
       clock.setTimeout(() => cue('Still looking.'), 25000),
@@ -351,7 +398,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       const fail = () => reject(new Error('aborted'));
       if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
     });
-    const attributed = c.providerSelection || !!question.providerRequest;
+    const attributed = !privateTurn && (c.providerSelection || !!question.providerRequest);
     const responses = [];
     let interrupted = false;
     try {
@@ -362,12 +409,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         const approved = projectProviders(scope, c.projectId).find((config) => sameProvider(config, choice));
         if (!approved || (provider === 'openai' && !openAi)) {
           recordLookup(c, question, { outcome: 'provider-unavailable', provider, model: choice.model });
-          responses.push({ provider, model: choice.model, text: NO_PROVIDER });
+          responses.push({ provider, model: choice.model, text: NO_PROVIDER, ...(privateTurn ? { failed: true } : {}) });
           continue;
         }
         if (c.lookupSpend >= budget) {
           recordLookup(c, question, { outcome: 'budget-skipped', provider });
-          responses.push({ provider, model: choice.model, text: 'The call has reached its answer budget.' });
+          responses.push({ provider, model: choice.model, text: 'The call has reached its answer budget.', ...(privateTurn ? { failed: true } : {}) });
           break;
         }
         if (attributed) announceProvider(choice);
@@ -378,7 +425,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         try {
           if (provider === 'anthropic') checkClaudeModel(approved);
           const remaining = usd(budget - c.lookupSpend);
-          const params = { deadline, question: question.text, signal };
+          const params = { deadline, question: question.text, signal, ...(privateTurn ? { privateTurn: true } : {}) };
           // Race both providers: Stop must release the queue even if transport ignores cancellation.
           const result = await Promise.race([aborted, provider === 'openai'
             ? openAi(approved, snap, { ...params, onCost: (amount) => { cost = amount; }, lookup: {
@@ -405,21 +452,21 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
             : error.message === 'provider-error' ? 'provider-error' : 'error';
           text = outcome === 'provider-error' ? "The model isn't available right now."
             : attributed && error.message === 'budget-exceeded' ? "There isn't enough answer budget left for that question." : SORRY;
-          if (outcome !== 'aborted' && !stale()) log(`brain failed: ${expired ? 'brain-timeout' : error.message}${error.detail ? ` (${error.detail})` : ''}`);
+          if (!privateTurn && outcome !== 'aborted' && !stale()) log(`brain failed: ${expired ? 'brain-timeout' : error.message}${error.detail ? ` (${error.detail})` : ''}`);
         }
         if (!Number.isFinite(cost) || cost < 0) cost = null;
         c.lookupSpend += cost ?? (provider === 'anthropic' ? 0.25 : 0);
         const reads = ctx.reads.slice(beforeReads);
         recordLookup(c, question, { outcome, provider, model, reads, rounds: ctx.rounds - beforeRounds, cost });
         emitLimits(c);
-        if (outcome !== 'aborted' && !stale()) responses.push({ provider, model, text, snapshot: snap, sources: sourcesOf(reads) });
+        if (outcome !== 'aborted' && !stale()) responses.push({ provider, model, text, snapshot: snap, sources: sourcesOf(reads), ...(privateTurn && !outcome.startsWith('answered') ? { failed: true } : {}) });
       }
     } catch (error) {
       const outcome = expired ? 'timeout' : signal.aborted ? 'aborted' : 'error';
       recordLookup(c, question, { outcome, provider: choices[0].provider });
       if (outcome !== 'aborted' && !stale()) {
-        log(`source failed: ${expired || error?.message === 'source-timeout' ? 'source-timeout' : 'source-error'}`);
-        responses.push({ provider: choices[0].provider, text: SORRY });
+        if (!privateTurn) log(`source failed: ${expired || error?.message === 'source-timeout' ? 'source-timeout' : 'source-error'}`);
+        responses.push({ provider: choices[0].provider, text: SORRY, ...(privateTurn ? { failed: true } : {}) });
       }
     } finally {
       for (const timer of timers) clock.clearTimeout(timer);
@@ -428,6 +475,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       c.lookupTurn = null;
     }
     if (stale()) return;
+    if (privateTurn) {
+      const result = responses[0];
+      privateReply(result ?? { text: SORRY }, !result || interrupted || result.failed ? 'failed' : 'answered');
+      return;
+    }
     if (!interrupted) {
       for (const { provider, model, text, ...response } of responses) {
         if (stale()) return;
@@ -441,6 +493,20 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   }
 
   async function answer(c, question, generation) {
+    if (question.requester) {
+      if (lookupsOn) return lookupAnswer(c, question, generation, [c.provider]);
+      const deadline = question.arrivedAt + ANSWER_MS;
+      try {
+        if (now() >= deadline) throw Error('timeout');
+        const snap = await snapshot(c);
+        if (now() >= deadline || c.closed) throw Error('timeout');
+        const result = await brain.turn(snap, { deadline, question: question.text, privateTurn: true });
+        if (now() >= deadline) throw Error('timeout');
+        const text = c.maskLink(checkFacts(redactor.toModel(result.text), snap));
+        typedResult(c, question, generation, 'answered', { answer: text });
+      } catch { typedResult(c, question, generation, 'failed', { answer: SORRY }); }
+      return;
+    }
     if (question.kind === 'question') {
       const request = !lookupsOn && question.providerRequest?.provider === 'anthropic' ? undefined : question.providerRequest;
       const available = c.providerChoices.filter((choice) =>
@@ -574,7 +640,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const question = c.queue.shift();
     c.runningBatch = question.batch;
     const generation = c.generation;
-    (question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => logFor(c, `answer failed: ${error.message}`)).finally(() => {
+    if (question.requester) typedResult(c, question, generation, 'working');
+    (question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+      if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
+      else logFor(c, `answer failed: ${error.message}`);
+    }).finally(() => {
       c.working = false;
       drain(c);
     });
@@ -839,7 +909,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop
-      notes?.startCall(generation, { project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
+      if (meetings && binding && scope?.meeting_workspaces?.members[binding.projectId]) {
+        try {
+          meetings.start(c.sessionId, binding.projectId);
+          c.meetingId = c.sessionId;
+          c.typed = new Map();
+        }
+        catch { logFor(c, 'meeting workspace could not be saved'); }
+      }
+      notes?.startCall(generation, { ...(c.meetingId ? { meetingId: c.meetingId } : {}), project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
         writable: !!(actions && (!binding || binding.writable)) });
       if (investigations) Promise.resolve(investigations.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
       if (shares) Promise.resolve(shares.startCall(generation, { desktop: shareDesktop, ...target })).catch((error) => logFor(c, `shares start failed: ${error.message}`));
@@ -852,6 +930,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (providerSelection) announceProvider(provider);
       child.acceptStartup?.(generation, platform);
       child.stdin.write(`${link}\n`);
+      if (c.meetingId && platform === 'meet') {
+        send(c, { type: 'meeting-workspace', url: scope.meeting_workspaces.origin + '/meetings/' + c.meetingId });
+      }
     } catch (error) { // a call that cannot be set up is torn down; its slot is free once its child has gone
       killGroup(c, 'SIGKILL');
       await stop('start failed');
@@ -861,6 +942,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   return { get running() { return !!call; }, get generation() { return callCount; },
     requestPairing, verifyPairing, revokeGrant, grantStatus,
+    askMeeting,
+    subscribeMeeting(fn) { meetingListeners.add(fn); return () => meetingListeners.delete(fn); },
+    meetingState(id, email) {
+      if (!call || call.meetingId !== id) return null;
+      const state = call.closed ? current.get('state')?.state : call.inCall ? 'in-call' : 'joining';
+      return { state: state === 'in-call' ? state : 'joining', closing: call.closed,
+        hearing: current.get('hearing')?.state ?? null, outcomes: meetingOutcomes(),
+        question: call.typed.get(typeof email === 'string' ? email.toLowerCase() : '') };
+    },
     get project() { return call?.binding ? { id: call.binding.projectId, name: call.binding.name } : null; },
     get projectCall() { return call?.projectCall ?? null; }, config: { listen, sttConfigured }, start, stop, current: () => [...current.values(), ...actionEvents.values(), ...shareEvents.values(), ...investigationEvents.values()],
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };

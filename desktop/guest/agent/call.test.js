@@ -11,11 +11,11 @@ const until = async (fn, ms = 3000) => { const end = Date.now() + ms; while (!fn
 
 // The real bot/run.js over a fake guest channel: the call library and Chrome are faked, the line protocol is not.
 function fixture() {
-  const sent = [], speaks = [], opts = {};
+  const sent = [], speaks = [], chat = [], opts = {};
   let exited = 0;
   const call = Object.assign(new EventEmitter(), {
     speak: async () => { const h = { cancelled: false }; h.done = new Promise((r) => { h.finish = r; }); h.cancel = async () => { h.cancelled = true; h.finish({ cancelled: true }); }; speaks.push(h); return h; },
-    leave: async () => {}, chat: { send: async () => {} }, _inner: { page: { evaluate: async () => false } },
+    leave: async () => {}, chat: { send: async (text) => { chat.push(text); } }, _inner: { page: { evaluate: async () => false } },
   });
   const worker = createCallWorker({ nonce: 'n1', send: (m) => sent.push(m), onExit: () => { exited++; }, env: { CHROME: '/chrome' }, deps: {
     playwrightHost: async (o) => { opts.host = o; return { context: { addInitScript: async () => {}, pages: () => [] }, close: async () => {} }; },
@@ -24,7 +24,7 @@ function fixture() {
   const lines = () => { const out = []; let cur = ''; for (const m of sent) if (m.type === 'call-out') { cur += m.chunk; if (m.end) { out.push(JSON.parse(cur)); cur = ''; } } return out; };
   // a stdin line, cut into 5-character pieces like the runner does
   const feed = (line) => { for (let o = 0; o < line.length; o += 5) worker.in({ chunk: line.slice(o, o + 5), end: o + 5 >= line.length }); };
-  return { worker, sent, speaks, opts, lines, feed, call, exited: () => exited };
+  return { worker, sent, speaks, chat, opts, lines, feed, call, exited: () => exited };
 }
 
 test('call worker: link, speak with WAV, cancel and leave cross the channel; state and spoke come back', async () => {
@@ -193,4 +193,16 @@ test('call worker: a failing init script closes the launched host and rethrows',
     assert.equal(closed, 1);
     assert.equal(error?.message, 'script refused'); // not the close error
   }
+});
+
+test('call worker reconstructs a split workspace link frame after the raw Meet URL', async () => {
+  const f = fixture();
+  const url = 'https://rfactory.example/meetings/3e5208e3-0de6-4a35-86c1-64935b8d8b00';
+  f.feed('https://meet.google.com/abc-defg-hij');
+  f.feed(JSON.stringify({ type: 'meeting-workspace', url }));
+  await tick();
+  // This fixture's worker uses a Meet-like page and sends the notice at join.
+  assert.equal(f.chat.filter((line) => line.includes(url)).length, 1);
+  f.feed(JSON.stringify({ type: 'leave' }));
+  await until(() => f.exited() === 1);
 });

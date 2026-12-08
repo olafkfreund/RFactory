@@ -29,6 +29,7 @@ function pageLeft() {
 async function run({ stdin, stdout, deps = {}, env = process.env }) {
   const audio = env.RFACTORY_LISTEN === 'audio';
   const chatLine = `Factory (AI) is listening${audio ? " and transcribes this call on RFactory's own servers" : ''}; say 'Hey Factory' and a question. Source (AGPL-3.0): https://github.com/olafkfreund/RFactory${env.RFACTORY_COMMIT ? `/tree/${env.RFACTORY_COMMIT}` : ''}`;
+  let workspaceLink = null, workspaceLinkSent = false, noticeDelivered = false;
   const d = {
     clock: { setTimeout, clearTimeout, now: Date.now },
     installSttBridge,
@@ -446,23 +447,37 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   }
 
   // #56, Meet captions mode: report captions on/off; the chat line invites questions, so it waits for the first "on"
+  function postLateWorkspaceLink() {
+    if (closing || !noticeDelivered || !workspaceLink || workspaceLinkSent) return;
+    workspaceLinkSent = true;
+    call.chat.send(`RFactory meeting workspace: ${workspaceLink}`).catch(() => log('workspace link delivery failed'));
+  }
+
+  async function postNotice() {
+    const link = workspaceLink;
+    await call.chat.send(link ? `${chatLine} Meeting workspace: ${link}` : chatLine);
+    noticeDelivered = true;
+    if (link) workspaceLinkSent = true;
+    postLateWorkspaceLink();
+  }
+
   function captions(on) {
     if (closing) return;
     captionsKnown = true;
     send({ type: 'captions', on });
     if (!on || chatSent) return;
     chatSent = true; // latched before the send: captions-state {on:true} and captions-ready arrive back to back
-    call.chat.send(chatLine).catch((e) => { if (!closing) log(`chat line failed: ${e.message}`); });
+    postNotice().catch((e) => { if (!closing) log(`chat line failed: ${e.message}`); });
   }
 
   async function afterJoin() {
     if (!holdChat) {
-      try { await call.chat.send(chatLine); } catch (e) {
+      try { await postNotice(); } catch (e) {
         log(`chat line failed: ${e.message}`);
         if (!closing) noticeTimer = d.clock.setTimeout(async () => {
           noticeTimer = null;
           if (closing) return;
-          try { await call.chat.send(chatLine); } catch { if (!closing) send({ type: 'hearing', state: 'notice-failed' }); }
+          try { await postNotice(); } catch { if (!closing) send({ type: 'hearing', state: 'notice-failed' }); }
         }, 10000);
       }
     }
@@ -669,6 +684,18 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     if (msg.type === 'speak' && Number.isInteger(msg.seq) && typeof msg.wav === 'string') play(msg);
     else if (msg.type === 'cancel') { idleAvatar(); cancelAll(); }
     else if (msg.type === 'leave') stop('leave');
+    else if (msg.type === 'meeting-workspace') {
+      if (!closing && !workspaceLink && typeof msg.url === 'string' && msg.url.length <= 512) {
+        try {
+          const url = new URL(msg.url);
+          if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+              url.href === msg.url && /^\/meetings\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(url.pathname)) {
+            workspaceLink = url.href;
+            postLateWorkspaceLink();
+          }
+        } catch { /* ignore malformed workspace links */ }
+      }
+    }
     else if (msg.type === 'pairing-clear') { if (!closing) showPairingCode(); }
     else if (msg.type === 'pairing-code' && typeof msg.code_id === 'string' && /^[a-f0-9-]{36}$/.test(msg.code_id) &&
       typeof msg.code === 'string' && /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/.test(msg.code)) {

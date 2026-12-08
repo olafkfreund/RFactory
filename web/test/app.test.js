@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   render, handleCall, renderFooter, loadShares, loadInvestigations,
-  renderNotes, loadNotes, renderReview, loadReview, loadActions, renderReviewCard, loadReviewCard, openPage,
+  renderNotes, loadNotes, renderReview, loadReview, loadActions, renderReviewCard, loadReviewCard, openPage, loadMeetings,
 } = require('../public/app.js');
 
 class Node {
@@ -13,6 +13,7 @@ class Node {
   get firstChild() { return this.children[0] || null; }
   appendChild(c) { this.children.push(c); return c; }
   removeChild(c) { this.children.splice(this.children.indexOf(c), 1); }
+  replaceChildren(...children) { this.children = children; this.text = ''; }
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(ev, fn) { this.listeners[ev] = fn; }
   querySelector(tag) { return this.all().find((n) => n.tag === tag) || null; }
@@ -1222,4 +1223,28 @@ test('notes repository publication: capability gate, explicit selection, preview
   const beforeCount = calls.length;
   await staleConfirmBtn.listeners.click();
   assert.equal(calls.length, beforeCount);
+});
+
+test('project meeting links show only workspace URLs and hide when unavailable', async (t) => {
+  const { doc, byId } = shim();
+  byId['call-meetings'] = new Node('section');
+  byId['active-meeting'] = new Node('a');
+  byId['recent-meetings'] = new Node('ul');
+  const href = '/meetings/21016611-348b-423b-b081-aac3a9fba397';
+  const date = '2026-12-08T12:00:00Z';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    json: async () => ({
+      active_href: href,
+      meetings: [{ href, state: 'in-call', started_at: date }, { href: '//example.com' }],
+    }),
+  }));
+  await loadMeetings(doc, 'repo:1');
+  assert.equal(fetch.mock.calls[0].arguments[0], '/api/meetings?project=repo%3A1');
+  assert.equal(byId['call-meetings'].hidden, false);
+  assert.equal(byId['active-meeting'].attrs.href, href);
+  assert.deepEqual(byId['recent-meetings'].all().filter((node) => node.tag === 'a').map((node) => node.attrs.href), [href]);
+  fetch.mock.mockImplementation(async () => ({ ok: false }));
+  await loadMeetings(doc, 'repo:1');
+  assert.equal(byId['call-meetings'].hidden, true);
 });

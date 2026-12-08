@@ -35,6 +35,12 @@ The `Hearing:` status line shows which source Factory uses.
 
 See [How the bot hears](hearing.md) for audio privacy, language settings, and fallback behaviour.
 
+## Meeting workspace
+
+For a project with the workspace enabled, open the link in Factory's Meet notice or use **Meeting workspace** on the project page. Sign in with an account authorised for that project's workspace. The page shows whether Factory has joined and what it can hear.
+
+Type a read-only question while Factory is in the call. Your question and reply are visible to you in the workspace during that call. The project page lists recent meetings so you can return after leaving Meet. An approver reviews the recap in the existing notes panel. An approved recap remains available for 30 days from the end of the meeting, unless an approver deletes it earlier. Separately published copies follow the destination's retention.
+
 ## Avatar and shared view
 
 When an avatar is configured and the call platform supports it, Factory's camera tile shows an animated portrait. The mouth moves and the head nods as Factory speaks. The mouth closes when Factory finishes and the portrait blinks while idle.

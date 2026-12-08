@@ -791,7 +791,10 @@ function renderNotes(doc) {
       if (store.canApprove && set.state === 'open') {
         if (set.markdown) {
           li.appendChild(el(doc, 'pre', set.markdown, 'action-payload'));
-          li.appendChild(el(doc, 'div', 'Destination: this RFactory page. Every signed-in member of this deployment can read and download these notes until 24 hours after the call.', 'evidence'));
+          const audience = set.meeting_id
+            ? 'Project workspace members can read the approved recap for 30 days after the call.'
+            : 'Destination: this RFactory page. Every signed-in member of this deployment can read and download these notes until 24 hours after the call.';
+          li.appendChild(el(doc, 'div', audience, 'evidence'));
           li.appendChild(el(doc, 'div', 'A downloaded file leaves RFactory.', 'evidence'));
         } else {
           li.appendChild(el(doc, 'div', 'Waiting for a card action to finish.', 'evidence'));
@@ -1235,6 +1238,30 @@ function wireCall(doc) {
 }
 
 // #52: the call on a project's page. /api/call/status says whose call runs; the event stream is opened for this project's only.
+async function loadMeetings(doc, projectId) {
+  const section = doc.getElementById('call-meetings');
+  if (!section || !projectId) return;
+  const isMeeting = (href) => typeof href === 'string' && /^\/meetings\/[0-9a-f-]{36}$/.test(href);
+  try {
+    const r = await fetch(`/api/meetings?project=${encodeURIComponent(projectId)}`);
+    if (!r.ok) { section.hidden = true; return; }
+    const { meetings, active_href: activeHref } = await r.json();
+    const active = doc.getElementById('active-meeting');
+    active.hidden = !isMeeting(activeHref);
+    if (!active.hidden) active.setAttribute('href', activeHref);
+    const list = doc.getElementById('recent-meetings');
+    list.replaceChildren();
+    for (const meeting of meetings ?? []) {
+      if (!isMeeting(meeting.href)) continue;
+      const row = list.appendChild(el(doc, 'li'));
+      const link = row.appendChild(el(doc, 'a', `${day(meeting.started_at)}, ${clock(meeting.started_at)}`));
+      link.setAttribute('href', meeting.href);
+      row.appendChild(el(doc, 'span', ` · ${meeting.state.replaceAll('-', ' ')}`, 'fine'));
+    }
+    section.hidden = !list.firstChild && active.hidden;
+  } catch { section.hidden = true; }
+}
+
 function wireProjectCall(doc, project) {
   if (project) wireElevation(doc);
   const get = (id) => doc.getElementById(id);
@@ -1268,6 +1295,7 @@ function wireProjectCall(doc, project) {
     if (status) status.textContent = '';
   };
   async function refresh() {
+    void loadMeetings(doc, project?.id);
     let status;
     try {
       const r = await fetch('/api/call/status');
@@ -1391,6 +1419,6 @@ if (typeof document !== 'undefined') {
 if (typeof module !== 'undefined') {
   module.exports = {
     render, renderItem, ago, handleCall, renderActions, loadActions, renderFooter, loadShares, loadInvestigations,
-    renderNotes, loadNotes, renderReview, loadReview, renderReviewCard, loadReviewCard, sourceUrl, openPage,
+    renderNotes, loadNotes, renderReview, loadReview, renderReviewCard, loadReviewCard, sourceUrl, openPage, loadMeetings,
   };
 }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" data-portal="meet">
+<head>
+<meta charset="utf-8">
+<title>RFactory · Meeting workspace</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="f-topbar">
+  <div class="f-topbar__left">
+    <span class="f-brand"><span class="f-brand__mark" aria-hidden="true">R</span><span class="f-brand__name">RFactory</span></span>
+    <nav class="f-portal-switcher" aria-label="Factory portals">
+      <a class="f-portal-switcher__item" href="https://pfactory.freundcloud.org.uk" title="Plan"><span class="f-portal-switcher__dot f-portal-switcher__dot--plan" aria-hidden="true"></span><span class="f-portal-switcher__label">Plan</span></a>
+      <a class="f-portal-switcher__item" href="https://aifactory.freundcloud.org.uk" title="Build"><span class="f-portal-switcher__dot f-portal-switcher__dot--build" aria-hidden="true"></span><span class="f-portal-switcher__label">Build</span></a>
+      <a class="f-portal-switcher__item" href="https://tfactory.freundcloud.org.uk" title="Test"><span class="f-portal-switcher__dot f-portal-switcher__dot--test" aria-hidden="true"></span><span class="f-portal-switcher__label">Test</span></a>
+      <a class="f-portal-switcher__item" href="https://cfactory.freundcloud.org.uk" title="Cockpit"><span class="f-portal-switcher__dot f-portal-switcher__dot--cockpit" aria-hidden="true"></span><span class="f-portal-switcher__label">Cockpit</span></a>
+      <span class="f-portal-switcher__item" aria-current="page" title="Meet"><span class="f-portal-switcher__dot f-portal-switcher__dot--meet" aria-hidden="true"></span><span class="f-portal-switcher__label">Meet</span></span>
+    </nav>
+  </div>
+  <div class="f-topbar__right">
+    <div class="f-theme-switch" role="group" aria-label="Theme">
+      <button class="f-theme-switch__opt" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+      <button class="f-theme-switch__opt" type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      <button class="f-theme-switch__opt" type="button" data-theme-choice="system" aria-pressed="true">System</button>
+    </div>
+  </div>
+</header>
+<main class="content">
+  <header class="page-head">
+    <div>
+      <h1 id="meeting-title">Meeting workspace</h1>
+      <p id="meeting-date"></p>
+    </div>
+    <p id="meeting-status" class="status-pill" role="status">Loading meeting…</p>
+  </header>
+  <section class="panel" id="meeting-question" hidden aria-labelledby="question-title">
+    <h2 class="panel-title" id="question-title">Ask Factory</h2>
+    <form id="question-form" class="call-form">
+      <label for="question-text">Question</label>
+      <input class="call-input" id="question-text" name="text" maxlength="2048" required autocomplete="off">
+      <button class="btn" type="submit">Ask privately</button>
+    </form>
+    <p id="question-state" class="status-line" role="status"></p>
+    <p id="asked-text" class="fine" hidden></p>
+    <p id="question-answer" class="summary" aria-live="polite" hidden></p>
+    <ul id="question-sources" hidden></ul>
+  </section>
+  <section class="panel" id="meeting-recap" hidden aria-labelledby="recap-title">
+    <h2 class="panel-title" id="recap-title">Recap</h2>
+    <p id="recap-state" role="status"></p>
+    <a id="recap-review" hidden>Review on the project page</a>
+    <pre id="recap-markdown" class="meeting-recap-text" hidden></pre>
+    <button id="meeting-delete" class="btn" type="button" hidden>Delete meeting record</button>
+  </section>
+  <section class="panel" id="meeting-work" hidden aria-labelledby="work-title">
+    <h2 class="panel-title" id="work-title">Work from the meeting</h2>
+    <ul id="meeting-outcomes"></ul>
+  </section>
+</main>
+<script defer src="/meeting.js"></script>
+</body>
+</html>
