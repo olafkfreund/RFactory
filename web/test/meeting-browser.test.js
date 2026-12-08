@@ -51,7 +51,7 @@ function fixture(dir) {
     },
   };
   const record = createRecord({ dir: path.join(dir, 'actions'), redactor });
-  const meetings = createMeetings({ dir: path.join(dir, 'meetings') });
+  const meetings = createMeetings({ dir: path.join(dir, 'actions', 'meetings') });
   const notes = createNotesManager({ meetings, roles, redactor, record,
     mayUseMeeting: (id, email) => scope.meeting_workspaces.members[id]?.includes(email) });
   const spawn = () => {
@@ -82,6 +82,8 @@ function fixture(dir) {
 test('real browser uses the project meeting link, private question, and same-link recap after restart',
   { skip: !chrome, timeout: 45000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-workspace-browser-'));
+    fs.mkdirSync(path.join(dir, 'actions'), { mode: 0o700 });
+    fs.chmodSync(dir, 0o500);
     let browser;
     let f = fixture(dir);
     const close = async () => {
@@ -144,7 +146,7 @@ test('real browser uses the project meeting link, private question, and same-lin
       const spoken = f.messages.filter(({ type }) => type === 'speak').map(({ wav }) => Buffer.from(wav, 'base64').toString()).join(' ');
       assert.doesNotMatch(spoken, /Private fixture reply/);
 
-      const file = path.join(dir, 'meetings', href.split('/').at(-1) + '.json');
+      const file = path.join(dir, 'actions', 'meetings', href.split('/').at(-1) + '.json');
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Ship the reviewed release|backlog|abc-defg-hij|Private fixture/);
       await project.getByRole('button', { name: 'Leave', exact: true }).click();
       await page.getByText('Awaiting approval', { exact: true }).waitFor();
@@ -172,6 +174,7 @@ test('real browser uses the project meeting link, private question, and same-lin
       await f.call.stop();
       if (browser) await browser.close();
       await close();
+      fs.chmodSync(dir, 0o700);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

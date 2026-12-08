@@ -101,6 +101,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
   const viewOf = (binding) => reads.viewOf(source, binding);
   const meetingAccess = (email, projectId) => roles.has(email, 'member') && allowed?.has(projectId) && meetingMember(scope, projectId, email);
   const meetingHref = (id) => '/meetings/' + id;
+  const meetingAvailable = (record) => record && (record.state !== 'active' || call?.meetingState?.(record.id));
   const unavailable = (res) => json(res, 404, { error: 'meeting-unavailable' });
 
   function meetingSnapshot(record, email, binding) {
@@ -126,8 +127,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (url === '/api/meetings' && req.method === 'GET') {
       const projectId = query.get('project');
       if (!meetingAccess(email, projectId)) return unavailable(res);
-      const list = meetings.recent(projectId);
-      const active = list.find((record) => record.state === 'active' && call?.meetingState?.(record.id));
+      const list = meetings.recent(projectId).filter(meetingAvailable);
+      const active = list.find((record) => record.state === 'active');
       return json(res, 200, { meetings: list.map((record) => ({ id: record.id, href: meetingHref(record.id),
         state: record.state === 'active' ? call?.meetingState?.(record.id)?.state ?? 'joining' : record.state,
         started_at: new Date(record.startedAt).toISOString(), ended_at: record.endedAt === null ? null : new Date(record.endedAt).toISOString(),
@@ -137,7 +138,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (!match || !UUID.test(match[2])) return unavailable(res);
     const [, api, id, part] = match;
     let record = meetings.get(id);
-    if (!record || !meetingAccess(email, record.projectId)) return unavailable(res);
+    if (!meetingAvailable(record) || !meetingAccess(email, record.projectId)) return unavailable(res);
     if (api && !part && req.method === 'DELETE') {
       if (!roles.has(email, 'approver') || !sameOriginStrict(req)) return json(res, 403, { error: 'forbidden' });
       if (!await meetings.remove(id)) return unavailable(res);
@@ -155,14 +156,14 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (!api) return send(res, 200, STATIC['/'][1], fs.readFileSync(path.join(PUBLIC, 'meeting.html')));
     const binding = await bind(record.projectId).catch(() => undefined);
     record = meetings.get(id);
-    if (!record || !meetingAccess(email, record.projectId)) return unavailable(res);
+    if (!meetingAvailable(record) || !meetingAccess(email, record.projectId)) return unavailable(res);
     if (!part) return json(res, 200, meetingSnapshot(record, email, binding));
 
     res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
     let previous;
     function snapshot() {
       const current = meetings.get(id);
-      if (!current || !meetingAccess(email, current.projectId)) { res.end(); return; }
+      if (!meetingAvailable(current) || !meetingAccess(email, current.projectId)) { res.end(); return; }
       const data = JSON.stringify({ type: 'meeting', meeting: meetingSnapshot(current, email, binding) });
       if (data !== previous) res.write(`data: ${data}\n\n`);
       previous = data;
@@ -711,7 +712,7 @@ async function main() {
   const brain = process.env.RFACTORY_BRAIN_RECORD ? recordBrain(realBrain, redactor, process.env.RFACTORY_BRAIN_RECORD) : realBrain;
   const reads = createReads({ scope });
   const dir = process.env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR;
-  const meetingsDir = path.join(path.dirname(dir), 'meetings');
+  const meetingsDir = path.join(dir, 'meetings');
   const meetings = scope.meeting_workspaces || fs.existsSync(meetingsDir) ? createMeetings({ dir: meetingsDir }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
     rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });

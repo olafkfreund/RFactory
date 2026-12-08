@@ -1761,6 +1761,8 @@ test('workspace HTTP and event projections enforce project membership and reques
   const id = randomUUID();
   meetings.start(id, 'repo:1');
   const peer = 'peer@example.com', outsider = 'outside@example.com';
+  const orphan = randomUUID();
+  meetings.start(orphan, 'repo:1');
   const replies = new Map();
   const get = await start(t, {
     source: { ...source, listProjects: async () => [], listRepositories: async () => [] },
@@ -1769,7 +1771,8 @@ test('workspace HTTP and event projections enforce project membership and reques
       meeting_workspaces: { members: { 'repo:1': [ME, peer], 'repo:2': [outsider] } } },
     meetings,
     call: {
-      meetingState: (_id, email) => ({ state: 'in-call', hearing: 'captions', outcomes: [], question: replies.get(email) }),
+      meetingState: (liveId, email) => liveId === id
+        ? { state: 'in-call', hearing: 'captions', outcomes: [], question: replies.get(email) } : null,
       askMeeting: (_id, email, text) => {
         const q = { id: randomUUID(), text, state: 'queued' };
         replies.set(email, q);
@@ -1798,6 +1801,8 @@ test('workspace HTTP and event projections enforce project membership and reques
   }
   const list = await (await get('/api/meetings?project=repo:1')).json();
   assert.equal(list.active_href, '/meetings/' + id);
+  assert.deepEqual(list.meetings.map(({ id }) => id), [id]);
+  for (const suffix of ['', '/events']) assert.equal((await get('/api/meetings/' + orphan + suffix)).status, 404);
 });
 
 test('legacy notes routes apply the workspace grant to a bound set and honour deletion', async (t) => {
@@ -1842,4 +1847,16 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await get('/api/meetings/' + id, { method: 'DELETE', headers })).status, 204);
   assert.equal((await get(root + '/download' + project)).status, 404);
   assert.equal((await get(root + '/approve' + project, post)).status, 404);
+
+  const second = randomUUID();
+  meetings.start(second, projectId);
+  notes.startCall(2, { meetingId: second, project: { id: projectId, name: 'Alpha' } });
+  notes.note({ kind: 'decision', text: 'Discard this draft' }, { generation: 2 });
+  meetings.finish(second);
+  notes.endCall();
+  const [draft] = notes.list(ME, projectId).sets;
+  const workspace = '/api/meetings/' + second;
+  assert.equal((await (await get(workspace)).json()).recap.state, 'awaiting-approval');
+  assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
+  assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });

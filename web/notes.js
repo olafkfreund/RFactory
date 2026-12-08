@@ -266,7 +266,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     const { set } = g;
     if (set === running) return reply(409, 'The call is still running.');
     const hash = set.state === 'approved' ? set.hash : null;
-    if (set.meetingId && !await meetings.remove(set.meetingId)) return reply(404, 'Not found.');
+    if (set.meetingId && set.state === 'approved' && !await meetings.remove(set.meetingId)) return reply(404, 'Not found.');
     set.state = 'discarded';
     ended.delete(set.id);
     if (set.timer) clock.clearTimeout(set.timer);
