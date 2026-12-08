@@ -1254,3 +1254,21 @@ test('Meet startup timing observes one join click per attempt and emits only fix
     s.msg({ type: 'leave' }); await s.done;
   }
 });
+
+test('workspace URL appears once in the captions notice or as a late link', async () => {
+  const url = 'https://rfactory.example/meetings/3e5208e3-0de6-4a35-86c1-64935b8d8b00';
+  for (const late of [false, true]) {
+    const f = await joined();
+    if (late) { f.call._inner.emit('captions-ready'); await tick(); }
+    f.msg({ type: 'meeting-workspace', url: 'https://other.example/credential?token=secret' });
+    f.msg({ type: 'meeting-workspace', url });
+    f.msg({ type: 'meeting-workspace', url });
+    f.call._inner.emit('captions-ready');
+    await tick();
+    assert.equal(f.calls.chat.length, late ? 2 : 1);
+    assert.equal(f.calls.chat.filter((line) => line.includes(url)).length, 1);
+    assert.equal(f.calls.chat.some((line) => line.includes('other.example')), false);
+    f.stdin.end();
+    await f.done;
+  }
+});

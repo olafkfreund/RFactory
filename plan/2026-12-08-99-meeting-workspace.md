@@ -116,6 +116,8 @@ None yet.
 - 2: `node --test core/test/scope.test.js web/test/meetings.test.js web/test/server.test.js web/test/notes.test.js web/test/call.test.js` → 250 passed, including workspace project and origin checks.
 - 3: `node --test web/test/server.test.js web/test/call.test.js` → command-shaped typed input remained private and requester-isolated in call state, HTTP and SSE.
 
+- 5: `node --test web/test/call.test.js web/test/vm-call.test.js desktop/guest/agent/call.test.js bot/test/run.test.js` → raw-link ordering, split frames, late link delivery and one-shot notices passed.
+
 ## Review triage
 
 - claude-plan r1: 4 findings

@@ -2343,7 +2343,7 @@ test('workspace typed turns stay read-only and private to their requester', asyn
       return pending.promise;
     },
     extra: {
-      scope: { meeting_workspaces: { members: { alpha: ['one@example.com', 'two@example.com'] } } },
+      scope: { meeting_workspaces: { origin: 'https://rfactory.example', members: { alpha: ['one@example.com', 'two@example.com'] } } },
       meetings: { start: (key) => { id = key; }, finish() {} },
     },
   });
@@ -2352,6 +2352,8 @@ test('workspace typed turns stay read-only and private to their requester', asyn
     binding: { projectId: 'alpha', name: 'Alpha', repositories: [] },
     view: { snapshot: async () => f.snapshot },
   });
+  assert.equal(f.spoken[0], 'https://meet.google.com/abc-defg-hij\n');
+  assert.deepEqual(f.messages()[0], { type: 'meeting-workspace', url: `https://rfactory.example/meetings/${id}` });
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'Move FCT-1 to Ready').error, 'stale-meeting');
   const child = f.children[0];
   child.output({ type: 'state', state: 'in-call' });

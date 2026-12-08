@@ -929,6 +929,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (providerSelection) announceProvider(provider);
       child.acceptStartup?.(generation, platform);
       child.stdin.write(`${link}\n`);
+      if (c.meetingId && platform === 'meet') {
+        send(c, { type: 'meeting-workspace', url: scope.meeting_workspaces.origin + '/meetings/' + c.meetingId });
+      }
     } catch (error) { // a call that cannot be set up is torn down; its slot is free once its child has gone
       killGroup(c, 'SIGKILL');
       await stop('start failed');
