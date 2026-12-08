@@ -9,7 +9,7 @@ const KEEP = 24 * 60 * 60 * 1000;
 const reply = (status, text, extra) => ({ status, text, ...extra });
 const same = (a, b) => (a == null ? b == null : b != null && String(a) === String(b));
 
-function createNotesManager({ record, redactor, roles, actions, publication = null, clock = globalThis }) {
+function createNotesManager({ record, redactor, roles, actions, publication = null, meetings = null, mayUseMeeting = () => false, clock = globalThis }) {
   const now = () => (typeof clock.now === 'function' ? clock.now() : Date.now());
   const iso = () => new Date(now()).toISOString();
   const listeners = new Set();
@@ -26,14 +26,36 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   // The set a route names: unknown when it is another project's or past its 24 hours.
   function find(setId, projectId) {
     const set = running?.id === setId ? running : ended.get(setId);
-    if (!set || !same(set.project?.id, projectId)) return null;
+    if (!set || !same(set.project?.id, projectId) || (set.meetingId && !meetings.get(set.meetingId))) return null;
     if (set !== running && now() >= Date.parse(set.ended_at) + KEEP) return null;
     return set;
+  }
+
+  function visible(setId, projectId, email) {
+    const set = find(setId, projectId);
+    return !!set && (!set.meetingId || mayUseMeeting(projectId, email));
+  }
+
+  function allowedOnLegacyRoute(setId, projectId, email) {
+    const set = running?.id === setId ? running : ended.get(setId);
+    const meetingId = set?.meetingId ?? record.meetingForNote?.(setId);
+    if (!meetingId) return true;
+    const meeting = meetings?.get(meetingId);
+    return meeting?.projectId === projectId && mayUseMeeting(projectId, email);
+  }
+
+  function awaiting(meetingId) {
+    for (const set of ended.values()) {
+      if (set.meetingId === meetingId && find(set.id, set.project?.id) &&
+          ['open', 'approving', 'save-failed'].includes(set.state)) return true;
+    }
+    return false;
   }
 
   function view(set) {
     return structuredClone({
       id: set.id, generation: set.generation, project: set.project, writable: set.writable,
+      ...(set.meetingId ? { meeting_id: set.meetingId } : {}),
       intake: set.intake, started_at: set.started_at, ended_at: set.ended_at, state: set.state,
       running: set === running, notes: set.notes, approved_by: set.approved_by, hash: set.hash,
       proposals: set.proposals.map(({ id, note_id, what, action, card_key, title, state }) => ({ id, note_id, what, action, card_key, title, state })),
@@ -47,7 +69,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   }
 
   const line = (set, state, by, hash) => record.append({ kind: 'notes', id: set.id, state, by,
-    project_id: set.project?.id ?? null, destination: 'page', hash, counts: counts(set) });
+    project_id: set.project?.id ?? null, ...(set.meetingId ? { meeting_id: set.meetingId } : {}), destination: 'page', hash, counts: counts(set) });
 
   async function sweep(set) {
     if (set.state === 'open') {
@@ -60,9 +82,9 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     } else ended.delete(set.id);
   }
 
-  function startCall(generation, { project = null, writable = false } = {}) {
+  function startCall(generation, { project = null, writable = false, meetingId = null } = {}) {
     endCall();
-    running = { id: randomUUID(), generation, project: project ? { id: project.id, name: project.name } : null,
+    running = { id: randomUUID(), generation, meetingId, project: project ? { id: project.id, name: project.name } : null,
       repositories: repositoriesOf(project),
       writable: writable === true, intake: true, started_at: iso(), ended_at: null, state: 'open',
       notes: [], proposals: [], approved_by: null, frozen: null, hash: null };
@@ -100,14 +122,18 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   function list(email, projectId) {
     const approver = isApprover(email);
     const sets = [running, ...ended.values()].filter(Boolean)
-      .filter((set) => find(set.id, projectId) === set)
+      .filter((set) => visible(set.id, projectId, email))
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
         if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
-        if (approver && set !== running && set.state === 'open' && !busy(set)) {
+        if (approver && set !== running && ['open', 'save-failed'].includes(set.state) && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
           out.hash = notesHash({ text: out.markdown, setId: set.id, projectId: set.project?.id });
+          if (set.state === 'save-failed') {
+            if (set.hash === out.hash) out.state = 'open';
+            else delete out.hash;
+          }
           out.destination = 'page';
         }
         return out;
@@ -120,7 +146,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     if (!isApprover(email)) return reply(403, 'Forbidden.');
     const set = find(setId, projectId);
     const found = noteId === undefined ? null : set?.notes.find((n) => n.id === noteId);
-    if (!set || (noteId !== undefined && !found)) return reply(404, 'Not found.');
+    if (!set || !visible(setId, projectId, email) || (noteId !== undefined && !found)) return reply(404, 'Not found.');
     if (!states.includes(set.state)) return reply(409, 'These notes can no longer be changed.');
     return { set, found };
   }
@@ -201,18 +227,29 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   }
 
   async function approve(setId, email, hash, projectId) {
-    const g = guard(setId, undefined, email, projectId);
+    const g = guard(setId, undefined, email, projectId, { states: ['open', 'save-failed', 'approved'] });
     if (!g.set) return g;
     const { set } = g;
+    if (set.state === 'approved') return set.meetingId && set.hash === hash ? reply(200, 'Approved.') : reply(409, 'These notes can no longer be changed.');
+    if (set.state === 'save-failed' && hash !== set.hash) return reply(409, 'Retry the original approval.');
     if (set === running) return reply(409, 'The call is still running.');
     if (busy(set)) return reply(409, 'A card proposal is still waiting.');
     const approver = lower(email);
     const text = toMarkdown(set, { approver, redactor });
     if (hash !== notesHash({ text, setId: set.id, projectId: set.project?.id })) return reply(409, 'The notes changed; review them again.');
     set.state = 'approving'; // no await between the checks and this claim
-    try { await line(set, 'approved', approver, hash); } catch {
-      set.state = 'open';
-      return reply(500, 'The approval could not be recorded.');
+    try {
+      if (set.meetingId) {
+        set.hash = hash;
+        const saved = await meetings.approve(set.meetingId, { setId, hash, markdown: text, approver, outcomes: [] }, {
+          has: record.meetingApproval,
+          append: () => line(set, 'approved', approver, hash),
+        });
+        if (!saved) { set.state = 'save-failed'; return reply(409, 'The recap is unavailable.'); }
+      } else await line(set, 'approved', approver, hash);
+    } catch {
+      set.state = set.meetingId ? 'save-failed' : 'open';
+      return reply(500, set.meetingId ? 'The recap was not saved. Retry approval.' : 'The approval could not be recorded.');
     }
     set.frozen = text; set.hash = hash; set.approved_by = approver; set.state = 'approved';
     return reply(200, 'Approved.');
@@ -224,6 +261,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     const { set } = g;
     if (set === running) return reply(409, 'The call is still running.');
     const hash = set.state === 'approved' ? set.hash : null;
+    if (set.meetingId && !await meetings.remove(set.meetingId)) return reply(404, 'Not found.');
     set.state = 'discarded';
     ended.delete(set.id);
     if (set.timer) clock.clearTimeout(set.timer);
@@ -253,7 +291,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   });
 
   return { startCall, closeIntake, endCall, note, count, headline: spoken, list, edit, remove, propose, approve,
-    discard, download, publications, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+    discard, download, visible, awaiting, allowedOnLegacyRoute, publications, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 }
 
 module.exports = { createNotesManager };

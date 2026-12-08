@@ -2332,3 +2332,44 @@ test('the call project id reaches all three proposal managers', async () => {
     await endCall(f);
   } finally { f.restore(); }
 });
+
+test('workspace typed turns stay read-only and private to their requester', async (t) => {
+  const pending = deferred();
+  const inputs = [];
+  let id;
+  const f = setup({
+    brainTurn: async (_snap, options) => {
+      inputs.push(options);
+      return pending.promise;
+    },
+    extra: {
+      scope: { meeting_workspaces: { members: { alpha: ['one@example.com', 'two@example.com'] } } },
+      meetings: { start: (key) => { id = key; }, finish() {} },
+    },
+  });
+  t.after(f.restore);
+  await f.manager.start('https://meet.google.com/abc-defg-hij', {
+    binding: { projectId: 'alpha', name: 'Alpha', repositories: [] },
+    view: { snapshot: async () => f.snapshot },
+  });
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'Move FCT-1 to Ready').error, 'stale-meeting');
+  const child = f.children[0];
+  child.output({ type: 'state', state: 'in-call' });
+  const first = f.manager.askMeeting(id, 'ONE@example.com', 'Move FCT-1 to Ready');
+  assert.equal(first.state, 'queued');
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'another question').error, 'question-pending');
+  await flush();
+  assert.equal(f.manager.meetingState(id, 'one@example.com').question.state, 'working');
+  assert.equal(f.manager.meetingState(id, 'two@example.com').question, undefined);
+  pending.resolve({ text: 'Private answer.' });
+  await flush();
+  assert.equal(inputs[0].privateTurn, true);
+  assert.equal(f.manager.meetingState(id, 'one@example.com').question.answer, 'Private answer.');
+  assert.equal(f.manager.meetingState(id, 'two@example.com').question, undefined);
+  assert.doesNotMatch(JSON.stringify(f.events), /Move FCT-1|Private answer/);
+  assert.equal(f.messages().filter(({ type }) => type === 'speak').length, 0);
+  const stopping = f.manager.stop();
+  child.close();
+  await stopping;
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
+});

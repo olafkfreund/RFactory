@@ -85,7 +85,11 @@ function createRecord({ dir, clock = Date, redactor }) {
     ['starting', 'running', 'stopping', 'uncertain'].includes(e.state)); }
 
   return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
-    notePublications: () => lastEntries('notes-publication') };
+    notePublications: () => lastEntries('notes-publication'),
+    meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
+    meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&
+      entry.meeting_id === meeting.id && entry.project_id === meeting.projectId &&
+      entry.id === pending.setId && entry.hash === pending.hash) };
 }
 
 module.exports = { createRecord };

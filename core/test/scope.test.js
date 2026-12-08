@@ -682,3 +682,21 @@ test('Factory projects validate their Jira binding and keep credentials out of p
     }
   } finally { f.cleanup(); }
 });
+
+test('workspace grants are project-specific and require a canonical HTTPS origin', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  f.scope.projects = { allow: [{ id: 'repo:2' }] };
+  const good = { origin: 'https://factory.example', members: { 'repo:2': ['member@example.com'] } };
+  f.scope.meeting_workspaces = good;
+  assert.deepEqual(f.load().meeting_workspaces, good);
+  for (const bad of [
+    { ...good, origin: 'https://factory.example/redirect' },
+    { ...good, members: { 'repo:3': ['member@example.com'] } },
+    { ...good, members: { 'repo:2': ['MEMBER@example.com'] } },
+    { ...good, members: { 'repo:2': ['member@example.com', 'member@example.com'] } },
+  ]) {
+    f.scope.meeting_workspaces = bad;
+    assert.throws(() => f.load(), /invalid-meeting-workspaces/);
+  }
+});

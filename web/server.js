@@ -6,11 +6,13 @@ const { summarise } = require('@rfactory/core/src/items.js');
 const { projectProviders } = require('@rfactory/core/src/scope.js');
 const { createReads, refusal, describe, CARD_KEY } = require('./reads.js');
 const { createVmSpawn, platformOf } = require('./vm-call.js');
+const { createMeetings, meetingMember, UUID } = require('./meetings.js');
 
 const PUBLIC = path.join(__dirname, 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/meeting.js': ['meeting.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/tokens.css': ['tokens.css', 'text/css; charset=utf-8'],
   '/shell.css': ['shell.css', 'text/css; charset=utf-8'],
@@ -67,7 +69,7 @@ function sameOriginStrict(req) {
 // verify only (RFACTORY_BRAIN_RECORD): one JSON line per brain input, redacted as it is sent; a failed write never breaks the brain
 function recordBrain(brain, redactor, file) {
   const add = (input) => { try { fs.appendFileSync(file, `${JSON.stringify(redactor.toModel(input))}\n`); } catch { /* verify aid only */ } };
-  return { ...brain, turn: (snapshot, o) => { add({ snapshot, question: o && o.question }); return brain.turn(snapshot, o); },
+  return { ...brain, turn: (snapshot, o) => { if (!o?.privateTurn) add({ snapshot, question: o && o.question }); return brain.turn(snapshot, o); },
     propose: (snapshot, o) => { add({ snapshot, request: o && o.request }); return brain.propose(snapshot, o); } };
 }
 
@@ -86,7 +88,7 @@ function keepAlive(desktop_id, runner, ms) {
   t.unref();
 }
 
-function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
+function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
   const jira = source.kind === 'jira';
   const files = jira ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
@@ -97,6 +99,82 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
 
   const bind = (id) => reads.bind(source, id);
   const viewOf = (binding) => reads.viewOf(source, binding);
+  const meetingAccess = (email, projectId) => roles.has(email, 'member') && allowed?.has(projectId) && meetingMember(scope, projectId, email);
+  const meetingHref = (id) => '/meetings/' + id;
+  const unavailable = (res) => json(res, 404, { error: 'meeting-unavailable' });
+
+  function meetingSnapshot(record, email, binding) {
+    const { id, projectId, startedAt, endedAt } = record;
+    const live = call?.meetingState?.(id, email);
+    const state = record.state === 'active' ? live?.state ?? 'joining' : record.state;
+    const projectHref = typeof binding?.slug === 'string' && binding.slug ? '/p/' + encodeURIComponent(binding.slug) : '';
+    const outcomes = (live?.outcomes ?? record.recap?.outcomes ?? record.outcomes ?? []).map(({ kind, id, state }) => {
+      const anchor = { action: 'actions', share: 'share', investigation: 'investigation' }[kind];
+      return { kind, id, state, ...(anchor && projectHref && live && ['pending', 'proposed'].includes(state) ? { href: projectHref + '#' + anchor } : {}) };
+    });
+    const awaiting = notes?.awaiting?.(id);
+    const recap = record.recap ? { state: 'saved', markdown: record.recap.markdown }
+      : awaiting ? { state: 'awaiting-approval', ...(projectHref ? { review_href: projectHref + '#notes' } : {}) }
+        : { state: 'unavailable' };
+    return { id, project: { id: projectId, name: binding?.name ?? projectId }, state, hearing: live?.hearing ?? null,
+      started_at: new Date(startedAt).toISOString(), ended_at: endedAt === null ? null : new Date(endedAt).toISOString(),
+      recap, outcomes, can_ask: state === 'in-call', can_delete: state !== 'in-call' && state !== 'joining' && roles.has(email, 'approver'),
+      ...(live?.question ? { question: live.question } : {}) };
+  }
+
+  async function meetingRoute(req, res, url, query, email) {
+    if (url === '/api/meetings' && req.method === 'GET') {
+      const projectId = query.get('project');
+      if (!meetingAccess(email, projectId)) return unavailable(res);
+      const list = meetings.recent(projectId);
+      const active = list.find((record) => record.state === 'active' && call?.meetingState?.(record.id));
+      return json(res, 200, { meetings: list.map((record) => ({ id: record.id, href: meetingHref(record.id),
+        state: record.state === 'active' ? call?.meetingState?.(record.id)?.state ?? 'joining' : record.state,
+        started_at: new Date(record.startedAt).toISOString(), ended_at: record.endedAt === null ? null : new Date(record.endedAt).toISOString(),
+      })), active_href: active ? meetingHref(active.id) : null });
+    }
+    const match = /^(\/api)?\/meetings\/([^/]+)(?:\/(events|questions))?$/.exec(url);
+    if (!match || !UUID.test(match[2])) return unavailable(res);
+    const [, api, id, part] = match;
+    let record = meetings.get(id);
+    if (!record || !meetingAccess(email, record.projectId)) return unavailable(res);
+    if (api && !part && req.method === 'DELETE') {
+      if (!roles.has(email, 'approver') || !sameOriginStrict(req)) return json(res, 403, { error: 'forbidden' });
+      if (!await meetings.remove(id)) return unavailable(res);
+      return send(res, 204, 'application/json', '');
+    }
+    if (api && part === 'questions' && req.method === 'POST') {
+      if (!sameOriginStrict(req)) return json(res, 403, { error: 'forbidden' });
+      const body = await readJson(req).catch(() => null);
+      if (!body || typeof body.text !== 'string' || Object.keys(body).length !== 1 ||
+          !body.text.trim() || Buffer.byteLength(body.text) > 2048) return json(res, 400, { error: 'invalid-question' });
+      const result = call?.askMeeting?.(id, email, body.text.trim());
+      return result?.id ? json(res, 202, result) : json(res, 409, { error: result?.error ?? 'stale-meeting' });
+    }
+    if (req.method !== 'GET' || part === 'questions' || (!api && part)) return unavailable(res);
+    if (!api) return send(res, 200, STATIC['/'][1], fs.readFileSync(path.join(PUBLIC, 'meeting.html')));
+    const binding = await bind(record.projectId).catch(() => undefined);
+    record = meetings.get(id);
+    if (!record || !meetingAccess(email, record.projectId)) return unavailable(res);
+    if (!part) return json(res, 200, meetingSnapshot(record, email, binding));
+
+    res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
+    let previous;
+    function snapshot() {
+      const current = meetings.get(id);
+      if (!current || !meetingAccess(email, current.projectId)) { res.end(); return; }
+      const data = JSON.stringify({ type: 'meeting', meeting: meetingSnapshot(current, email, binding) });
+      if (data !== previous) res.write(`data: ${data}\n\n`);
+      previous = data;
+      if (current.state !== 'active') res.end();
+    }
+    const update = () => { try { snapshot(); } catch { res.end(); } };
+    const off = call?.subscribe(update);
+    const offMeeting = call?.subscribeMeeting?.(update);
+    const timer = setInterval(update, heartbeatMs);
+    res.on('close', () => { clearInterval(timer); off?.(); offMeeting?.(); });
+    update();
+  }
   const withProviders = (project) => {
     const providers = scope?.projects?.allow.find((entry) => entry.id === project.id)?.providers;
     return providers ? { ...project, providers: providers.map(({ provider, model }) => ({ provider, model })) } : project;
@@ -168,6 +246,12 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (jira && !((req.method === 'GET' && (Object.hasOwn(STATIC, url) || url === '/api/config')) ||
         (req.method === 'POST' && url === '/api/standup'))) return json(res, 404, { error: 'not-found' });
     const query = new URLSearchParams(search.join('?'));
+    if (meetings && /^\/(?:api\/)?meetings(?:\/|$)/.test(url)) {
+      return meetingRoute(req, res, url, query, email).catch(() => {
+        if (res.headersSent) res.end();
+        else unavailable(res);
+      });
+    }
     if (allowed && req.method === 'GET' && /^\/p\/[^/]+$/.test(url)) return send(res, 200, STATIC['/'][1], fs.readFileSync(path.join(PUBLIC, STATIC['/'][0])));
     if (allowed && req.method === 'GET' && (url === '/api/projects' || url === '/api/projects/resolve')) {
       (url === '/api/projects' ? reads.listProjects(source) : resolveSlug(query.get('slug')))
@@ -229,6 +313,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       if (!publications || !allowed) { req.resume(); return json(res, 404, { error: 'not-found' }); }
       const projectId = query.get('project');
       if (!allowed.has(projectId) || !roles.has(email, 'approver')) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      if (notes.allowedOnLegacyRoute?.(setId, projectId, email) === false) return unavailable(res);
       const context = { setId, projectId, email, resolveProject: bind };
       const done = ({ status, ...rest }) => json(res, status, rest);
       const fail = () => json(res, 500, { error: 'internal' });
@@ -261,6 +346,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       const done = ({ status, ...rest }) => json(res, status, rest);
       const fail = () => json(res, 500, { error: 'internal' });
       if (req.method === 'GET' && !setId) return Promise.resolve(notes.list(email, projectId)).then((r) => json(res, 200, r), fail);
+      if (setId && notes.allowedOnLegacyRoute?.(setId, projectId, email) === false) return unavailable(res);
       if (req.method === 'GET' && verb === 'download') {
         return notes.download(setId, projectId).then(({ status, body, filename }) => {
           if (status !== 200) return json(res, status, { error: 'not-found' });
@@ -424,7 +510,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (call && req.method === 'GET' && url === '/api/call/events') {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
       res.write(': open\n\n');
-      const write = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
+      const write = (event) => {
+        if (event.type === 'notes' && event.set?.meeting_id && !meetingAccess(email, event.set.project?.id)) return;
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
       // #52: a project's stream carries only that project's running call, and closes when it ends
       if (allowed && (!call.running || call.project?.id !== query.get('project'))) {
         write(call.running ? { type: 'busy', project: call.project } : { type: 'idle' });
@@ -464,7 +553,7 @@ function refuseJiraEnv(env) {
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, notesPublication = null,
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, meetings = null, notesPublication = null,
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
   if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
     throw new Error('notes-publication-mode');
@@ -499,7 +588,8 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
       publication = createCfactoryNotesPublication({ mcpUrl: mcp_url, notesKeyFile: notes_publication_key_file,
         redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
     }
-    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication });
+    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, meetings,
+      mayUseMeeting: (id, email) => roles.has(email, 'member') && scope.projects?.allow.some((p) => p.id === id) && meetingMember(scope, id, email) });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
   return { actions, shares, investigations, notes, record };
@@ -621,8 +711,17 @@ async function main() {
   const brain = process.env.RFACTORY_BRAIN_RECORD ? recordBrain(realBrain, redactor, process.env.RFACTORY_BRAIN_RECORD) : realBrain;
   const reads = createReads({ scope });
   const dir = process.env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR;
-  const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir,
+  const meetingsDir = path.join(path.dirname(dir), 'meetings');
+  const meetings = scope.meeting_workspaces || fs.existsSync(meetingsDir) ? createMeetings({ dir: meetingsDir }) : null;
+  const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
     rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
+  if (meetings) {
+    await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)
+      .catch(() => console.error('rfactory-web: meeting-recovery-error'));
+    setInterval(() => {
+      try { meetings.prune(); } catch { console.error('rfactory-web: meeting-prune-error'); }
+    }, 86400000).unref();
+  }
   const lookup = await composeLookups({ scope, key: secrets[0], redactor, token: extras.githubToken, tokens: extras.githubTokens, jiraTokens: extras.jiraTokens });
   const openAi = extras.openAiKeys && ((config, snapshot, options) => require('@rfactory/core/src/brains/openai-responses.js')
     .openAiTurn(config, extras.openAiKeys.get(config.key_file), snapshot, options, { redactor }));
@@ -657,14 +756,14 @@ async function main() {
     const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
       ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
     call = require('./call.js').createCallManager({ source, brain, tts, maleTts, avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
-      record, grants, scope, openAi, ...(lookup ?? {}),
+      record, grants, scope, openAi, meetings, ...(lookup ?? {}),
       ...(runner ? { runner, spawn: createVmSpawn({ runner, scope: scope.name }) } : {}) });
   }
   const commit = process.env.RFACTORY_COMMIT || '';
   const agents = await composeAgents({ scope, agents: extras.agents, key: secrets[0], redactor, call, slot, actions, shares, investigations, record, commit });
   console.log(agents ? `agents: on (${extras.agents.length})` : 'agents: off');
   return createApp({ source, scope, redactor, roles, call, schedule, actions, shares, investigations, notes, desktop, profiles: runner ? { runner, scope: scope.name } : null,
-    commit, slot, zoomEnabled: Boolean(runner) && process.env.RFACTORY_ZOOM_CALLS === '1' }).listen(Number(process.env.PORT) || 8080, '127.0.0.1');
+    commit, slot, meetings, zoomEnabled: Boolean(runner) && process.env.RFACTORY_ZOOM_CALLS === '1' }).listen(Number(process.env.PORT) || 8080, '127.0.0.1');
 }
 
 // The stored preview login goes through the runner's own login route; a 200 {ok:false} (the guest's fill failed) is a failure too.

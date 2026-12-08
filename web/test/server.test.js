@@ -1751,3 +1751,51 @@ test('Jira startup exits with only a fixed code for bad token mode or credential
     assert.ok(!result.stderr.includes(jiraToken) && !result.stderr.includes(base64));
   }
 });
+
+test('workspace HTTP and event projections enforce project membership and requester isolation', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-workspace-http-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { randomUUID } = require('node:crypto');
+  const { createMeetings } = require('../meetings.js');
+  const meetings = createMeetings({ dir });
+  const id = randomUUID();
+  meetings.start(id, 'repo:1');
+  const peer = 'peer@example.com', outsider = 'outside@example.com';
+  const replies = new Map();
+  const get = await start(t, {
+    source: { ...source, listProjects: async () => [], listRepositories: async () => [] },
+    roles: rolesFor([ME, peer, outsider].join(','), outsider),
+    scope: { projects: { allow: [{ id: 'repo:1' }, { id: 'repo:2' }] },
+      meeting_workspaces: { members: { 'repo:1': [ME, peer], 'repo:2': [outsider] } } },
+    meetings,
+    call: {
+      meetingState: (_id, email) => ({ state: 'in-call', hearing: 'captions', outcomes: [], question: replies.get(email) }),
+      askMeeting: (_id, email, text) => {
+        const q = { id: randomUUID(), text, state: 'queued' };
+        replies.set(email, q);
+        return { id: q.id, state: q.state };
+      },
+      subscribe: () => () => {},
+    },
+  });
+  const endpoint = '/api/meetings/' + id;
+  for (const suffix of ['', '/events']) assert.equal((await get(endpoint + suffix, {}, outsider)).status, 404);
+  assert.equal((await get('/meetings/' + id, {}, outsider)).status, 404);
+  const post = (body, extra = {}) => get(endpoint + '/questions', { method: 'POST', body: JSON.stringify(body), headers: extra });
+  assert.equal((await post({ text: 'private one' })).status, 403);
+  const headers = { origin: get.base, 'x-rfactory-action': '1' };
+  assert.equal((await post({ text: 'private one', provider: 'other' }, headers)).status, 400);
+  assert.equal((await post({ text: 'private one' }, headers)).status, 202);
+  assert.equal((await (await get(endpoint)).json()).question.text, 'private one');
+  assert.equal((await (await get(endpoint, {}, peer)).json()).question, undefined);
+  for (const [email, sees] of [[ME, true], [peer, false]]) {
+    const response = await get(endpoint + '/events', {}, email);
+    const reader = response.body.getReader();
+    try {
+      const { value } = await reader.read();
+      assert.equal(Buffer.from(value).toString().includes('private one'), sees);
+    } finally { await reader.cancel(); }
+  }
+  const list = await (await get('/api/meetings?project=repo:1')).json();
+  assert.equal(list.active_href, '/meetings/' + id);
+});
