@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  HUB_PIN_SHA: "3b02535363cde4424bf871200f7bc450179c12a2"
+  HUB_PIN_SHA: "1e0881478590289ad1f3f0264bc0a39b699c7387"
 
 jobs:
   drift:
