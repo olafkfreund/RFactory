@@ -76,7 +76,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (event.type === 'action-pending' || event.type === 'action-updated') actionEvents.set(event.action.id, event);
     if (event.type.startsWith('share-')) shareEvents.set(event.share.id || 'unavailable', event);
     if (event.type === 'investigation-updated') investigationEvents.set(event.investigation.id, event);
-    for (const fn of listeners) fn(event);
+    const publicEvent = event.type === 'answer' && event.snapshot
+      ? { ...event, snapshot: redactor.toModel(event.snapshot) } : event;
+    for (const fn of listeners) fn(publicEvent);
   };
   // #52: in a project's call, a manager's late event from another call is neither delivered, replayed nor spoken
   let bound = false;

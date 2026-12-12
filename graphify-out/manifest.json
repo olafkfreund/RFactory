@@ -798,9 +798,9 @@
     "semantic_hash": ""
   },
   "web/call.js": {
-    "mtime": 1797073344.2282405,
-    "seen": 1797073537.241239,
-    "ast_hash": "5301c6430f1858b6bb7f9ccf2111a9c0",
+    "mtime": 1797074044.7641199,
+    "seen": 1797074169.4676895,
+    "ast_hash": "4310d817656aebb68875e48d5d547e82",
     "semantic_hash": ""
   },
   "web/desktop-routes.js": {
@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "web/test/boundary.test.js": {
-    "mtime": 1797073328.9874563,
-    "seen": 1797073537.2414103,
-    "ast_hash": "ee0844b53358e8af4de60bc6091b55e2",
+    "mtime": 1797074032.2415257,
+    "seen": 1797074169.467891,
+    "ast_hash": "5f9bfa5e95984138164824a27ae654c0",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -1014,9 +1014,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797071890.5429373,
-    "seen": 1797073537.241683,
-    "ast_hash": "a9dcadeec51b90464e9a311b761d154e",
+    "mtime": 1797073555.1959143,
+    "seen": 1797074169.4682052,
+    "ast_hash": "086ac9b422760d1bcd02e2ba1bc6daf3",
     "semantic_hash": ""
   },
   "core/RESULTS.md": {
@@ -3378,9 +3378,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1797071890.5594912,
-    "seen": 1797073537.2417476,
-    "ast_hash": "52fe0e87d3911596343b793da7b0fed5",
+    "mtime": 1797073555.1959143,
+    "seen": 1797074169.4682803,
+    "ast_hash": "88ec4f08dfd6825ea61926ce10830cc9",
     "semantic_hash": ""
   },
   "intent/2026-11-28-68-desktop-startup-latency.md": {
@@ -3564,9 +3564,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-111-whats-next.md": {
-    "mtime": 1797073037.9770122,
-    "seen": 1797073537.2419283,
-    "ast_hash": "1388fc3d875082e3c5b34546b7b15393",
+    "mtime": 1797074158.407601,
+    "seen": 1797074169.468494,
+    "ast_hash": "36b763aec6f5a9830fa54f9b4642f58b",
     "semantic_hash": ""
   },
   "spec/2026-12-12-111-whats-next.md": {
