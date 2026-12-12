@@ -3,25 +3,26 @@ status: draft
 issue: 103
 spec: spec/2026-12-12-103-verify-signin.md
 coders:
-  1: codex # Independent Node auth/URL/cookie helper with security-sensitive session and origin checks
-  2: agy # Shell integration across desktop/verify/lib.sh and verify scripts once auth.js contract exists
-  3: codex # Independent deploy/pod.sh and deploy/k3d/k14-env.sh updates with shellcheck and pod.test.js checks
-  4: agy # Offline unit and regression tests across verify.test.js and pod.test.js after steps 1-3
+  1: codex # Heavy security-boundary module: shared canonical-origin parser, cookie parser, and Node entry points
+  2: agy # Heavy shell hardening: lib.sh HTTP error handling, --globoff, loopback guards, and read-only signin.sh probe
+  3: codex # Standard offline test matrix: shared Node/shell malformed-input parity, probe cases, loopback guards, and real liveview page-mode chunked cookies
 tiers:
-  1: "heavy — credential handling, origin-bound bearer token reuse, URL scheme validation, and chunked cookie parsing"
-  2: "heavy — shared auth header delivery and base URL enforcement across all desktop verify scripts"
-  3: "standard — local pod redirect flag and k14 test-mode default URL with shellcheck and pod.test.js regression checks"
-  4: "standard — offline regression and security tests for defaults, auth fallbacks, chunked cookies, and pod.sh"
-  5: "light — operator docs updates, full test regression run, and graphify rebuild (lead)"
+  1: "heavy — security boundary: shared canonical-origin parser rejecting raw smuggling components before canonicalizing, plus side-effect-free chunked cookie installation"
+  2: "heavy — security boundary: fail-closed HTTP errors and --globoff in lib.sh web(), loopback-only guards before side effects on mutating/pod-specific scripts, and read-only cluster sign-in probe"
+  3: "standard — offline behavioural and malformed-input parity tests across Node and shell entry points, probe assertions, and real liveview page-mode two-chunk cookie test"
+  4: "light — new Verify sign-in subsection in docs/operator-guide.md, per-file syntax checks, full test run, and graphify update . (lead)"
 reviewers:
-  - "codex — verify URL/origin validation, session-file security, and shell/Node edge cases"
-  - "agy — verify desktop/verify script compatibility, pod/k14 defaults, and docs completeness"
+  - "codex (plan) — audit canonical-origin raw pre-checks, loopback-only boundaries, and probe failure modes"
+  - "agy (plan) — check verify-script compatibility, liveview page-mode chunked cookies, and docs scope"
+  - "codex (diff) — independently verify shared origin parser parity, web() HTTP error handling, and malformed-input tests"
+  - "agy (diff) — independently verify shell loopback guards, liveview two-chunk page test, and docs/operator-guide.md"
 files:
   - plan/2026-12-12-103-verify-signin.md
-  - desktop/verify/auth.js
+  - desktop/verify/origin.js
   - desktop/verify/callevents.js
   - desktop/verify/liveview.js
   - desktop/verify/lib.sh
+  - desktop/verify/signin.sh
   - desktop/verify/e2e.sh
   - desktop/verify/handover.sh
   - desktop/verify/liveview.sh
@@ -30,126 +31,122 @@ files:
   - desktop/verify/secrets.sh
   - desktop/verify/share.sh
   - desktop/verify/verify.test.js
-  - deploy/pod.sh
-  - deploy/k3d/k14-env.sh
-  - deploy/k3d/README.md
   - docs/operator-guide.md
-  - web/test/pod.test.js
   - graphify-out/**
 dependencies: []
 ---
 
-# Plan: Move desktop verify sign-in off the retired 127.0.0.1:4180 Keycloak callback
+# Plan: Move desktop verify sign-in to the cluster and retire the 127.0.0.1:4180 Keycloak callback
 
-Default `VERIFY_SERVER_URL` to the cluster ingress (`https://rfactory.freundcloud.org.uk`, matching `core/src/rfactory-client.js:4`) across `desktop/verify/lib.sh`, `desktop/verify/callevents.js`, and `deploy/k3d/k14-env.sh`. Validate base URLs identically in Node and bash: allow `https://` for any host and cleartext `http://` only for loopback (`127.0.0.1`, `localhost`, `[::1]`), stripping trailing `/`, and rejecting non-empty paths, queries, fragments, embedded credentials, and whitespace/control characters.
+Target the cluster deployment (`https://rfactory.freundcloud.org.uk`) using the host's own `oauth2-proxy` callback (`https://rfactory.freundcloud.org.uk/oauth2/callback`) and per-role session cookies (`desktop/verify/lib.sh:52-59` already sends cookies on stdin). Do **not** add an `rfactory login` bearer/session fallback, a token-printing CLI, `RFACTORY_REDIRECT_URL`, or any changes to `deploy/pod.sh`, `deploy/k3d/k14-env.sh`, `deploy/k3d/README.md`, `web/`, or `core/`.
 
-Support sign-in without the retired `http://127.0.0.1:4180/oauth2/callback` Keycloak entry via two paths:
-1. Session cookies (`VERIFY_*_COOKIE`) obtained through the target host's own `oauth2-proxy` callback (`https://rfactory.freundcloud.org.uk/oauth2/callback` on the cluster), including `;`-separated chunked cookies (`_oauth2_proxy_0=...; _oauth2_proxy_1=...`) in `desktop/verify/liveview.js`.
-2. For single-approver scripts (`lib.sh` `approver()`, `callevents.js`, `e2e.sh`, `handover.sh`, `readiness.sh`, `secrets.sh`, `share.sh`), when `VERIFY_APPROVER_COOKIE` is unset, fall back to an origin-matched, unexpired, mode-`0600` `rfactory login` session (`session.json`, reusing `core/src/rfactory-auth.js:19-37`), sending `authorization: Bearer <token>` via stdin (`curl -H @-`) or Node request headers. This authenticates against both the cluster deployment and a fresh local `deploy/pod.sh` pod (which already enables `--skip-jwt-bearer-tokens=true` at `deploy/pod.sh:162`) using Keycloak client `rfactory-cli`'s device flow with no redirect URI. Multi-user and admin-only scripts (`liveview.sh`, `profiles.sh`, `admin()`) keep explicit per-role cookies and never fall back to `session.json`.
+Share one side-effect-free canonical-origin and cookie parser (`desktop/verify/origin.js`) between Node and shell: reject forbidden raw components (whitespace, control chars, `\`, `?`, `#`, `@`, `{`, `}`, non-`http(s)://` schemes, raw path segments or `//`, obfuscated loopback literals like `127.1`/`0177.0.0.1`/`0x7f000001`/`[::ffff:127.0.0.1]`, invalid ports) **before** WHATWG `new URL()` canonicalization, and disable `curl` globbing (`--globoff`).
 
-Remove hardcoded `--redirect-url=http://127.0.0.1:4180/oauth2/callback` from `deploy/pod.sh:161` (accepting optional validated `RFACTORY_REDIRECT_URL`, else omitting `--redirect-url` so `oauth2-proxy` derives `<scheme>://<host>/oauth2/callback` from the request Host), and gate `deploy/k3d/k14-env.sh`'s local pod lifecycle behind `K14_LOCAL_POD=1` (off by default, as the p620 podman store has no `rfactory` images or volume and nothing listens on `4180` per #37). Do not change `web/server.js`, `web/desktop-routes.js`, or cluster manifests. Removing `http://127.0.0.1:4180/oauth2/callback` from Keycloak client `rfactory` is a post-merge lead step after owner OK and an agent-bus post; every other entry of the client stays as it is.
+Nothing mutating defaults to production. Pod-specific and k14 mutating scripts (`liveview.sh`, `secrets.sh`, `e2e.sh`, `handover.sh`, `profiles.sh`, `share.sh`) stay explicitly targeted at a loopback local pod and fail before any side effect if pointed at a non-loopback origin; `readiness.sh` continues to require an explicit `VERIFY_SERVER_URL`. Prove cluster sign-in with one read-only authenticated probe (`desktop/verify/signin.sh`) that defaults to `https://rfactory.freundcloud.org.uk`, sends only a fresh session's cookie on stdin with no redirect following, fails on non-200 HTTP status (`lib.sh` `web()` fails on HTTP errors), checks `/api/config` fields (`commit` string, `projects` boolean, no `error` property) with `jq` guarded against empty input and error objects, and records only status and results (never headers or cookies). Read-only `callevents.js` also defaults to `https://rfactory.freundcloud.org.uk`. Keep chunked `;`-separated cookie support in `liveview.js`, importing `parseCookies` from side-effect-free `origin.js` and testing real `page`-mode installation with two sentinel chunks. Document verify sign-in in a new `### Verify sign-in` subsection of `docs/operator-guide.md`.
+
+Removing `http://127.0.0.1:4180/oauth2/callback` from Keycloak client `rfactory`'s `redirectUris` (leaving every other entry of the client as it is) is a post-merge lead step after a fresh cluster browser login and an agent-bus post, followed by a second fresh browser login.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 Verify scripts and callevents.js default VERIFY_SERVER_URL to cluster ingress and validate overrides | `node --test desktop/verify/verify.test.js` and `shellcheck desktop/verify/*.sh` | pre-merge |
-| O2 Sign-in works via host callback cookies (including chunked HTTPS cookies) and origin-bound CLI session fallback | `node --test desktop/verify/verify.test.js` | pre-merge |
-| O3 k14-env.sh defaults to cluster ingress (local pod opt-in) and pod.sh drops hardcoded 127.0.0.1:4180 callback | `shellcheck deploy/pod.sh deploy/k3d/k14-env.sh` and `node --test web/test/pod.test.js` | pre-merge |
-| O4 Script headers and operator docs describe cluster default, host callback sign-in, and local-pod override | Diff check on `desktop/verify/*.sh`, `deploy/k3d/README.md`, `docs/operator-guide.md`, and `verify.test.js` | pre-merge |
-| O5 Lead removes 127.0.0.1:4180 callback from Keycloak client rfactory after bus post and verifies live cluster sign-in | Live `kcadm.sh` check, `curl` 302 callback check, and `approver GET /api/config` against `https://rfactory.freundcloud.org.uk` | post-merge |
+| O1 Shared canonical-origin parser rejects raw forbidden components before canonicalizing in Node and shell with curl --globoff | `node --test desktop/verify/verify.test.js` (same malformed-input table for Node and shell) | pre-merge |
+| O2 Read-only signin.sh probe proves cluster sign-in on /api/config (HTTP 200, guarded jq, no header/cookie output) and callevents.js defaults to cluster | `node --test desktop/verify/verify.test.js` and `shellcheck desktop/verify/lib.sh desktop/verify/signin.sh` | pre-merge |
+| O3 Pod-specific and mutating scripts fail before any side effect on non-loopback origins; nothing mutating defaults to prod; liveview.js installs chunked cookies in real page mode | `node --test desktop/verify/verify.test.js` and `shellcheck desktop/verify/*.sh` | pre-merge |
+| O4 New Verify sign-in subsection in docs/operator-guide.md; deploy/k3d/README.md, deploy/pod.sh, and deploy/k3d/k14-env.sh untouched | `git diff --stat` and docs review | pre-merge |
+| O5 Lead runs fresh cluster browser login + signin.sh, posts on bus, removes only 127.0.0.1:4180 callback from Keycloak client rfactory, then runs fresh login + signin.sh again | Live browser logins, `signin.sh`, `kcadm.sh` diff, and Keycloak rejection of `127.0.0.1:4180/oauth2/callback` | post-merge |
 
 ## Steps
 
-1. `desktop/verify/auth.js` (new), `desktop/verify/callevents.js:1-83`, and `desktop/verify/liveview.js:1-97`:
-   - Create `desktop/verify/auth.js` reusing `DEFAULT_URL` and `targetUrl` from `core/src/rfactory-client.js:4-20` and `readSession` from `core/src/rfactory-auth.js:19-37` (zero new dependencies):
-     - `normalizeServerUrl(raw)`: default unset/empty to `DEFAULT_URL` (`https://rfactory.freundcloud.org.uk`), strip trailing `/`, validate via `targetUrl`, and reject `url.pathname !== '/'` or whitespace/control chars; return `url.origin`.
-     - `resolveAuthHeader({ baseUrl, cookie, allowSession = true })`: if `cookie` is non-empty, reject CR/LF (`[\r\n]`) and return `{ name: 'cookie', value: cookie }`; else if `allowSession`, call `readSession()`, verify `new URL(session.url).origin === new URL(baseUrl).origin`, and return `{ name: 'authorization', value: 'Bearer ' + session.access_token }`; else throw a safe error with no secret bytes.
-     - `parseCookies(cookieHeader, url)`: split `;`-delimited cookie pairs (trimming whitespace, skipping empty segments, splitting each pair on the first `=`) into Playwright `context.addCookies` descriptors `{ name, value, url }`, rejecting CR/LF.
-     - CLI entrypoint `node desktop/verify/auth.js header <baseUrl>`: validate `baseUrl`, resolve bearer header from `session.json` (`allowSession: true`, `cookie: ''`), write `authorization: Bearer <token>\n` to stdout, or write a redacted error to stderr and exit `2` (never printing token bytes).
-   - Update `desktop/verify/callevents.js:4,42-57`: default and validate `VERIFY_SERVER_URL` via `normalizeServerUrl`, resolve auth header via `resolveAuthHeader({ baseUrl, cookie: process.env.VERIFY_APPROVER_COOKIE, allowSession: true })`, pass `{ [auth.name]: auth.value }` with `redirect: 'manual'`, and update the usage comment/error to note the cluster default and cookie-or-session auth.
-   - Update `desktop/verify/liveview.js:9-14,48-51`: export `parseCookies` (re-exported from `auth.js` or imported directly) and replace the single-`=` split in `mode === 'page'` with `context.addCookies(parseCookies(cookie, url))` when `cookie` is non-empty.
-   - Red check before edit: `node -e "const c = require('./desktop/verify/callevents.js'); require('./desktop/verify/auth.js')"` fails (`MODULE_NOT_FOUND`) and `VERIFY_APPROVER_COOKIE=c=1 node desktop/verify/callevents.js p1` exits `2` with `usage:` instead of defaulting `VERIFY_SERVER_URL`.
-   - Verify by `node --check desktop/verify/auth.js desktop/verify/callevents.js desktop/verify/liveview.js && node --test desktop/verify/verify.test.js`.
+1. `desktop/verify/origin.js` (new), `desktop/verify/callevents.js:1-83`, and `desktop/verify/liveview.js:1-97`:
+   - Create side-effect-free `desktop/verify/origin.js` (zero external dependencies; CLI runs only under `if (require.main === module)`):
+     - Export `DEFAULT_CLUSTER_ORIGIN = 'https://rfactory.freundcloud.org.uk'`, `parseOrigin(raw, { defaultOrigin = null, loopbackOnly = false } = {})`, and `parseCookies(cookieHeader, url)`.
+     - In `parseOrigin`: reject forbidden raw components **before** `new URL()` — non-string, empty (unless `defaultOrigin` provided), whitespace/ASCII control chars (`[\x00-\x1f\x7f\s]`), `\`, `?`, `#`, `@`, `{`, `}`, raw schemes other than `https://` or `http://`, double trailing `//` or any `/` in authority after stripping at most one trailing `/`, invalid/empty ports, non-`[::1]` bracketed expressions, and obfuscated loopback hosts (`127.1`, `0177.0.0.1`, `0x7f000001`, `2130706433`, `[::ffff:127.0.0.1]`, `127.0.0.2`). After `new URL()`, verify `pathname === '/'`, no credentials/query/fragment, loopback-only for cleartext `http://` (strict raw host `127.0.0.1`, `localhost`, or `[::1]`), and loopback-only when `loopbackOnly: true`; return `url.origin`.
+     - In `parseCookies(cookieHeader, url)`: reject CR/LF and NUL; split on `;`, trim, skip empty segments, split each pair on the first `=`, reject pairs missing `=` or empty name, and return `[{ name, value, url }]`.
+     - CLI mode: `node desktop/verify/origin.js [--default] [--loopback] -- <url>` prints canonical origin to stdout (`exit 0`) or one-line error to stderr (`exit 2`, never printing cookies).
+   - Update `desktop/verify/callevents.js:4,42-57`: import `{ DEFAULT_CLUSTER_ORIGIN, parseOrigin }` from `./origin.js`, default `VERIFY_SERVER_URL` to `DEFAULT_CLUSTER_ORIGIN`, validate with `parseOrigin`, reject CR/LF in `VERIFY_APPROVER_COOKIE`, keep `redirect: 'manual'` and exit codes (`0`/`2`/`3`).
+   - Update `desktop/verify/liveview.js:9-14,43-63,97`: import `{ parseCookies }` from `./origin.js`; wrap CLI startup in `if (require.main === module)` so `require('./liveview.js')` has no side effects; extract and export `runPage(url, { cookie, chromium, executablePath })` calling `context.addCookies(parseCookies(cookie, url))` when `cookie` is non-empty, and invoke `runPage` from `mode === 'page'`.
+   - Behavioural red check at existing entry points before edit:
+     - `VERIFY_APPROVER_COOKIE=c=1 node desktop/verify/callevents.js p1` exits `2` (`usage:`) instead of defaulting `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`, and `VERIFY_SERVER_URL=http://rfactory.example.test VERIFY_APPROVER_COOKIE=c=1 node desktop/verify/callevents.js p1` fails with a network fetch error instead of rejecting the non-loopback `http://` origin before fetching.
+     - `node -e "require('./desktop/verify/liveview.js')"` exits `2` on load (`liveview.js:12,97`) instead of loading cleanly, and `liveview.js:49-50` turns `_oauth2_proxy_0=a; _oauth2_proxy_1=b` into one cookie named `_oauth2_proxy_0` with value `'a; _oauth2_proxy_1=b'`.
+   - Verify by `node --check desktop/verify/origin.js && node --check desktop/verify/callevents.js && node --check desktop/verify/liveview.js && node --test desktop/verify/verify.test.js`.
    Deps: none
-   Traps: never print cookies or tokens to stdout/stderr or accept tokens on argv; keep `callevents.js` `redirect: 'manual'` and exit codes (`0`/`2`/`3`); reuse `core/src/rfactory-auth.js` (`O_NOFOLLOW`, UID and `0600` checks) directly rather than reading `session.json` with `fs.readFileSync`.
+   Traps: never canonicalize before rejecting raw forbidden components; keep `origin.js` and `liveview.js` side-effect-free when required; do not print cookie values in errors; do not import `core/src/rfactory-auth.js` or add bearer-token logic.
 
-2. `desktop/verify/lib.sh:10-75` and `desktop/verify/{e2e,handover,liveview,profiles,readiness,secrets,share}.sh`:
+2. `desktop/verify/lib.sh:49-66`, `desktop/verify/signin.sh` (new), and `desktop/verify/{e2e,handover,liveview,profiles,readiness,secrets,share}.sh`:
    - In `desktop/verify/lib.sh`:
-     - Set `VERIFY_SERVER_URL=${VERIFY_SERVER_URL:-https://rfactory.freundcloud.org.uk}` next to `RUNNER_URL` (`:11`).
-     - Add pure-bash `verify_server_url <url>`: strip trailing `/`, validate `^https://[^/?#@[:space:]]+$` or loopback `^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$`, and reject invalid URLs (calling `die` or returning 1 with a clear message on stderr).
-     - Add `web_auth_header <base>`: when `WEB_COOKIE` is non-empty, reject CR/LF and emit `cookie: $WEB_COOKIE` in pure bash (no `node` call); when `WEB_COOKIE` is empty and `WEB_ALLOW_SESSION=1`, run `node "$ROOT/desktop/verify/auth.js" header "$base"`; otherwise print an actionable error naming `<base>` and `rfactory login --url <base>` and return 1.
-     - Add `need_approver_auth`: normalize/validate `VERIFY_SERVER_URL` via `verify_server_url` (dying on invalid URL) and verify either `VERIFY_APPROVER_COOKIE` is non-empty or `WEB_ALLOW_SESSION=1 web_auth_header "$VERIFY_SERVER_URL" >/dev/null` succeeds (dying otherwise without printing credentials).
-     - Update `web()` (`:52-58`) to validate `base` via `verify_server_url`, obtain the auth header via `web_auth_header "$base"`, and pass it to `curl -H @-` on stdin; update `approver()` (`:59`) to set `WEB_ALLOW_SESSION=1 WEB_COOKIE=${VERIFY_APPROVER_COOKIE:-}` and keep `admin()` (`:64`) strictly cookie-only (`WEB_ALLOW_SESSION=0 WEB_COOKIE=${VERIFY_ADMIN_COOKIE:-}`).
-   - Update `desktop/verify/e2e.sh:13,23,32,75,108-109`: call `need_approver_auth`, validate `VERIFY_POD_SERVER_URL` via `verify_server_url` when set, and use `WEB_ALLOW_SESSION=1 WEB_COOKIE=${VERIFY_APPROVER_COOKIE:-} web_auth_header "$base"` piped into `curl -sSN -H @-` for both `/api/call/events` streams.
-   - Update `desktop/verify/handover.sh:12,22`, `readiness.sh:4,37`, `secrets.sh:15,25`, `share.sh:13,21`: replace `VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE` in `need_env` with `need_approver_auth` and update `# Env:` header comments to document the `https://rfactory.freundcloud.org.uk` default and cookie-or-CLI-session auth.
-   - Update `desktop/verify/profiles.sh:9,22` and `desktop/verify/liveview.sh:9,32-33,43-44`: validate `VERIFY_SERVER_URL` with `verify_server_url`, keep explicit per-role cookie `need_env` checks (`VERIFY_ADMIN_COOKIE`, `VERIFY_MEMBER_COOKIE`, `VERIFY_NONMEMBER_COOKIE`, `VERIFY_APPROVER_COOKIE`), and update `liveview.sh:9` (`http://host:port` → `optional, default https://rfactory.freundcloud.org.uk, no path`).
-   - Red check before edit: `bash -c '. desktop/verify/lib.sh; printf "%s\n" "${VERIFY_SERVER_URL:-unset}"'` prints `unset` (no cluster default) and `bash -c '. desktop/verify/lib.sh; verify_server_url http://example.test'` fails with `command not found`.
-   - Verify by `shellcheck desktop/verify/*.sh && node --test desktop/verify/verify.test.js`.
+     - Add `verify_origin` (calls `node "$ROOT/desktop/verify/origin.js" "$@"`) and `require_loopback_origin <url>` (calls `verify_origin --loopback -- "$1"` and dies with a clear message before any side effect if non-loopback or malformed).
+     - Harden `web()` (`:49-58`):
+       - Validate `base=${WEB_BASE:-$VERIFY_SERVER_URL}` via `verify_origin -- "$base"`.
+       - Reject empty or CR/LF-containing `WEB_COOKIE` without printing it.
+       - Run `curl --globoff -sS --max-time "${WEB_MAX:-60}" -X "$1" -H 'content-type: application/json' -H 'x-rfactory-action: 1' -H "origin: $base" -o "$body_file" -w '%{http_code}' -H @- "$base$2"` (no `-L`, cookie on stdin only, temp file removed before returning).
+       - Set `WEB_STATUS` to the numeric HTTP code, emit the body from `$body_file` to stdout, return `0` only on `200 <= WEB_STATUS < 300`, return `22` on non-2xx HTTP status (including `302`, `401`, `403`, `404`, `409`, `5xx`), and propagate curl's non-zero code on transport failure.
+     - Keep `approver()` (`:59`) and `admin()` (`:64`) strictly cookie-only (`VERIFY_APPROVER_COOKIE`, `VERIFY_ADMIN_COOKIE`).
+   - Create `desktop/verify/signin.sh` (mode `0755`, read-only cluster sign-in probe):
+     - Sources `lib.sh`, `trap verify_exit EXIT`, `need_cmds curl jq node`, `need_env VERIFY_APPROVER_COOKIE`.
+     - Resolves `VERIFY_SERVER_URL=$(verify_origin --default -- "${VERIFY_SERVER_URL:-}") || die "invalid VERIFY_SERVER_URL"` (defaults to `https://rfactory.freundcloud.org.uk`).
+     - Calls `GET /api/config` using a fresh session cookie via `approver` (capturing stdout body and `WEB_STATUS` without printing headers or cookies; note subshells lose variable assignments, so capture via a temp file or a small `web_request` helper in `lib.sh` that sets `WEB_STATUS` and `WEB_BODY` in the current shell!).
+     - Asserts curl/HTTP succeeded with exact `WEB_STATUS = 200`, `[ -n "$WEB_BODY" ]`, and `jq -e 'type == "object" and (has("error") | not) and (.commit | type == "string") and (.projects | type == "boolean")' >/dev/null <<<"$WEB_BODY"`.
+     - Prints `PASS signin-config (HTTP 200; projects=$(jq -r '.projects' <<<"$WEB_BODY"))` or `FAIL signin-config: HTTP ${WEB_STATUS:-err} <concise non-secret reason>` and calls `finish`.
+   - Update pod-specific and k14 mutating scripts to enforce loopback **before any side effect** (before `source-guard.sh`, `nix build`, `new_desktop`, `mk_profile`, `curl`, `kubectl`):
+     - `desktop/verify/liveview.sh:9,32-44`: call `VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL")` before `source-guard.sh` (`:36`); keep explicit per-role cookies.
+     - `desktop/verify/secrets.sh:15,25`: call `VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL")` before `nix build` (`:30`).
+     - `desktop/verify/e2e.sh:13,23,32,75,108-109`: call `VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL")` (and if `VERIFY_POD_SERVER_URL` is set, validate it with `require_loopback_origin` too) before starting SSE `curl`; add `--globoff` to both SSE `curl` calls (`:32,75`).
+     - `desktop/verify/handover.sh:12,22,63`, `desktop/verify/profiles.sh:9,22`, `desktop/verify/share.sh:13,21`: call `VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL")` right after `need_env`; in `handover.sh:63`, append `|| true` to `r=$(grant "$D3" 5 "$ALL")` so the expected HTTP 404 `not-found` response is checked by line 64 instead of aborting under `set -e`.
+   - Update `desktop/verify/readiness.sh:4,37,224-229`: validate explicit `VERIFY_SERVER_URL` via `VERIFY_SERVER_URL=$(verify_origin -- "$VERIFY_SERVER_URL")` (never defaults to production); in `:224-229`, treat curl exit `22` with valid JSON `.error` as a server refusal (`FAIL readiness-$mode-start: error <error>`) while transport errors, empty responses, or non-JSON/redirect replies still `die`.
+   - Behavioural red check at existing entry points before edit:
+     - `lib.sh` `web()` against a local server returning `302` or `500` exits `0` instead of failing on HTTP error.
+     - Running `VERIFY_SERVER_URL=https://rfactory.freundcloud.org.uk ... desktop/verify/e2e.sh` (or `liveview.sh` / `secrets.sh`) attempts a network/build/guard side effect instead of failing immediately with a non-loopback origin error.
+   - Verify by running syntax and lint checks per file:
+     `for f in desktop/verify/lib.sh desktop/verify/signin.sh desktop/verify/e2e.sh desktop/verify/handover.sh desktop/verify/liveview.sh desktop/verify/profiles.sh desktop/verify/readiness.sh desktop/verify/secrets.sh desktop/verify/share.sh; do bash -n "$f" && shellcheck "$f"; done && node --test desktop/verify/verify.test.js`.
    Deps: 1
-   Traps: `verify.test.js:420-437` forbids host-layer words (`vsock`, `RUN_DIR`, `systemctl`, etc.) and requires every `kubectl` call to go through `kc`; `verify.test.js:120-229` stubs `node` with fake shims, so pure-bash `verify_server_url` and cookie-present `web_auth_header` must NOT invoke `node`; keep `curl` without `-L`; never pass credentials in argv.
+   Traps: capturing `r=$(approver ...)` in a subshell discards `WEB_STATUS` mutations — provide a non-subshell `web_request` helper (or status file) in `lib.sh` so `signin.sh` reads the exact HTTP status reliably; preserve `verify.test.js:410-437` invariants (no forbidden host-layer words, every `kubectl` via `kc`, unique check names); never print cookies or response headers; never default any mutating script to production.
 
-3. `deploy/pod.sh:2-6,155-165` and `deploy/k3d/k14-env.sh:1-10,24-35,91-154`:
-   - In `deploy/pod.sh`:
-     - Remove hardcoded `--redirect-url=http://127.0.0.1:4180/oauth2/callback` (`:161`).
-     - Support optional `RFACTORY_REDIRECT_URL`: if set, validate it matches `^https://[^/?#@[:space:]]+/oauth2/callback$` or `^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/oauth2/callback$` (exit `2` on invalid) and append `--redirect-url="$RFACTORY_REDIRECT_URL"` to the `rfactory-oauth2-proxy` args; if unset, omit `--redirect-url` so `oauth2-proxy` derives `<scheme>://<host>/oauth2/callback` from the request Host while `--skip-jwt-bearer-tokens=true` (`:162`) continues accepting `rfactory login --url http://127.0.0.1:4180` bearer tokens.
-     - Update header/startup output (`:2-6,164`) to note bearer sign-in (`rfactory login --url http://127.0.0.1:4180`) and optional `RFACTORY_REDIRECT_URL`.
-   - In `deploy/k3d/k14-env.sh`:
-     - Default `VERIFY_SERVER_URL` in `$STATE/env` (`:113`) to `${VERIFY_SERVER_URL:-https://rfactory.freundcloud.org.uk}` instead of hardcoding `http://127.0.0.1:4180`.
-     - Gate local `deploy/pod.sh` startup/restore behind `K14_LOCAL_POD=1` (default off). When `K14_LOCAL_POD=1`, default `VERIFY_SERVER_URL` to `http://127.0.0.1:4180`, run `web_up`, and emit the local-pod vars (`VERIFY_POD_USER`, `VERIFY_BRAIN_RECORD`, `RFACTORY_CONFIG=$STATE/config`, `VERIFY_ALLOWED_EMAILS`, `RFACTORY_APPROVERS`, `RFACTORY_ADMINS`, `VERIFY_MEMBER_EMAIL`) into `$STATE/env`; when unset (cluster mode), skip `web_up` and `podman inspect` cleanly during `on` and `off`, and make `status` (`:150`) report `cluster (no local pod)` when no `rfactory-web` container exists.
-   - Verify by `shellcheck deploy/pod.sh deploy/k3d/k14-env.sh && node --test web/test/pod.test.js`.
-   Deps: none
-   Traps: preserve all existing `rfactory-web` flags and validations checked by `web/test/pod.test.js`; `k14-env.sh` runs with `set -euo pipefail` so missing `podman` or absent `rfactory-web` container in cluster mode must not fail `on`, `off`, or `status`.
+3. `desktop/verify/verify.test.js`:
+   - Update `readiness()` (`:134-229`): symlink `origin.js` into the temp `desktop/verify/` dir, delegate `*/origin.js` in the fake `node` to real `process.execPath`, update the fake `curl` to handle `--globoff`, `-o <file>`, and `-w '%{http_code}'` (returning `409` on `refused`, `200` on success), and switch `VERIFY_SERVER_URL` from `http://dummy` to `http://127.0.0.1:18080`.
+   - Add offline unit and behavioural tests covering:
+     - **Shared malformed-input table run against BOTH `origin.js` (`parseOrigin`) and `lib.sh` (`verify_origin`):** empty, whitespace, CR/LF, `\`, `?`, `#`, `@`, `{}`/`[a-z]`, non-`http(s)` scheme, `//host`, `/foo`, `/./`, `//` trailing, empty/out-of-range port, non-loopback `http://rfactory.freundcloud.org.uk`, obfuscated loopback (`http://127.1:4180`, `http://0177.0.0.1:4180`, `http://0x7f000001:4180`, `http://2130706433:4180`, `http://[::ffff:127.0.0.1]:4180`, `http://127.0.0.2:4180`), and valid canonical origins (`https://rfactory.freundcloud.org.uk`, `https://rfactory.freundcloud.org.uk/`, `http://127.0.0.1:4180`, `http://localhost:4180`, `http://[::1]:4180`).
+     - **`lib.sh` `web()` hardening:** passes `--globoff` (never `-L`), pipes cookie on stdin (never in argv), rejects CR/LF in cookie, succeeds on HTTP `200`, and fails (non-zero) on HTTP `302`, `401`, `403`, `404`, and `500`.
+     - **`desktop/verify/signin.sh` probe:** defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`; against a local loopback server passes on HTTP `200` `{ commit: "abc", projects: true }`, fails on HTTP `302` (confirming redirect target was never requested), fails on HTTP `401` and `500`, fails on HTTP `200` with `{ error: "forbidden" }` or empty body or non-JSON, and asserts neither the sentinel cookie value nor custom response headers appear anywhere in stdout or stderr.
+     - **`desktop/verify/callevents.js`:** defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`, rejects malformed and non-loopback `http://` URLs before fetching, and preserves existing `302`→`2`, `idle`→`3`, stream→`0` behaviour.
+     - **Fail-closed loopback guards before side effects:** run `liveview.sh`, `secrets.sh`, `e2e.sh`, `handover.sh`, `profiles.sh`, and `share.sh` with `VERIFY_SERVER_URL=https://rfactory.freundcloud.org.uk` (and fake `curl`/`kubectl`/`nix`/`source-guard.sh` recording any invocation) and assert each script exits non-zero with a `FAIL` line and **zero** recorded side effects; also assert `readiness.sh` fails when `VERIFY_SERVER_URL` is unset.
+     - **Liveview chunked cookies in real `page` mode:** import `parseCookies` from side-effect-free `desktop/verify/origin.js` and `runPage` from `desktop/verify/liveview.js` (confirming neither exits on `require()`), run `runPage('https://rfactory.freundcloud.org.uk/desktop.html?desktop_id=d1', { cookie: '_oauth2_proxy_0=sentinel-chunk-0==; _oauth2_proxy_1=sentinel-chunk-1==', chromium: fakeChromium })`, and assert `context.addCookies(...)` received both sentinel cookie objects bound to that URL before `page.goto(...)`.
+   - Verify by `node --check desktop/verify/verify.test.js && node --test desktop/verify/verify.test.js`.
+   Deps: 1, 2
+   Traps: keep every test 100% offline with local `127.0.0.1` ephemeral servers and temp dirs cleaned up in `finally`; never contact `rfactory.freundcloud.org.uk` or read host `~/.config/rfactory-verify/`.
 
-4. `desktop/verify/verify.test.js:77-100,134-229,370-437` and `web/test/pod.test.js:12-34,115-129`:
-   - In `desktop/verify/verify.test.js`:
-     - Update the offline `readiness()` fake (`:161,222`) to use a valid loopback URL (`http://127.0.0.1:18080`), and add a test confirming `readiness.sh` uses `https://rfactory.freundcloud.org.uk` when `VERIFY_SERVER_URL` is unset.
-     - Add offline unit tests covering:
-       - `desktop/verify/auth.js`: default cluster URL, trailing-slash normalization, loopback HTTP allowed, non-loopback HTTP / path / query / fragment / userinfo rejected, `parseCookies` with single and chunked `_oauth2_proxy_0=...; _oauth2_proxy_1=...` cookies and CR/LF rejection, `resolveAuthHeader` cookie precedence and `session.json` origin match / origin mismatch / expired / loose mode (`0644`) rejection without printing token bytes.
-       - `desktop/verify/lib.sh`: `VERIFY_SERVER_URL` default, `verify_server_url` allow/reject matrix, `approver` cookie-on-stdin and `session.json` bearer fallback (verifying token is never in curl argv), `admin` refusing `session.json` fallback, and `liveview.sh` mapping `https://` to `wss://`.
-       - `desktop/verify/callevents.js`: bearer auth from temp `XDG_CONFIG_HOME` `session.json` against a local loopback server (confirming `Authorization: Bearer` arrives and `302` still exits `2`) and refusal of mismatched origin or non-loopback `http://`.
-       - Static guard test: assert no file in `desktop/verify/` hardcodes `127.0.0.1:4180`, `deploy/k3d/k14-env.sh` defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`, and `deploy/pod.sh` does not hardcode `--redirect-url=http://127.0.0.1:4180/oauth2/callback`.
-   - In `web/test/pod.test.js`:
-     - Capture the `rfactory-oauth2-proxy` run line in `run()` alongside `web`.
-     - Add tests verifying `deploy/pod.sh up` omits `--redirect-url` by default (never passing `http://127.0.0.1:4180/oauth2/callback`), keeps `--skip-jwt-bearer-tokens=true`, passes `--redirect-url` when `RFACTORY_REDIRECT_URL` is valid (`https://...` or loopback `http://...` ending in `/oauth2/callback`), and exits `2` on invalid `RFACTORY_REDIRECT_URL`.
-   - Verify by `node --test desktop/verify/verify.test.js web/test/pod.test.js`.
+4. **Lead — `docs/operator-guide.md:13-20`, per-file verification, and `graphify update .`:**
+   - Add a `### Verify sign-in` subsection under `## Cluster deployment` in `docs/operator-guide.md` documenting cluster sign-in via `https://rfactory.freundcloud.org.uk/oauth2/callback`, per-role session cookies (mode `0600`, stdin only), running `desktop/verify/signin.sh` and `desktop/verify/callevents.js` against the cluster default, and the loopback-only fail-closed boundary for pod-specific/mutating scripts. Leave `deploy/k3d/README.md`, `deploy/pod.sh`, and `deploy/k3d/k14-env.sh` untouched.
+   - Run per-file syntax checks (`node --check` per `.js` file; `bash -n` and `shellcheck` per `.sh` file), run `node --test desktop/verify/verify.test.js`, confirm `git diff --name-only` touches only the planned files, and run `graphify update .` once after all edits.
+   - Verify by `for f in desktop/verify/origin.js desktop/verify/callevents.js desktop/verify/liveview.js desktop/verify/verify.test.js; do node --check "$f"; done && for f in desktop/verify/*.sh; do bash -n "$f" && shellcheck "$f"; done && node --test desktop/verify/verify.test.js`.
    Deps: 1, 2, 3
-   Traps: keep every test 100% offline with temp `XDG_CONFIG_HOME` (`0700`) and `session.json` (`0600`) cleaned up in `finally`; never read the host user's real `~/.config/rfactory/session.json`.
-
-5. **Lead — Docs, full regression check, and graph rebuild** (`deploy/k3d/README.md:193-213`, `docs/operator-guide.md:13-20`, `graphify-out/**`):
-   - Update `deploy/k3d/README.md` to document `https://rfactory.freundcloud.org.uk` as the default `VERIFY_SERVER_URL`, signing in via the cluster host's own `oauth2-proxy` callback (or `rfactory login`), and using `K14_LOCAL_POD=1` + `rfactory login --url http://127.0.0.1:4180` (or `RFACTORY_REDIRECT_URL`) only when explicitly testing against a local `deploy/pod.sh` pod.
-   - Update `docs/operator-guide.md` under Cluster deployment with a short note that `desktop/verify/` defaults to `https://rfactory.freundcloud.org.uk` and no longer uses the retired `127.0.0.1:4180` callback.
-   - Run the full affected test suites and shellcheck, then run `graphify update .` once after all edits.
-   - Verify by `shellcheck desktop/verify/*.sh deploy/pod.sh deploy/k3d/k14-env.sh && node --test desktop/verify/verify.test.js web/test/pod.test.js core/test/rfactory.test.js`.
-   Deps: 1, 2, 3, 4
-   Traps: public repo (`README.md` and `docs/` are public) — include no secrets, emails, or real meeting links.
+   Traps: `docs/operator-guide.md` is public — include no secrets, real cookies, private emails, or real meeting links; do not edit `deploy/k3d/README.md`, `deploy/pod.sh`, or `deploy/k3d/k14-env.sh`.
 
 ## Post-merge
 
-1. **Lead (manager only, after owner OK) — Live cluster sign-in baseline:**
-   - Check unauthenticated redirect: `curl -sS -o /dev/null -D - https://rfactory.freundcloud.org.uk/ | grep -i '^location:'` confirms `302` to Keycloak with `redirect_uri=https%3A%2F%2Frfactory.freundcloud.org.uk%2Foauth2%2Fcallback`.
-   - Check authenticated verify call with `VERIFY_SERVER_URL` unset (using cluster default and either `VERIFY_APPROVER_COOKIE` from signing in at `https://rfactory.freundcloud.org.uk` or `rfactory login`): `bash -c '. desktop/verify/lib.sh; approver GET /api/config' | jq '{commit,projects}'` returns valid JSON.
-2. **Lead (manager only, after owner OK and an agent-bus announcement) — Remove `127.0.0.1:4180` callback from Keycloak client `rfactory`:**
-   - Post on the agent bus announcing the Keycloak client `rfactory` update before making any change.
-   - With `kcadm.sh` against realm `factory`, inspect and save (outside git) the current `redirectUris` and non-secret configuration of client `rfactory` plus the realm's client list.
-   - Update ONLY `redirectUris` on client `rfactory` to remove `http://127.0.0.1:4180/oauth2/callback`. Leave `https://rfactory.freundcloud.org.uk/oauth2/callback`, every other entry of client `rfactory`, and every other Keycloak client as it is.
-   - Re-verify live:
-     - `https://rfactory.freundcloud.org.uk` sign-in and `approver GET /api/config` (with `VERIFY_SERVER_URL` unset) still succeed.
-     - Requesting Keycloak's authorization endpoint for `client_id=rfactory` with `redirect_uri=http%3A%2F%2F127.0.0.1%3A4180%2Foauth2%2Fcallback` is rejected (`Invalid parameter: redirect_uri`).
-     - Re-inspect client `rfactory` and the realm client list to confirm every other entry stayed identical.
+1. **Lead (manager only, after owner OK) — Fresh cluster browser login before Keycloak edit:**
+   - Sign in with a fresh browser session at `https://rfactory.freundcloud.org.uk` (confirming Keycloak redirects back to `https://rfactory.freundcloud.org.uk/oauth2/callback`).
+   - Run `desktop/verify/signin.sh` with that fresh session's cookie in `VERIFY_APPROVER_COOKIE` (and `VERIFY_SERVER_URL` unset) and confirm `PASS signin-config (HTTP 200; ...)`. Record only status and result (never headers or cookies).
+2. **Lead (manager only, after owner OK and an agent-bus post) — Remove `127.0.0.1:4180` callback from Keycloak client `rfactory`:**
+   - Announce the Keycloak client `rfactory` change on the agent bus before making any edit.
+   - Inspect client `rfactory` in realm `factory` with `kcadm.sh`, saving its pre-edit `redirectUris` and non-secret configuration outside git.
+   - Remove **only** `http://127.0.0.1:4180/oauth2/callback` from `redirectUris` on client `rfactory`. Every other entry of client `rfactory` (including `https://rfactory.freundcloud.org.uk/oauth2/callback`) and every other Keycloak client stays as it is.
+3. **Lead (manager only) — Fresh cluster browser login after Keycloak edit:**
+   - Sign in with a new fresh browser session at `https://rfactory.freundcloud.org.uk` (confirming `https://rfactory.freundcloud.org.uk/oauth2/callback` still succeeds).
+   - Re-run `desktop/verify/signin.sh` with the new fresh cookie (`VERIFY_SERVER_URL` unset) and confirm `PASS signin-config (HTTP 200; ...)`.
+   - Confirm Keycloak's authorization endpoint rejects `client_id=rfactory` with `redirect_uri=http%3A%2F%2F127.0.0.1%3A4180%2Foauth2%2Fcallback`, and verify every other entry of client `rfactory` is unchanged.
    - Tick O5 on issue #103 with the non-secret verification output and close #103.
 
 ## Tests
 
-- `shellcheck desktop/verify/*.sh deploy/pod.sh deploy/k3d/k14-env.sh` — 0 warnings, exit 0.
-- `node --test desktop/verify/verify.test.js` — all existing and new tests pass.
-- `node --test web/test/pod.test.js` — all existing and new tests pass.
-- `node --test core/test/rfactory.test.js` — unchanged, all tests pass.
+- Per-file JS syntax: `for f in desktop/verify/origin.js desktop/verify/callevents.js desktop/verify/liveview.js desktop/verify/verify.test.js; do node --check "$f"; done` — exit 0.
+- Per-file shell syntax and lint: `for f in desktop/verify/*.sh; do bash -n "$f" && shellcheck "$f"; done` — 0 warnings, exit 0.
+- Offline test suite: `node --test desktop/verify/verify.test.js` — all existing and new tests pass.
 
 ## Rollback
 
-- Code/docs: revert the PR commit on `main`. No cluster manifests, web server routes, or npm lockfiles change.
-- Keycloak (if needed, after owner OK and an agent-bus post): restore the saved `redirectUris` on client `rfactory` using `kcadm.sh` in realm `factory`.
+- Code/docs: revert the PR commit on `main`. No cluster manifests, `deploy/pod.sh`, `deploy/k3d/`, web routes, or lockfiles change.
+- Keycloak (if needed, after owner OK and an agent-bus post): restore the saved `redirectUris` on client `rfactory` in realm `factory` with `kcadm.sh`.
 
 ## Deviations
 

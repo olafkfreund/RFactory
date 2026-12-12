@@ -4,50 +4,43 @@ issue: 103
 author: olafkfreund
 ---
 
-# Intent: Move desktop verify sign-in off the retired 127.0.0.1:4180 Keycloak callback
+# Intent: Move desktop verify sign-in to the cluster and retire the 127.0.0.1:4180 Keycloak callback
 
 ## Problem
 
 Follow-up A from #37 (plan step 9.5).
 
-RFactory moved from the p620 local Podman pod (`http://127.0.0.1:4180`) into the `k3d-factory` cluster at `https://rfactory.freundcloud.org.uk` in #33, and the p620 pod was shut down on 2026-11-24. On 2026-12-12 the p620 podman store held no `rfactory` images or volume, and nothing listens on `4180` (#37). The Keycloak client `rfactory` still lists the `http://127.0.0.1:4180/oauth2/callback` redirect URI left over from that retired pod.
+RFactory moved from the p620 local Podman pod (`http://127.0.0.1:4180`) into the `k3d-factory` cluster at `https://rfactory.freundcloud.org.uk` in #33, and the p620 pod was shut down on 2026-11-24. On 2026-12-12 the p620 podman store held no `rfactory` images or volume, and nothing listens on `4180` (#37). The Keycloak client `rfactory` still lists `http://127.0.0.1:4180/oauth2/callback` because the desktop verify tooling has not yet been verified against the cluster ingress without that callback.
 
-Today, the desktop verification tooling still assumes that retired local pod and callback:
+Today, several gaps prevent safely verifying cluster sign-in and removing the retired callback:
 
-- `deploy/k3d/k14-env.sh` hardcodes `VERIFY_SERVER_URL=http://127.0.0.1:4180` and unconditionally tries to inspect and restart a local `deploy/pod.sh` pod on p620.
-- `desktop/verify/lib.sh`, `desktop/verify/callevents.js`, and the verify scripts have no default for `VERIFY_SERVER_URL` (requiring callers to supply it every time), document `http://host:port`, and have no way to authenticate to a fresh local pod once the `127.0.0.1:4180` Keycloak callback is removed.
-- `desktop/verify/liveview.js` only parses a single `name=value` cookie into headless Chrome, which breaks when cluster `oauth2-proxy` splits large HTTPS session cookies across multiple `;`-separated cookies (`_oauth2_proxy_0=...; _oauth2_proxy_1=...`).
-- `deploy/pod.sh` still hardcodes `--redirect-url=http://127.0.0.1:4180/oauth2/callback`.
-
-As a result, removing the retired `127.0.0.1:4180` callback from Keycloak client `rfactory` leaves the verify scripts and local development pod docs out of sync with the actual deployment.
+- There is no read-only authenticated probe in `desktop/verify/` that defaults to the cluster ingress (`https://rfactory.freundcloud.org.uk`), fails on HTTP errors or login redirects, and checks `/api/config` using a fresh session cookie from the cluster's own `oauth2-proxy` callback.
+- `desktop/verify/lib.sh` `web()` does not fail on HTTP errors (`302`, `401`, `403`, `4xx`, `5xx`), does not disable `curl` globbing (`--globoff`), and does not validate `VERIFY_SERVER_URL` through a canonical-origin parser shared with Node (`desktop/verify/callevents.js`).
+- Pod-specific and mutating scripts (`liveview.sh`, `secrets.sh`, `e2e.sh`, and the k14 local-pod scripts) do not fail closed before side effects if accidentally pointed at a non-loopback origin.
+- `desktop/verify/liveview.js` splits `LV_COOKIE` on a single `=` instead of `;`-separated cookie chunks (breaking chunked HTTPS `oauth2-proxy` session cookies in `page` mode) and exits on `require()`.
 
 ## Proposed outcome
 
-- **O1.** Every desktop verify script (`desktop/verify/lib.sh`, `e2e.sh`, `handover.sh`, `liveview.sh`, `profiles.sh`, `readiness.sh`, `secrets.sh`, `share.sh`) and `desktop/verify/callevents.js` defaults `VERIFY_SERVER_URL` to the cluster ingress (`https://rfactory.freundcloud.org.uk`), rejects unsafe base URLs (non-loopback cleartext `http://`, paths, queries, fragments, or embedded credentials), and allows overriding `VERIFY_SERVER_URL` for a fresh local pod on loopback.
-- **O2.** Verification sign-in works against both the cluster deployment and a fresh local pod without the `http://127.0.0.1:4180/oauth2/callback` Keycloak entry: session cookies issued through the target host's own `oauth2-proxy` callback (`VERIFY_*_COOKIE`, including chunked HTTPS cookies in `desktop/verify/liveview.js`) work over HTTPS/WSS, and single-approver verify scripts also accept an origin-matched, unexpired, mode-`0600` `rfactory login` bearer session (`session.json`) when no cookie is provided.
-- **O3.** `deploy/k3d/k14-env.sh` defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk` without starting a p620 pod unless explicitly opted in (`K14_LOCAL_POD=1`), and `deploy/pod.sh` no longer hardcodes `--redirect-url=http://127.0.0.1:4180/oauth2/callback`.
-- **O4.** Script headers and operator docs (`desktop/verify/*.sh`, `desktop/verify/callevents.js`, `deploy/k3d/README.md`, `docs/operator-guide.md`) accurately describe the cluster default, host-owned `oauth2-proxy` callback sign-in, and local-pod override path without assuming `127.0.0.1:4180`.
-- **O5.** On live Keycloak (realm `factory`), after an owner-approved agent-bus post, the lead removes only the `http://127.0.0.1:4180/oauth2/callback` redirect URI from client `rfactory` while leaving every other entry of client `rfactory` (and every other Keycloak client) as it is, and confirms live sign-in at `https://rfactory.freundcloud.org.uk` still works via `https://rfactory.freundcloud.org.uk/oauth2/callback` while Keycloak rejects `http://127.0.0.1:4180/oauth2/callback`.
+- **O1.** One shared, side-effect-free canonical-origin parser (`desktop/verify/origin.js`) is used by both shell (`desktop/verify/lib.sh`) and Node (`desktop/verify/callevents.js`), rejecting forbidden raw URL components before canonicalizing, disabling `curl` globbing (`--globoff`), and passing the same malformed-input test table in both Node and shell.
+- **O2.** Cluster sign-in is proven by one read-only authenticated probe (`desktop/verify/signin.sh`) that defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`, sends only a fresh session's cookie on stdin with no redirect following, fails on any non-200 HTTP status (`lib.sh` `web()` fails on HTTP errors), asserts the expected `/api/config` fields while guarding `jq` against error objects and empty input, and records only status and results (never headers or cookies); read-only `desktop/verify/callevents.js` also defaults `VERIFY_SERVER_URL` to `https://rfactory.freundcloud.org.uk`.
+- **O3.** Pod-specific and mutating scripts (`liveview.sh`, `secrets.sh`, `e2e.sh`, `handover.sh`, `profiles.sh`, `share.sh`) stay explicitly targeted at a loopback local pod and fail before any side effect if pointed at a non-loopback origin, and no mutating script (including `readiness.sh`) defaults `VERIFY_SERVER_URL` to production; `desktop/verify/liveview.js` installs chunked `;`-separated `oauth2-proxy` cookies in real `page` mode using the parser from side-effect-free `desktop/verify/origin.js`.
+- **O4.** A new `Verify sign-in` subsection in `docs/operator-guide.md` documents cluster sign-in through the host's own `oauth2-proxy` callback, per-role cookies, the read-only probe, and the loopback-only boundary for pod-specific/mutating scripts, while leaving `deploy/k3d/README.md`'s k11 procedure untouched.
+- **O5.** Post-merge, the lead completes a fresh browser login on `https://rfactory.freundcloud.org.uk` and passes `desktop/verify/signin.sh`, posts on the agent bus and removes only `http://127.0.0.1:4180/oauth2/callback` from Keycloak client `rfactory`'s `redirectUris` (leaving every other entry of the client as it is), then completes another fresh browser login and `desktop/verify/signin.sh` pass while confirming Keycloak rejects `http://127.0.0.1:4180/oauth2/callback`.
 
 ## Affected users and systems
 
-- Operators and leads running `desktop/verify/*.sh` and `desktop/verify/callevents.js` against the cluster deployment (`https://rfactory.freundcloud.org.uk`) or a local `deploy/pod.sh` development pod.
-- Live Keycloak realm `factory`, confidential client `rfactory` (cluster `oauth2-proxy` callback stays; retired `127.0.0.1:4180` callback is removed by the lead).
-- Offline verification suites (`desktop/verify/verify.test.js`, `web/test/pod.test.js`).
+- Operators and leads running `desktop/verify/` checks against the cluster deployment (`https://rfactory.freundcloud.org.uk`) or an explicitly targeted loopback local pod.
+- Live Keycloak realm `factory`, confidential client `rfactory` (only `http://127.0.0.1:4180/oauth2/callback` is removed post-merge; every other entry stays as it is).
+- Offline verification suite (`desktop/verify/verify.test.js`) and operator documentation (`docs/operator-guide.md`).
 
 ## Constraints
 
-- **Smallest change only:** Reuse `core/src/rfactory-client.js` (`DEFAULT_URL`, `targetUrl`) and `core/src/rfactory-auth.js` (`readSession`) rather than inventing a second OIDC client or adding dependencies.
-- **No production runtime or web server auth changes:** `web/server.js`, `web/desktop-routes.js`, and cluster `oauth2-proxy` manifests are not changed.
-- **Keycloak hygiene:** Removing the `http://127.0.0.1:4180/oauth2/callback` redirect URI from client `rfactory` is strictly a lead step after owner OK and an agent-bus announcement. Every other entry of client `rfactory` (including `https://rfactory.freundcloud.org.uk/oauth2/callback`, its other fields, and every other Keycloak client) stays as it is.
-- **Secret and transport safety:** Never send cookies or bearer tokens over cleartext `http://` to non-loopback hosts, never follow `302` login redirects automatically with credentials, never pass cookies or tokens in command-line arguments, and never print secret values in output or errors.
-- **Role isolation:** Multi-user or admin-only scripts (`liveview.sh`, `profiles.sh`) must keep explicit per-role cookies so distinct roles are never silently collapsed into a single CLI session.
+- **Cluster sign-in uses the host's own `oauth2-proxy` callback and per-role cookies:** Do not add a bearer/CLI-session fallback, a token-printing CLI, `RFACTORY_REDIRECT_URL`, or edits to `deploy/pod.sh`, `deploy/k3d/k14-env.sh`, or `deploy/k3d/README.md`.
+- **Nothing mutating defaults to production:** Pod-specific and mutating verify scripts must require an explicit `VERIFY_SERVER_URL`, and pod-specific/k14 local scripts must fail closed before any side effect if pointed at a non-loopback origin.
+- **No production runtime or web server changes:** `web/server.js`, `web/desktop-routes.js`, `core/`, and cluster manifests stay untouched.
+- **Keycloak hygiene:** Removing `http://127.0.0.1:4180/oauth2/callback` from client `rfactory`'s `redirectUris` is a post-merge lead step after owner OK and an agent-bus post. Every other entry of client `rfactory` and every other Keycloak client stays as it is.
+- **Credential and output safety:** Never send cookies over cleartext `http://` to non-loopback hosts, never follow `302` redirects automatically, never pass cookies in command-line arguments, and never print response headers or cookies.
 
 ## Open questions
 
-1. **Default `VERIFY_SERVER_URL`:** Should `VERIFY_SERVER_URL` default to `https://rfactory.freundcloud.org.uk` across `desktop/verify/lib.sh`, `desktop/verify/callevents.js`, and `deploy/k3d/k14-env.sh`?
-   *Recommended answer:* Yes — matches `core/src/rfactory-client.js:4` (`DEFAULT_URL`) and the cluster deployment from #33, while keeping `VERIFY_SERVER_URL` overridable for any HTTPS or loopback local-pod URL.
-2. **Authenticating against a fresh local pod after callback removal:** Once `http://127.0.0.1:4180/oauth2/callback` is removed from Keycloak client `rfactory`, how should single-approver verify scripts sign in to a local `deploy/pod.sh` pod?
-   *Recommended answer:* Fall back to an origin-matched, unexpired, mode-`0600` `rfactory login` session (`session.json`, issued by public client `rfactory-cli` via Device Authorization Grant with no redirect URI) when `VERIFY_APPROVER_COOKIE` is unset, using `deploy/pod.sh`'s existing `--skip-jwt-bearer-tokens=true` flag, while also supporting `RFACTORY_REDIRECT_URL` when a local pod is fronted by a host with a registered callback.
-3. **Pod-specific checks in `liveview.sh` and `secrets.sh`:** `liveview-revoke-5s` restarts `deploy/pod.sh` and `secrets.sh` reads `podman logs rfactory-web`. Should this slice rewrite those two checks to mutate cluster Secrets and read cluster pod logs?
-   *Recommended answer:* No — keep this slice focused on sign-in and removing the `127.0.0.1:4180` callback dependency. Keep `liveview.sh` and `secrets.sh` compatible with cluster HTTPS/WSS and chunked cookies, and gate `k14-env.sh`'s local pod behind `K14_LOCAL_POD=1`.
+None — scope settled by the lead decision (owner pre-approved): sign in against the cluster via the host's own `oauth2-proxy` callback and per-role cookies, keep chunked-cookie support, prove cluster sign-in with one read-only probe, fail closed on non-loopback origins in pod-specific/mutating scripts, and leave `deploy/pod.sh`, `deploy/k3d/k14-env.sh`, and `deploy/k3d/README.md` untouched.
