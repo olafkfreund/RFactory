@@ -465,3 +465,21 @@ test('credential views: every redaction output masks a temporary AWS key id', ()
   for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow])
     assert.equal(redact('example ASIA1234567890123456 here'), 'example [redacted] here');
 });
+
+test('log windows redact PEM markers wrapped mid-label with indentation', () => {
+  const r = makeRedactor([]);
+  const begin = ['-----BEGIN RSA PRIV', '\t  ATE KEY-----'];
+  const end = ['-----END RSA PRIV', '  ATE KEY-----'];
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]']);
+  assert.deepEqual(r.logSafeWindow(['payload', ...end, 'after']),
+    ['[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', '-----BEGIN RSA PRIVATE KEY-----', 'payload', ...end, 'after']),
+    ['before', '[redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload', ...end, 'after']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  const { openLabel } = r.pemSpans(begin.join('\r\n'));
+  assert.equal(openLabel, 'RSA PRIVATE KEY');
+  assert.equal(r.logSafeWindow(['payload', ...end, 'after'].join('\r\n'), { pemOpen: openLabel }),
+    '[redacted]\r\n[redacted]\r\n  [redacted]\r\nafter');
+});

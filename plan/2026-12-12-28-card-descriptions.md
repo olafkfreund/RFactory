@@ -84,6 +84,8 @@ The follow-up review restored the joined `toModel` check for recognisable creden
 
 The credential-rule review moved preview matching into the shared redactor. It checks named credential rules and configured secrets against the literal text, the text with line breaks replaced by spaces, and the text with line breaks removed. Named rules retain the original break positions when scanning wrapped tokens, so a break can both delimit a bearer scheme and wrap its token. Only the literal text receives the generic Base64 check. The AWS rules also recognise temporary ASIA key ids in model and log output.
 
+Preview validation now checks a fourth text view with line breaks and continuation indentation removed. The shared PEM scanner uses that view and maps marker offsets back to the original text, so log windows redact wrapped markers and payloads while preserving line endings and text after a closing marker.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
@@ -102,6 +104,9 @@ The credential-rule review moved preview matching into the shared redactor. It c
 - 1 red: `node --test --test-name-pattern='^credential views:' core/test/actions.test.js core/test/redact.test.js` → 9 failed and 30 passed on 43ca0d4 before production edits.
 - 1: `node --test core/test/actions.test.js core/test/redact.test.js web/test/actions.test.js web/test/actions-record.test.js` → 181 passed, 0 failed, including the 39 credential-view regressions.
 - 1: `npm --prefix core test` → 559 passed, 0 failed.
+- 1 red: `node --test --test-name-pattern='indented PEM continuations|wrapped mid-label' core/test/actions.test.js core/test/redact.test.js` → both regressions failed on 1d6bfdb before production edits.
+- 1: `node --test core/test/actions.test.js core/test/redact.test.js web/test/actions.test.js web/test/actions-record.test.js` → 183 passed, 0 failed.
+- 1: `npm --prefix core test` → 561 passed, 0 failed.
 - O1: core/test/cfactory-write.test.js
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js

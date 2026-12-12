@@ -67,20 +67,39 @@ function occurrences(text, pattern) {
   return spans;
 }
 const PEM_MARKER = /-----(BEGIN|END) ([A-Z0-9 ]+)-----/g;
+const INDENTED_BREAK = /\r?\n[^\S\r\n]*/g;
 
 function pemSpans(text, openLabel = null) {
+  const breaks = [];
+  let removed = 0;
+  const joined = text.replace(INDENTED_BREAK, (gap, offset) => {
+    const at = offset - removed;
+    removed += gap.length;
+    breaks.push({ at, removed });
+    return '';
+  });
+  // Marker offsets are visited in order, so mapping back is linear.
+  let next = 0;
+  let shift = 0;
+  function originalOffset(at) {
+    while (next < breaks.length && breaks[next].at <= at) shift = breaks[next++].removed;
+    return at + shift;
+  }
+
   const spans = [];
   let start = openLabel === null ? -1 : 0;
-  for (const match of text.matchAll(PEM_MARKER)) {
+  for (const match of joined.matchAll(PEM_MARKER)) {
+    const markerStart = originalOffset(match.index);
+    const markerEnd = originalOffset(match.index + match[0].length - 1) + 1;
     if (match[1] === 'BEGIN') {
       if (start < 0) {
-        start = match.index;
+        start = markerStart;
         openLabel = match[2];
       }
     } else if (start < 0) {
-      spans.push([0, match.index + match[0].length]);
+      spans.push([0, markerEnd]);
     } else if (match[2] === openLabel) {
-      spans.push([start, match.index + match[0].length]);
+      spans.push([start, markerEnd]);
       start = -1;
       openLabel = null;
     }
@@ -453,7 +472,8 @@ function makeRedactor(secrets) {
 function containsPreviewCredential(text, redactor) {
   // Joining ordinary words can produce a Base64-shaped string.
   if (text.search(BASE64_WINDOW) !== -1) return true;
-  const views = new Set([text, text.replaceAll('\n', ' '), text.replaceAll('\n', '')]);
+  const views = new Set([text, text.replaceAll('\n', ' '), text.replaceAll('\n', ''),
+    text.replace(INDENTED_BREAK, '')]);
   for (const view of views) {
     if (redactor.containsNormalisedSecret(view) || redactor.toModel(view) !== view ||
         redactor.logSafe(view) !== view || redactor.logSafeWindow(view, { namedOnly: true }) !== view) return true;

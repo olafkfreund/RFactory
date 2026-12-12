@@ -284,3 +284,12 @@ test('credential views: generic Base64 is checked only on the original text', ()
     'long context before the list: ' + 'Q'.repeat(24) + '\n' + 'R'.repeat(20)])
     assert.equal(previewableText(text, redactor), true);
 });
+
+test('indented PEM continuations are refused in card previews', () => {
+  const redactor = makeRedactor(['a      b']);
+  for (const marker of ['BEGIN', 'END']) {
+    assert.equal(previewableText('-----' + marker + ' RSA PRIV\n  \tATE KEY-----', redactor), false, marker);
+  }
+  assert.equal(previewableText('Subsystems\nAuthentication\nConfiguration\nMonitoring', redactor), true);
+  assert.equal(previewableText('Implement database caching', redactor), true);
+});
