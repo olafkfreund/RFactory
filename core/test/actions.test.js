@@ -174,3 +174,24 @@ test('investigation payload accepts only the approved shape and scope', () => {
   assert.match(investigationApprovalText({ ...payload, request: 'Find out why the tests fail.' }), /tests fail\. Read-only;/);
   assert.match(investigationApprovalText({ ...payload, test_command: null, show_log: false }), /no tests: none configured/);
 });
+
+test('create and update accept exact bounded description text only', () => {
+  for (const [action, target] of [['create_card', { title: 'New' }], ['update_card', { card_key: 'FCT-9' }]]) {
+    for (const description of ['  line\n\tline  ', '🦉'.repeat(2048)])
+      assert.equal(ok(action, { ...target, description }).args.description, description);
+    for (const description of [null, false, 1, {}, '', ' \t\n', '🦉'.repeat(2048) + 'x', 'bad\ud800',
+      'a\rb', 'a\0b', 'a\u0085b', 'copied [redacted]', 'password=example'])
+      refused(action, { ...target, description });
+  }
+  refused('move_card', { card_key: 'FCT-9', status: 'ready', description: 'extra' });
+});
+
+test('descriptions name the conditional destination and retain the work warning', () => {
+  const effects = (action, args, before) => deriveEffects(action, { description: 'private words', ...args }, before).text;
+  assert.match(effects('create_card', {}, null), /card only/);
+  assert.match(effects('update_card', {}, { ...card, issue_create_attempt: null }), /card only/);
+  assert.match(effects('update_card', {}, { ...card, issue_ref: 'org/repo#1' }), /update the linked issue if GitHub or GitLab sync is enabled/);
+  assert.match(effects('update_card', {}, { ...card, issue_create_attempt: 'pending' }), /open an issue.*if GitHub or GitLab sync is enabled/);
+  assert.match(effects('update_card', {}, card), /pending issue-create attempt/);
+  assert.match(effects('create_card', { status: 'ready', tier: 'low' }, null), /starts a build.*open an issue.*GitHub or GitLab/);
+});

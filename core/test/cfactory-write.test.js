@@ -82,13 +82,13 @@ const bareBlocked = { ...card, status: 'blocked', stage_runs: { code: { service:
 const refused = { error: 'the code stage is already running', reason: 'stage_already_running' };
 const reply = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
-function setup(t, response = reply(card)) {
+function setup(t, response = reply(card), listTools) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-write-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'key');
   fs.writeFileSync(file, KEY, { mode: 0o600 });
   const calls = [];
-  const client = { async callTool(request) {
+  const client = { listTools, async callTool(request) {
     calls.push(request);
     return typeof response === 'function' ? response(request) : response;
   } };
@@ -228,4 +228,99 @@ test('an investigation write is never sent when the connection arrives after its
   connect({ callTool: (request) => { s.calls.push(request); return reply({ run_id: 'r1' }); } });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(s.calls.length, 0);
+});
+
+const description = '  first\n\tsecond  ';
+const linked = { ...before, issue_ref: 'org/repo#5' };
+const toolList = type => ({ tools: ['cfactory_update_card', 'cfactory_create_card'].map(name =>
+  ({ name, inputSchema: { properties: { description: { type } } } })) });
+const listDescriptions = async () => toolList(['string', 'null']);
+const updateArgs = { card_key: before.card_key, description };
+const createArgs = { title: 'New', repository_id: 2, description };
+const local = { ...before, description };
+const generated = '_Planned on the CFactory board as `FCT-9`._\n\n' + description;
+const criteriaBody = generated + '\n\n## Acceptance Criteria\n\n- [ ] First\n- [ ] Second';
+
+test('description writes confirm exact card, issue and full visible body', async t => {
+  for (const [action, args, prior, saved] of [
+    ['create_card', createArgs, null, local],
+    ['update_card', updateArgs, before, local],
+    ['update_card', updateArgs, linked, { ...linked, description }],
+    ['update_card', updateArgs, { ...linked, description }, { ...linked, description }],
+    ['create_card', { ...createArgs, status: 'ready' }, null, { ...linked, description: generated }],
+    ['create_card', { ...createArgs, status: 'ready', acceptance_criteria: ['First', 'Second'] }, null, { ...linked, description: criteriaBody }],
+    ['update_card', updateArgs, { ...before, issue_create_attempt: 'pending', acceptance_criteria: ['First', 'Second'] },
+      { ...linked, description: criteriaBody }],
+    ['update_card', { ...updateArgs, acceptance_criteria: [] }, { ...card, tier: null, acceptance_criteria: ['Old'] }, { ...linked, description: generated }],
+  ]) {
+    const f = setup(t, reply(saved), listDescriptions);
+    assert.equal((await f.writer.apply(action, args, prior)).outcome, 'done');
+    assert.deepEqual(f.calls, [{ name: 'cfactory_' + action, arguments: args }]);
+  }
+});
+
+test('missing or mismatched description confirmations are uncertain after one send', async t => {
+  for (const [action, args, prior, saved] of [
+    ...[undefined, null, description.trimEnd()].map(value => ['update_card', updateArgs, before, { ...local, description: value }]),
+    ['update_card', updateArgs, before, { ...local, card_key: 'FCT-8' }],
+    ['create_card', createArgs, null, { ...local, card_key: 'FCT-0' }],
+    ['update_card', updateArgs, linked, { ...local, issue_ref: 'org/repo#6' }],
+    ['update_card', updateArgs, linked, local],
+    ...[description, generated + '!', generated.replace(description, 'other'), criteriaBody.replace('- [ ] First', '- First')]
+      .map(value => ['create_card', { ...createArgs, status: 'ready', acceptance_criteria: ['First', 'Second'] }, null, { ...linked, description: value }]),
+  ]) {
+    const f = setup(t, reply(saved), listDescriptions);
+    const result = await f.writer.apply(action, args, prior);
+    assert.equal(result.outcome, 'uncertain');
+    assert.match(result.detail, /description save is unconfirmed.*card and any linked issue/);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('description discovery must advertise the right tool and string type', async t => {
+  for (const list of [undefined, async () => { throw Error(); }, async () => ({ tools: [] }),
+    async () => ({ tools: [{ name: 'cfactory_create_card', inputSchema: { properties: { description: { type: 'string' } } } }] }),
+    async () => toolList('integer')]) {
+    const f = setup(t, reply(local), list);
+    assert.equal((await f.writer.apply('update_card', updateArgs, before)).outcome, 'failed');
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('discovery resolving after timeout cannot dispatch a description write', async t => {
+  let resolve;
+  const f = setup(t, reply(local), () => new Promise(r => { resolve = r; }));
+  assert.equal((await f.writer.apply('update_card', updateArgs, before)).outcome, 'failed');
+  resolve(await listDescriptions());
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(f.calls, []);
+});
+
+test('description write reports typed refusals, card-only persistence and ambiguous sends', async t => {
+  for (const [response, outcome, reason, message] of [
+    [reply({ error: 'provider detail', reason: 'description_conflict' }), 'refused', 'description_conflict', /fresh proposal/],
+    [reply({ error: 'provider detail', reason: 'description_not_saved' }), 'failed', 'description_not_saved', /could not be saved/],
+    [reply({ ...local, github_sync_error: 'provider detail' }), 'done', undefined, /card description was saved.*sync reported an error/],
+    [{ content: [] }, 'uncertain', undefined, /description save is unconfirmed/],
+    [() => { throw Error('lost response'); }, 'uncertain', undefined, /description save is unconfirmed/],
+  ]) {
+    const f = setup(t, response, listDescriptions);
+    const result = await f.writer.apply('update_card', updateArgs, before);
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.reason, reason);
+    assert.match(result.detail, message);
+    assert.ok(!result.detail.includes('provider detail'));
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('discovery crossing the original deadline refuses before the timer fires', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const f = setup(t, reply(local), () => {
+    now += 21;
+    return toolList('string');
+  });
+  assert.equal((await f.writer.apply('update_card', updateArgs, before)).outcome, 'failed');
+  assert.deepEqual(f.calls, []);
 });

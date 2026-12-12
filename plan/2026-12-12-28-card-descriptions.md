@@ -70,9 +70,15 @@ The manager can revert the RFactory change or roll back its image. Existing desc
 
 ## Deviations
 
-None yet.
+At the pinned CFactory revision, Card.issue_create_attempt reads a private attribute and cfactory_get_card serializes the public model. An absent field on an unlinked backlog update therefore cannot prove that no attempt is pending. The summary discloses possible issue creation in that case. A backlog create or an explicit null attempt on an unlinked backlog card receives the card-only summary.
 
 ## Evidence
+
+- 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
+- 1: `node --test core/test/actions.test.js core/test/cfactory-write.test.js core/test/claude-cli.test.js web/test/actions.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 390 passed, 0 failed.
+- O1: core/test/cfactory-write.test.js
+- O2: web/test/app.test.js
+- O3: web/test/actions.test.js
 
 ## Review triage
 

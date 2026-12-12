@@ -482,7 +482,20 @@ function renderAction(doc, a, store, now) {
     li.appendChild(el(doc, 'div', 'Pull request: not checked.', 'evidence'));
   }
   li.appendChild(el(doc, 'span', a.description || `${a.action} ${a.card_key || ''}`.trim(), 'action-text'));
-  li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args: a.args, card_key: a.card_key }, null, 2), 'action-payload'));
+  let args = a.args;
+  if (args?.description !== undefined) {
+    const { description, ...otherArgs } = args;
+    args = otherArgs;
+    if (a.action === 'update_card') {
+      li.appendChild(el(doc, 'div', 'Current description'));
+      li.appendChild(el(doc, 'pre', a.prior_description || '(empty)', 'action-payload'));
+    }
+    li.appendChild(el(doc, 'div', 'Proposed description'));
+    li.appendChild(el(doc, 'pre', description, 'action-payload'));
+    if (a.issue_ref) li.appendChild(el(doc, 'div', `Linked issue ${a.issue_ref}. Sync replaces the whole visible issue body, including any sections omitted here.`, 'evidence'));
+    li.appendChild(el(doc, 'div', 'RFactory retains the description preview in the action record for 90 days.', 'evidence'));
+  }
+  li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
   li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by} (display name, not verified)`, 'evidence'));

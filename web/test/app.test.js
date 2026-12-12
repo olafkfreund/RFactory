@@ -1589,3 +1589,35 @@ test('elevated actions: refused code_card/run_card proposals and approvals show 
   await approveBtn.listeners.click();
   assert.equal(byId['actions-status'].textContent, detail);
 });
+
+test('initial and live description previews show literal complete texts before approval', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const action = { id: 'update', state: 'pending', action: 'update_card', hash: 'reviewed-hash',
+    prior_description: ' Old\n\t<b>body</b> ', args: { description: ' New\n\t<script>text</script> ' },
+    issue_ref: 'team/project#9', effects: { text: 'CFactory can update the linked issue if GitHub or GitLab sync is enabled.' },
+    expires_at: new Date(Date.now() + 600000).toISOString() };
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = async () => ({ ok: true, json: async () => ({ history: [], pending: [action], can_approve: true }) });
+  await loadActions(doc);
+  for (const live of [false, true]) {
+    if (live) handleCall(doc, { type: 'action-pending', action });
+    const box = byId['actions-pending'];
+    const nodes = box.all();
+    const button = nodes.find(n => n.textContent === 'Approve' && n.tag === 'button');
+    for (const value of [action.prior_description, action.args.description]) {
+      const index = nodes.findIndex(n => n.tag === 'pre' && n.textContent === value);
+      assert.ok(index >= 0 && index < nodes.indexOf(button));
+    }
+    for (const label of ['Current description', 'Proposed description', action.issue_ref, 'whole visible issue body', '90 days', action.effects.text])
+      assert.ok(box.textContent.includes(label));
+    assert.ok(!nodes.some(n => ['b', 'script'].includes(n.tag)));
+    let body;
+    global.fetch = async (_url, opts) => { body = JSON.parse(opts.body); return { ok: true, json: async () => ({}) }; };
+    await button.listeners.click();
+    assert.deepEqual(body, { hash: action.hash });
+  }
+  handleCall(doc, { type: 'action-pending', action: { ...action, prior_description: null } });
+  assert.ok(byId['actions-pending'].textContent.includes('(empty)'));
+});
