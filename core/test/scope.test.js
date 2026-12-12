@@ -700,3 +700,94 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
 });
+
+function jiraWriteFixture(t) {
+  const f = fixture(); t.after(f.cleanup);
+  const dir = path.dirname(f.keyFile);
+  const privateFile = (name, contents) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, contents + '\n', { mode: 0o600 });
+    return file;
+  };
+  const token = 'synthetic-write-token';
+  const email = 'writer@example.com';
+  const pair = email + ':' + token;
+  const read = { cloud_id: '11111111-2222-3333-4444-555555555555', projects: ['ABC', 'XYZ'],
+    email: 'reader@example.com', token_file: privateFile('reader', 'synthetic-read-token') };
+  const write = { project: 'ABC', issue_type_id: '10001', transition_id: '21', destination_status_id: '10002',
+    token_file: privateFile('writer', pair) };
+  const project = { id: 'repo:2', jira_read: read, jira_write: write };
+  f.scope.projects = { allow: [project] };
+  f.scope.source.write_key_file = privateFile('cf-writer', 'cfk_' + 'B'.repeat(24));
+  f.scope.notes_enabled = f.scope.writes_enabled = true;
+  const env = { RFACTORY_WRITES: 'on', RFACTORY_NOTES: 'on' };
+  return { f, read, write, project, env, pair, token, email };
+}
+
+test('an enabled Jira write binding inherits its site and privately loads its own account', (t) => {
+  const { f, read, write, env, pair, token, email } = jiraWriteFixture(t);
+  const secrets = [], extras = {};
+  const scope = f.load(secrets, env, extras);
+  const { token_file, ...target } = write;
+  assert.deepEqual(extras.jiraWriteBindings, { 'repo:2': { ...target, cloud_id: read.cloud_id, email, token } });
+  assert.deepEqual(scope, f.scope);
+  assert.equal(extras.jiraTokens, undefined);
+  for (const value of [pair, token, Buffer.from(pair).toString('base64')]) {
+    assert.equal(makeRedactor(secrets).toModel(value), '[redacted]');
+    assert.ok(!JSON.stringify(scope).includes(value));
+  }
+});
+
+test('Jira write scope checks its exact binding, gates and file-only credential source', (t) => {
+  const { f, write, project, env } = jiraWriteFixture(t);
+  for (const patch of [
+    { project: 'FOREIGN' }, { issue_type_id: 0 }, { transition_id: '2.1' }, { destination_status_id: null },
+    { cloud_id: 'elsewhere' }, { token: 'inline' }, { email: 'writer@example.com' }, { token_file: 'relative' },
+  ]) {
+    project.jira_write = { ...write, ...patch };
+    assert.throws(() => f.load([], env), /invalid-projects|scope-credential/);
+  }
+  project.jira_write = write;
+  const read = project.jira_read;
+  delete project.jira_read;
+  assert.throws(() => f.load([], env), /invalid-projects/);
+  project.jira_read = read;
+  assert.throws(() => f.load([], { ...env, ATLASSIAN_API_TOKEN: 'synthetic' }), /key-in-environment/);
+  f.scope.notes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /jira-write-needs-notes/);
+  assert.throws(() => f.load([], {}), { message: 'writes-enabled' });
+  f.scope.writes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), { message: 'writes-enabled-env' });
+  fs.unlinkSync(write.token_file);
+  fs.unlinkSync(read.token_file);
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual([secrets, extras], [[key], {}]);
+});
+
+test('Jira write credentials reject aliases, copied tokens, malformed pairs and unsafe files', (t) => {
+  const { f, read, write, env, pair, email, token } = jiraWriteFixture(t);
+  const writerFile = write.token_file;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    const alias = writerFile + '-alias';
+    fs.linkSync(other, alias);
+    write.token_file = alias;
+    assert.throws(() => f.load([], env), { message: 'jira-token-file' });
+    fs.unlinkSync(alias);
+  }
+  write.token_file = writerFile;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    fs.writeFileSync(writerFile, email + ':' + fs.readFileSync(other, 'utf8').trim());
+    assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  }
+  fs.writeFileSync(writerFile, read.email.toUpperCase() + ':' + token);
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  for (const contents of [token, email + ':', 'user:' + token, pair + ':extra', pair + '\n' + pair, pair + ' ']) {
+    fs.writeFileSync(writerFile, contents);
+    assert.throws(() => f.load([], env), { message: 'invalid-jira-write-credential' });
+  }
+  fs.chmodSync(writerFile, 0o640);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+  write.token_file = path.dirname(writerFile);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+});
