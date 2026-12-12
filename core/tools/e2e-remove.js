@@ -14,6 +14,7 @@ const { createCfactorySource, boundedFetch } = require('../src/sources/cfactory.
 
 const setKeyPattern = /^(olafkfreund|freundcloud)\/e2e-\d{8}-p1-\d+$/;
 const keptProject = '5d78d4b9-35f9-4445-92c1-78f3ff60a494';
+const GITHUB_NAME_LIMIT = 100;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const KEY_PATTERN = /^(acw|cfk)_[A-Za-z0-9]{16,}$/;
 const DELETE_TOOLS = new Set(['cfactory_delete_card', 'cfactory_delete_git_repository']);
@@ -79,6 +80,7 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
       manual.push({ kind: 'manual_aifactory_unregister', setKey, projectId: manualProject });
     }
     if (github) {
+      if (state === 'remove' && (github.archived || github.full_name.split('/')[1].length > GITHUB_NAME_LIMIT)) fail('invalid-plan');
       const verb = state === 'archive' ? 'archive' : 'delete';
       expected.push(`${verb} repository ${github.full_name}`);
       repos.push({ kind: `github_${verb}_repo`, setKey, fullName: github.full_name, nodeId: github.node_id });
@@ -114,9 +116,13 @@ function comparePartial(approved, fresh, options, intermediate) {
       if (cards.has(card.card_key)) changes.push(`changed ${set.key} card ${card.card_key} remains`);
     }
 
-    if (intermediate && Object.hasOwn(set, 'aifactory_project_id') &&
-        (!equal(set.factories, now?.factories) || set.state !== now?.state || !equal(set.reasons, now?.reasons))) {
-      changes.push(`changed ${set.key} factory eligibility`);
+    if (intermediate) {
+      const projectId = set.project?.id ?? set.aifactory_project_id;
+      const observations = options.factories?.[projectId] ?? now?.factories ?? {};
+      const running = projectId != null && Object.values(observations).some(row => row.running);
+      const carriedDrift = Object.hasOwn(set, 'aifactory_project_id') &&
+        (!equal(set.factories, now?.factories) || set.state !== now?.state || !equal(set.reasons, now?.reasons));
+      if (running || carriedDrift) changes.push(`changed ${set.key} factory eligibility`);
     }
     if (intermediate && set.github) {
       if (!equal(set.github, now?.github)) changes.push(`changed ${set.key} github`);
@@ -130,8 +136,8 @@ function comparePartial(approved, fresh, options, intermediate) {
   return changes;
 }
 
-function compareBeforePhase(approved, fresh, { only = null, phase = 'all' } = {}) {
-  return phase === 'github' ? comparePartial(approved, fresh, { only, phase }, true) : compare(approved, fresh);
+function compareBeforePhase(approved, fresh, { only = null, phase = 'all', factories } = {}) {
+  return phase === 'github' ? comparePartial(approved, fresh, { only, phase, factories }, true) : compare(approved, fresh);
 }
 
 function compareAfterPhase(approved, fresh, { only = null, phase = 'all' } = {}) {
@@ -246,12 +252,17 @@ async function ghJson(spawn, args, timeoutMs) {
 async function verifyGithubRepo(spawn, fullName, nodeId, timeoutMs) {
   const repo = await ghJson(spawn, ['api', '--method', 'GET', `/repos/${fullName}`], timeoutMs);
   if (repo?.node_id !== nodeId || repo.full_name !== fullName) fail('github-delete-failed');
+  return repo;
 }
 
 async function applyGithubStep(spawn, step, timeoutMs) {
   const { fullName, nodeId } = step;
   if (!setKeyPattern.test(fullName.toLowerCase())) fail('internal');
-  await verifyGithubRepo(spawn, fullName, nodeId, timeoutMs);
+  const current = await verifyGithubRepo(spawn, fullName, nodeId, timeoutMs);
+  if (current.archived === true) {
+    if (step.kind === 'github_archive_repo') return;
+    fail('github-delete-failed');
+  }
   if (step.kind === 'github_archive_repo') {
     const query = 'mutation($id:ID!){archiveRepository(input:{repositoryId:$id}){repository{id nameWithOwner isArchived}}}';
     const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId], timeoutMs);
@@ -260,7 +271,8 @@ async function applyGithubStep(spawn, step, timeoutMs) {
     return;
   }
   const [owner, name] = fullName.split('/');
-  const tombstone = name + '-rfx-del-' + randomBytes(16).toString('hex');
+  const suffix = '-rfx-del-' + randomBytes(16).toString('hex');
+  const tombstone = name.slice(0, GITHUB_NAME_LIMIT - suffix.length) + suffix;
   const target = owner + '/' + tombstone;
   const query = 'mutation($id:ID!,$name:String!){updateRepository(input:{repositoryId:$id,name:$name}){repository{id nameWithOwner}}}';
   const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId, '-f', 'name=' + tombstone], timeoutMs);
@@ -332,13 +344,18 @@ async function main(argv, env, write, {
     }
 
     const holds = readJson(args['--holds'], 'holds-read-failed');
-    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
+    const readFactories = () => args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
     const config = readInventoryConfig(env);
-    const inputs = { holds, factories, env, spawn, sourceFactory, expectedSource: config.scopes.scope.source };
+    const inputs = { holds, env, spawn, sourceFactory, expectedSource: config.scopes.scope.source };
     redactor = makeRedactor([config.key]);
-    const before = await takeInventory({ ...inputs, config, approved: phase === 'github' ? approved : null });
+    async function preCheck(checkPhase, initialConfig) {
+      const factories = readFactories();
+      const fresh = await takeInventory({ ...inputs, config: initialConfig, factories,
+        approved: checkPhase === 'github' ? approved : null });
+      return compareBeforePhase(approved, fresh, { only, phase: checkPhase, factories });
+    }
 
-    const preDiff = compareBeforePhase(approved, before, { only, phase });
+    const preDiff = await preCheck(phase, config);
     if (preDiff.length) {
       for (const line of preDiff) out(line);
       return 1;
@@ -377,8 +394,7 @@ async function main(argv, env, write, {
         } else if (step.kind === 'github_delete_repo' || step.kind === 'github_archive_repo') {
           if (!githubVerified) {
             if (phase === 'all') {
-              const boundary = await takeInventory({ ...inputs, approved });
-              const diff = compareBeforePhase(approved, boundary, { only, phase: 'github' });
+              const diff = await preCheck('github');
               if (diff.length) {
                 for (const line of diff) out(line);
                 out(`[stopped] after ${applied}/${totalSteps} actions`);
@@ -402,7 +418,7 @@ async function main(argv, env, write, {
 
     for (const item of plan.manual) out(`[manual] unregister aifactory project ${item.projectId}`);
 
-    const after = await takeInventory({ ...inputs, approved });
+    const after = await takeInventory({ ...inputs, approved, factories: readFactories() });
     const postDiff = compareAfterPhase(approved, after, { only, phase });
     if (postDiff.length) {
       for (const line of postDiff) out(line);

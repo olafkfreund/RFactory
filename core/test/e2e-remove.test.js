@@ -868,3 +868,75 @@ test('refuses deletion when the tombstone lookup returns a different node ID', a
   assert.equal(r.lines.at(-1), 'error: github-delete-failed');
   assert.ok(!h.events.some(e => e.startsWith('gh:delete:') || e.startsWith('gh:archive-id:')));
 });
+
+for (const phase of ['github', 'all']) {
+  test(`ordinary bulk project's running work blocks GitHub mutations in ${phase}`, async () => {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const refresh = () => {
+      world.factories.p11.tfactory.running = true;
+      t.put('factories.json', world.factories);
+    };
+    if (phase === 'github') {
+      const cf = await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, makeHarness(world));
+      assert.equal(cf.code, 0);
+      refresh();
+    }
+    const h = makeHarness(world, { onWriteTool: () => { refresh(); } });
+    const result = await runCli(applyArgs(t, '--phase', phase), t.env, h);
+    assert.equal(h.ghCalls.filter(c => c.args[1] === 'graphql' || c.args[0] === 'repo').length, 0);
+    assert.equal(result.code, 1);
+    assert.ok(result.lines.includes('changed ' + repoPath(11).toLowerCase() + ' factory eligibility'));
+  });
+}
+
+test('95-character name produces a recognizable 100-character tombstone with full nonce', async () => {
+  const world = makeWorld();
+  const name = 'e2e-20261212-P1-'.padEnd(95, '7');
+  const fullName = 'olafkfreund/' + name;
+  world.cfactory.repositories.find(r => r.id === 10).project = fullName;
+  world.github.find(r => r.node_id === 'node-10').full_name = fullName;
+  const t = await setupCli(world);
+  const h = makeHarness(world, { onGhWrite: () => 1 });
+  const result = await runCli(applyArgs(t), t.env, h);
+  assert.equal(result.code, 4);
+  const tombstone = world.github.find(r => r.node_id === 'node-10').full_name.split('/')[1];
+  assert.equal(tombstone.length, 100);
+  assert.equal(tombstone.slice(0, 59), name.slice(0, 59));
+  assert.match(tombstone.slice(59), /^-rfx-del-[0-9a-f]{32}$/);
+  await assert.rejects(takeInventory({ ...h, env: t.env, holds: world.holds, factories: world.factories }), /inventory-ambiguous/);
+});
+
+test('planning refuses an impossible source name for a delete tombstone', () => {
+  const r = fixture();
+  const s = r.sets[0];
+  s.github.full_name = s.github.full_name.split('/')[0] + '/' + 'e2e-20261212-P1-'.padEnd(101, '9');
+  s.key = s.github.full_name.toLowerCase();
+  s.entry.project = s.github.full_name;
+  s.actions[s.actions.length - 1] = 'delete repository ' + s.github.full_name;
+  r.hash = hashOf(r);
+  assert.throws(() => buildRemovalPlan(r), /invalid-plan/);
+});
+
+test('an archived delete target is rejected before dry-run output or apply', async () => {
+  const world = makeWorld();
+  world.github.find(r => r.node_id === 'node-10').archived = true;
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  for (const args of [applyArgs(t).slice(0, 4), applyArgs(t, '--phase', 'cfactory')]) {
+    const result = await runCli(args, t.env, h);
+    assert.deepEqual(result, { code: 4, lines: ['error: invalid-plan'] });
+    assert.equal(h.events.length, 0);
+  }
+});
+
+test('archive-only reconciliation verifies a repository that is already archived', async () => {
+  const world = makeWorld();
+  world.github.find(r => r.node_id === 'node-11').archived = true;
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const result = await runCli(applyArgs(t, '--only', repoPath(11).toLowerCase()), t.env, h);
+  assert.equal(result.code, 0);
+  assert.ok(h.ghCalls.some(c => c.args.at(-1) === '/repos/' + repoPath(11)));
+  assert.ok(!h.ghCalls.some(c => c.args[1] === 'graphql' || c.args[0] === 'repo'));
+});
