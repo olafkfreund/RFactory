@@ -1312,3 +1312,14 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
 });
+
+test('unavailable or unauthorized config leaves all panels unwired and shows an error', async (t) => {
+  for (const config of [null, { error: 'unauthorized' }]) {
+    const p = await projectPage(t, '/', { config });
+    assert.deepEqual(p.urls(), []);
+    assert.equal(p.streams.length, 0);
+    assert.equal(p.byId.call.hidden, true);
+    assert.equal(p.byId.run.disabled, true);
+    assert.match(p.byId.age.textContent, /configuration/i);
+  }
+});

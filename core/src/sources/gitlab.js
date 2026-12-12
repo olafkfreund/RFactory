@@ -31,7 +31,7 @@ function createGitlabSource({ scope, token, fetch = globalThis.fetch, timeoutMs 
     }
 
     async function list(suffix, projectId) {
-      const kept = [];
+      const kept = new Map();
       let rows = 0;
       for (let page = 1; page <= MAX_PAGES; page++) {
         const { data, headers } = await get(suffix, { ...LIST_QUERY, page });
@@ -39,13 +39,13 @@ function createGitlabSource({ scope, token, fetch = globalThis.fetch, timeoutMs 
         const next = headers.get('x-next-page');
         if (next && next !== String(page + 1)) throw new Error('gitlab-paging');
         for (const item of data.slice(0, MAX_ROWS - rows)) {
-          if (item?.project_id === projectId && validNumber(item.iid)) kept.push(item);
+          if (item?.project_id === projectId && validNumber(item.iid) && !kept.has(item.iid)) kept.set(item.iid, item);
         }
         rows += data.length;
         if (rows > MAX_ROWS || (next && (rows === MAX_ROWS || page === MAX_PAGES))) truncated = true;
         if (!next || rows >= MAX_ROWS) break;
       }
-      return kept;
+      return [...kept.values()];
     }
 
     async function collect() {

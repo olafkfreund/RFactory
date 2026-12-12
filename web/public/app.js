@@ -1369,6 +1369,12 @@ function loadPanels(doc) {
 // /p/<slug> names the page's project; the picker lists the others. Without projects (/api/config), the page of before.
 async function openPage(doc, location, config) {
   const loaded = await config;
+  if (!loaded || loaded.error || typeof loaded.projects !== 'boolean') {
+    doc.getElementById('call').hidden = true;
+    doc.getElementById('run').disabled = true;
+    doc.getElementById('age').textContent = 'Could not load page configuration.';
+    return;
+  }
   if (loaded?.source === 'github' || loaded?.source === 'jira' || loaded?.source === 'gitlab') {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
@@ -1413,7 +1419,7 @@ async function openPage(doc, location, config) {
 
 if (typeof document !== 'undefined') {
   renderFooter(document);
-  const config = fetch('/api/config').then((res) => res.json()).catch(() => null);
+  const config = fetch('/api/config').then((res) => res.ok ? res.json() : null).catch(() => null);
   config.then((value) => {
     if (!value) return;
     renderFooter(document, value.commit);

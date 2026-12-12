@@ -1994,3 +1994,16 @@ test('main starts GitLab on loopback with only scope and roles, deferring reads 
     assert.deepEqual(urls, [['https://gitlab.com/api/v4/projects/team%2Fproject', gitlabToken]]);
   } finally { process.env = saved; globalThis.fetch = realFetch; }
 });
+
+test('GitLab standup redacts wrapped PATs and preserves ordinary multiline titles', async (t) => {
+  const plain = 'First line\r\n  second line';
+  const items = [plain, 'Review glpat-synthetic.\r\n  abcde_12345 end'].map(title => ({ state: 'unknown', title }));
+  const source = { kind: 'gitlab', snapshot: async () => ({ items }) };
+  const get = await start(t, { source, scope: gitlabScope(), redactor: makeRedactor([]) });
+  const res = await get('/api/standup', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const reply = await res.json();
+  for (const list of [reply.items, reply.unknown]) {
+    assert.deepEqual(list.map(item => item.title), [plain, 'Review [redacted] end']);
+  }
+});

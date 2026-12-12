@@ -2,7 +2,7 @@
 // Precedence per plan "State precedence": first match wins.
 const STATES = ['done', 'in_progress', 'blocked', 'left', 'unknown'];
 const FAIL = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
-const CLOSES = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)/gi;
+const CLOSES = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)(?:\s*:)?\s+#(\d+)/gi;
 const GITLAB_FAIL = new Set(['failed', 'canceled']);
 const GITLAB_ITEM_URL = /^https:\/\/gitlab\.com\/((?:[\w.-]+\/){1,19}[\w.-]+)\/-\/(?:issues|merge_requests)\/\d+$/;
 

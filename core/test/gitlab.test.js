@@ -169,3 +169,18 @@ test('a detail HTTP failure cancels sibling requests before starting more', asyn
   assert.equal(started.length, 4);
   assert.deepEqual(cancelled, started.slice(1));
 });
+
+test('overlapping pages keep the first valid iid per feed and count duplicates toward the cap', async () => {
+  let details = 0;
+  const result = await source((path, query) => {
+    if (!path) return;
+    if (path === '/merge_requests/1') { details++; return json(row(1)); }
+    const page = Number(query.get('page'));
+    if (page === 1) return json([row(1, { title: 'first' })], { 'x-next-page': '2' });
+    assert.equal(page, 2);
+    return json(Array(499).fill(row(1, { title: 'duplicate' })), { 'x-next-page': '3' });
+  }).snapshot();
+  assert.deepEqual(result.items.map(i => [i.id, i.title]), [[project + '#1', 'first'], [project + '!1', 'first']]);
+  assert.equal(details, 1);
+  assert.equal(result.truncated, true);
+});

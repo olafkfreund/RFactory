@@ -242,3 +242,13 @@ test('GitLab URLs require the exact host, project and item path format', () => {
   );
   assert.deepEqual(items.map(({ url }) => url), [validIssue, ...invalid.map(() => ''), validMr]);
 });
+
+test('closing references use unambiguous whitespace and scan large descriptions promptly', () => {
+  const description = 'Closes : reference pending\nFixes issues elsewhere\n'.repeat(12000) + 'Resolves  :  #1';
+  const start = performance.now();
+  const [issue] = gitlab([gitlabRow(1)], [gitlabRow(2, { description })]);
+  assert.ok(performance.now() - start < 500);
+  assert.equal(issue.state, 'in_progress');
+  const source = require('node:fs').readFileSync(require.resolve('../src/items.js'), 'utf8');
+  assert.ok(!source.includes(String.raw`\s*:?\s+`), 'closing reference has overlapping whitespace quantifiers');
+});
