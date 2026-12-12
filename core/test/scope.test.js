@@ -700,3 +700,81 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
 });
+
+test('GitLab scope binds a project and registers its token only in secrets and extras', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const token = 'synthetic-gitlab-token';
+  fs.writeFileSync(f.keyFile, token + '\n');
+  f.scope.source = source;
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual(secrets, [token]);
+  assert.deepEqual(extras, { gitlabToken: token });
+  source.project = 'group/sub.group/project_2';
+  source.status_label_prefix = 'status::';
+  f.scope.mapping = { labels: { 'status::review': 'in_progress' } };
+  assert.deepEqual(f.load(), f.scope);
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const project of ['group', '.', '../repo', 'group/..', 'a.git/b', 'a/b.atom', 'a//b', 'a/b%2fc',
+    Array(21).fill('a').join('/'), 'a/' + 'b'.repeat(254), null]) {
+    f.scope.source = { ...source, project };
+    fails('invalid-scope');
+  }
+  for (const override of [{ base_url: 'https://example.org' }, { token: 'inline' }, { token_file: 'relative' },
+    ...['', null, 'a'.repeat(41), 'status\n'].map((status_label_prefix) => ({ status_label_prefix }))]) {
+    f.scope.source = { ...source, ...override };
+    fails('invalid-scope');
+  }
+  f.scope.source = { ...source, token: 'glpat-' + 'a'.repeat(20) };
+  fails('scope-credential');
+  f.scope.source = source;
+  for (const mapping of [null, [], { extra: {} }, { labels: null }, { labels: [] }, { labels: { foo: 'invalid' } }]) {
+    f.scope.mapping = mapping;
+    fails('invalid-scope');
+  }
+  delete f.scope.mapping;
+  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'notes_enabled', 'investigations_enabled']) {
+    f.scope[field] = true;
+    fails('invalid-scope');
+    f.scope[field] = false;
+    assert.deepEqual(f.load(), f.scope);
+  }
+  for (const [field, value, message] of [
+    ['projects', { allow: [{ id: 'repo:1' }] }, 'invalid-projects'],
+    ['agents', [], 'invalid-agents'],
+    ['meeting_workspaces', { origin: 'https://factory.example', members: {} }, 'invalid-meeting-workspaces'],
+  ]) {
+    f.scope[field] = value;
+    fails(message);
+    delete f.scope[field];
+  }
+});
+
+test('GitLab rejects missing, nonregular, incorrectly permissioned or malformed token files', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = f.scope.source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const mode of [0o640, 0o644, 0o4600]) {
+    fs.chmodSync(f.keyFile, mode);
+    fails('gitlab-token-file-mode');
+  }
+  fs.chmodSync(f.keyFile, 0o600);
+  for (const content of ['1234567', 'whitespace inside']) {
+    fs.writeFileSync(f.keyFile, content);
+    fails('invalid-gitlab-token');
+  }
+  source.token_file = path.dirname(f.keyFile);
+  fails('gitlab-token-file-mode');
+  source.token_file = f.keyFile + '-fifo';
+  fails('gitlab-token-file');
+  require('node:child_process').execFileSync('mkfifo', ['-m', '600', source.token_file]);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === source.token_file && !(flags & fs.constants.O_NONBLOCK)) throw new Error('blocking FIFO open');
+    return open(file, flags, ...args);
+  });
+  fails('gitlab-token-file-mode');
+});

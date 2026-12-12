@@ -2,6 +2,7 @@
 
 const PATTERNS = [
   /gh[pousr]_[A-Za-z0-9]{36,}/g,
+  /glpat-[A-Za-z0-9._-]{20,}/g,
   /github_pat_[A-Za-z0-9_]{22,}/g,
   /sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
