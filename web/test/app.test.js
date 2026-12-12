@@ -1034,6 +1034,70 @@ test('Jira reply in Jira mode renders the five lists, Jira texts, no links, and 
   }
 });
 
+// slice S3 (#2): the page in GitLab mode
+test('GitLab mode: no call panel, no streams, only /api/config-driven standup requests', async (t) => {
+  const p = await projectPage(t, '/', {
+    config: { source: 'gitlab', projects: false },
+    routes: { '/api/standup': [200, { ...base, items: [], unknown: [], summary: 'GitLab group/project: 0 done, 0 in progress, 0 blocked, 0 left, 0 unknown.', destination: 'the server' }] },
+  });
+  assert.equal(p.byId.call.hidden, true);
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  await p.click('run');
+  assert.deepEqual(p.requests, [['POST', '/api/standup'], ['POST', '/api/standup']]);
+  assert.equal(p.streams.length, 0);
+});
+
+test('GitLab reply in GitLab mode renders the five lists, hostile titles as text, and links only strict gitlab.com URLs', async (t) => {
+  const reply = {
+    ...base,
+    items: [
+      { id: 'group/project#1', title: '<img src=x onerror=1>', url: 'https://gitlab.com/group/project/-/issues/1', state: 'done', source_state: 'closed', evidence: [] },
+      { id: 'org/sub/team/project!42', title: 'nested MR', url: 'https://gitlab.com/org/sub/team/project/-/merge_requests/42', state: 'in_progress', source_state: 'opened', evidence: [] },
+      { id: 'group/project#2', title: 'js url', url: 'javascript:alert(1)', state: 'blocked', source_state: 'blocked', evidence: [] },
+      { id: 'group/project#3', title: 'http url', url: 'http://gitlab.com/group/project/-/issues/3', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#4', title: 'query url', url: 'https://gitlab.com/group/project/-/issues/4?x=1', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#5', title: 'foreign url', url: 'https://evil.example/group/project/-/issues/5', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#6', title: 'github url', url: 'https://github.com/o/r/issues/6', state: 'unknown', source_state: 'status::weird', evidence: [] },
+    ],
+    unknown: [
+      { id: 'group/project#6', title: 'github url', url: 'https://github.com/o/r/issues/6', state: 'unknown', source_state: 'status::weird', evidence: [] },
+    ],
+    counts: {},
+    truncated: false,
+    summary: 'GitLab group/project: 1 done, 1 in progress, 1 blocked, 3 left, 1 unknown.',
+    summary_error: null,
+    destination: 'the server',
+  };
+
+  const glPage = await projectPage(t, '/', {
+    config: { source: 'gitlab', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  for (const s of ['done', 'in_progress', 'blocked', 'left', 'unknown']) {
+    assert.ok(glPage.byId[s].all().some((n) => n.tag === 'li' && n.textContent !== 'None'), s);
+  }
+  for (const s of ['now', 'missing', 'next', 'issues']) assert.equal(glPage.byId[s].hidden, true, s);
+  assert.equal(glPage.byId.summary.textContent, reply.summary);
+  assert.ok(!glPage.byId.done.all().some((n) => n.tag === 'img'));
+  assert.ok(glPage.byId.done.textContent.includes('<img src=x onerror=1>'));
+
+  const hrefs = ['done', 'in_progress', 'blocked', 'left', 'unknown']
+    .flatMap((s) => glPage.byId[s].querySelector('ul').all().filter((n) => n.tag === 'a').map((n) => n.attrs.href));
+  assert.deepEqual(hrefs, [
+    'https://gitlab.com/group/project/-/issues/1',
+    'https://gitlab.com/org/sub/team/project/-/merge_requests/42',
+  ]);
+
+  // Outside GitLab mode, GitLab URLs stay inert and only GitHub issue URLs link.
+  const ghPage = await projectPage(t, '/', {
+    config: { source: 'github', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  const ghHrefs = ['done', 'in_progress', 'blocked', 'left', 'unknown']
+    .flatMap((s) => ghPage.byId[s].querySelector('ul').all().filter((n) => n.tag === 'a').map((n) => n.attrs.href));
+  assert.deepEqual(ghHrefs, ['https://github.com/o/r/issues/6']);
+});
+
 test('notes repository publication: capability gate, explicit selection, preview, duplicate-click guard, outcomes, HTTPS link validation, and stale project guard', async (t) => {
   const { doc, byId } = notesShim();
   for (const id of [
@@ -1247,6 +1311,17 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   fetch.mock.mockImplementation(async () => ({ ok: false }));
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
+});
+
+test('unavailable or unauthorized config leaves all panels unwired and shows an error', async (t) => {
+  for (const config of [null, { error: 'unauthorized' }]) {
+    const p = await projectPage(t, '/', { config });
+    assert.deepEqual(p.urls(), []);
+    assert.equal(p.streams.length, 0);
+    assert.equal(p.byId.call.hidden, true);
+    assert.equal(p.byId.run.disabled, true);
+    assert.match(p.byId.age.textContent, /configuration/i);
+  }
 });
 
 test('elevated actions: refused code_card/run_card proposals and approvals show "Needs elevation" with no Approve button', async (t) => {
