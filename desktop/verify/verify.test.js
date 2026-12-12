@@ -528,6 +528,22 @@ for (const origin of ['', 'http://rfactory.example.test', 'https://example.test/
   });
 }
 
+for (const [name, separator] of [['CR', '\r'], ['LF', '\n']]) {
+  test('callevents rejects cookie ' + name + ' before fetch', t => {
+    const dir = fixtureDir(t);
+    const fake = path.join(dir, 'fetch.js');
+    fs.writeFileSync(fake, "global.fetch = () => { console.log('fetch called'); throw Error('fake'); };");
+    const r = spawnSync(process.execPath, ['-r', fake, path.join(__dirname, 'callevents.js'), 'p1'], {
+      env: { HOME: dir, VERIFY_SERVER_URL: 'http://localhost:4180', VERIFY_APPROVER_COOKIE: 'c=dummy' + separator + 'x' },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /invalid approver cookie/);
+    assert.doesNotMatch(r.stderr, /dummy/);
+  });
+}
+
 test('liveview loads without CLI startup', () => {
   const r = spawnSync(process.execPath, ['-e', "require('./liveview')"], { cwd: __dirname });
   assert.equal(r.status, 0);
@@ -541,6 +557,7 @@ test('page installs each cookie chunk before navigation', (t) => {
   if (fs.existsSync(path.join(__dirname, 'origin.js'))) fs.copyFileSync(path.join(__dirname, 'origin.js'), path.join(dir, 'origin.js'));
   fs.writeFileSync(path.join(pkg, 'index.js'), `exports.chromium = { launch: async () => ({
     close() {}, newContext: async () => ({
+      route() {}, routeWebSocket() {},
       addCookies(cookies) { console.log(JSON.stringify(cookies)); },
       newPage: async () => ({ goto() { console.log('goto'); }, waitForFunction() {} })
     })
@@ -639,11 +656,50 @@ test('page helper binds parsed chunks to the target before goto', async () => {
   for (const bad of ['bad', '=v', 'a=b\rc', 'a=b\nc', 'a=b\0']) assert.throws(() => parseCookies(bad, url));
   const events = [];
   const chromium = { launch: async () => ({ close() {}, newContext: async () => ({
+    route() {}, routeWebSocket() {},
     addCookies: entries => events.push(entries),
     newPage: async () => ({ goto: target => events.push(target), waitForFunction() {} }),
   }) }) };
   await runPage(url, { cookie: '_oauth2_proxy_0=sentinel-chunk-0==; _oauth2_proxy_1=sentinel-chunk-1==', chromium });
   assert.deepEqual(events, [[0, 1].map(i => ({ name: '_oauth2_proxy_' + i, value: 'sentinel-chunk-' + i + '==', url })), url]);
+});
+
+test('page confines requests, redirect responses and sockets to the checked port', async () => {
+  const { runPage } = require('./liveview');
+  const origin = 'http://127.0.0.1:4180';
+  const other = 'http://127.0.0.1:4181';
+  const events = [];
+  let requestHandler, socketHandler;
+  const context = {
+    addCookies() {},
+    route(pattern, handler) { requestHandler = handler; },
+    routeWebSocket(pattern, handler) { socketHandler = handler; },
+    newPage: async () => ({
+      async goto() {
+        for (const [target, redirect] of [[origin, false], [other, false], [origin, true]]) {
+          await requestHandler({
+            request: () => ({ url: () => target + '/resource' }),
+            async fetch(opts) {
+              events.push(['fetch', target, opts.maxRedirects]);
+              return { status: () => redirect ? 302 : 200, headers: () => redirect ? { location: other } : {}, dispose() {} };
+            },
+            fulfill: () => events.push('delivered'), abort: () => events.push('aborted'),
+          });
+        }
+        for (const target of [origin, other]) {
+          await socketHandler({ url: () => target.replace('http:', 'ws:') + '/ws',
+            connectToServer: () => events.push('connected'), close: () => events.push('closed') });
+        }
+      },
+      waitForFunction() {},
+    }),
+  };
+  const chromium = { launch: async () => ({ close() {}, newContext: async options => {
+    events.push(options?.serviceWorkers);
+    return context;
+  } }) };
+  await runPage(origin + '/desktop.html', { cookie: 'c=dummy', chromium });
+  assert.deepEqual(events, ['block', ['fetch', origin, 0], 'delivered', 'aborted', ['fetch', origin, 0], 'aborted', 'connected', 'closed']);
 });
 
 async function localOrigin(t, handler) {
@@ -667,6 +723,7 @@ test('signin defaults to the cluster through a recording curl', async t => {
   // Bind the fake inside the shell so even an unexpected URL cannot reach a network client.
   const fake = path.join(dir, 'fake.sh');
   fs.writeFileSync(fake, `curl() {
+    for arg in "$@"; do [ "$arg" != --noproxy ] || return 99; done
     printf '%s\\n' "\${!#}" > "$HOME/target"
     cat >/dev/null
     while [ "$1" != -o ]; do shift; done
@@ -719,17 +776,24 @@ test('signin validates status and a single config, grant uses the checked origin
   assert.equal(diverted, 0);
 });
 
-test('both E2E event streams ignore redirect and verbose curlrc', async t => {
+test('loopback web and both E2E streams bypass proxies and ignore redirect and verbose curlrc', async t => {
   const dir = fixtureDir(t);
   fs.writeFileSync(path.join(dir, '.curlrc'), 'location\nverbose\n');
+  let proxied = 0;
+  const proxy = await localOrigin(t, (req, res) => { proxied++; res.end(); });
+  const proxies = { http_proxy: proxy, https_proxy: proxy, ALL_PROXY: proxy, no_proxy: '', NO_PROXY: '' };
   let redirected = 0, hits = 0;
   const other = await localOrigin(t, (req, res) => { redirected++; res.end(); });
   const local = await localOrigin(t, (req, res) => {
     hits++;
+    if (req.url === '/web') { res.end(); return; }
     assert.equal(req.url, '/api/call/events');
     assert.equal(req.headers.cookie, 'c=sentinel-cookie');
     res.writeHead(302, { location: other }); res.end();
   });
+  const web = await runShell(['-c', '. "$1"; web GET /web', '_', LIB], { ...proxies, HOME: dir,
+    VERIFY_SERVER_URL: local, WEB_COOKIE: 'c=sentinel-cookie' });
+  assert.equal(web.status, 0);
   // Execute each actual pipeline in isolation, recording stderr inside curl's caller redirection.
   const lines = read('e2e.sh').split('\n').filter(line => line.includes('| curl ') && line.includes('/api/call/events'));
   assert.equal(lines.length, 2);
@@ -739,12 +803,13 @@ test('both E2E event streams ignore redirect and verbose curlrc', async t => {
       command curl "$@" 2>"$HOME/diagnostics"
     }
     ${line}
-    wait $!`], { HOME: dir, CURL_HOME: dir, VERIFY_SERVER_URL: local, base: local, EV: dir + '/out', ev: dir + '/out',
+    wait $!`], { ...proxies, HOME: dir, CURL_HOME: dir, VERIFY_SERVER_URL: local, base: local, EV: dir + '/out', ev: dir + '/out',
       VERIFY_APPROVER_COOKIE: 'c=sentinel-cookie' });
     assert.equal(r.status, 0);
     assert.equal(fs.readFileSync(path.join(dir, 'first'), 'utf8').trim(), '-q');
     assert.equal(fs.readFileSync(path.join(dir, 'diagnostics'), 'utf8'), '');
   }
-  assert.equal(hits, 2);
+  assert.equal(proxied, 0);
+  assert.equal(hits, 3);
   assert.equal(redirected, 0);
 });

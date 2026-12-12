@@ -7,7 +7,7 @@
 //                                        code, then, on 101, hold the stream until killed and print "closed" when the runner ends it
 //   node liveview.js page <pageurl>      load the noVNC page in headless Chrome ($VERIFY_CHROME); print "frame" or "noframe: <why>"
 // The session cookie (name=value) is read from $LV_COOKIE (not argv), goes in a cookie header and is never printed.
-const { parseCookies } = require('./origin.js');
+const { parseCookies, parseOrigin } = require('./origin.js');
 const out = (s) => process.stdout.write(`${s}\n`);
 
 function connect(url, headers) {
@@ -39,7 +39,27 @@ function handshake(ws) {
 async function runPage(url, { cookie, chromium, executablePath }) {
   const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   try {
-    const context = await browser.newContext();
+    const origin = parseOrigin(url.match(/^https?:\/\/[^/?#]+/)?.[0]);
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    await context.route('**/*', async route => {
+      if (new URL(route.request().url()).origin !== origin) return route.abort();
+      // Playwright does not route subsequent redirect hops. This page check needs a direct response.
+      let response;
+      try {
+        response = await route.fetch({ maxRedirects: 0 });
+        if ([301, 302, 303, 307, 308].includes(response.status())) await route.abort();
+        else await route.fulfill({ response });
+      } catch {
+        await route.abort();
+      } finally {
+        await response?.dispose();
+      }
+    });
+    await context.routeWebSocket('**/*', socket => {
+      const destination = new URL(socket.url().replace(/^ws:/, 'http:').replace(/^wss:/, 'https:'));
+      if (destination.origin === origin) socket.connectToServer();
+      else return socket.close();
+    });
     if (cookie) {
       const cookies = parseCookies(cookie, url);
       try { await context.addCookies(cookies); } catch { throw new Error('could not install session cookies'); }

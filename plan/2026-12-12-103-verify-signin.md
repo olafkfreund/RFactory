@@ -162,10 +162,13 @@ Run from the repository root.
 
 - 1-3 red (Codex, offline fakes and dummy credentials): the default origin was missing, invalid origins reached the fetch fake, page mode joined two cookie chunks, all six guarded scripts reached a recording fake, and `web()` returned success on 302 and 500.
 - 1-3 green (lead rerun): `node --check` on each JS file, `bash -n` and `shellcheck -x` on each verify script, `node --test desktop/verify/verify.test.js` 54 passed, 0 failed; both full suites 883 passed, 0 failed.
-- 4 (lead): operator-guide section added; the same checks pass; readme tests pass; `git diff --name-only` touches only planned files.
+- 4 (lead): operator-guide section added; `graphify update .` run and committed; the same checks pass; readme tests pass; `git diff --name-only` touches only planned files.
+- Review fixes: red, a recording proxy received all three loopback requests and a cookie went to another port; green (lead rerun): `node --test desktop/verify/verify.test.js` 57 passed, 0 failed, with syntax and `shellcheck -x` clean.
 - Post-merge 1-3: not run (owner OK and an agent-bus post first).
-- Pending implementation.
 
 ## Review triage
 
-- Pending plan and diff reviews (`codex`, `agy`).
+- Codex plan reviews: two rounds (scope, then 4 P1 and 4 P2), all folded in before approval.
+- Codex diff review (gpt-6.2-astra): P1 env proxies could receive the loopback cookie (fixed: `--noproxy '*'` for loopback); P1 liveview cookies reached another port on the same host (fixed: requests and WebSockets are confined to the checked origin, and page-mode redirects are refused); P2 readiness exception missing from the guide (documented); P2 "local utilities run before the guard" is refuted as a code defect, since `head` and `dirname` run while `lib.sh` loads and the guard still comes before `kubectl` and any network call; the guide wording is narrowed to say so.
+- agy diff review (plan mode): READY; 3 low findings, all fixed (stale Evidence line, graph refresh recorded, callevents CR/LF test added).
+- Review output is advice; no reviewer approved anything.

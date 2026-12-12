@@ -52,13 +52,16 @@ valid_cookie() { [[ -n ${1:-} && $1 != *$'\r'* && $1 != *$'\n'* ]]; }
 
 # web <METHOD> <path> [json]: send the session cookie on stdin. Preserve the HTTP body even for refusals.
 web() {
-  local base body_file rc=0 data=()
+  local base body_file rc=0 data=() proxy=()
   WEB_STATUS=
   base=$(verify_origin -- "${VERIFY_SERVER_URL:-}") || return 2
+  case ${base#*://} in
+    localhost|localhost:*|127.0.0.1|127.0.0.1:*|'[::1]'|'[::1]':*) proxy=(--noproxy '*') ;;
+  esac
   valid_cookie "${WEB_COOKIE:-}" || { echo 'invalid session cookie' >&2; return 2; }
   body_file=$(mktemp) || return 1
   [ "$#" -lt 3 ] || data+=(--data "$3")
-  WEB_STATUS=$(printf 'cookie: %s\n' "$WEB_COOKIE" | curl -q --globoff -sS --max-time "${WEB_MAX:-60}" -X "$1" \
+  WEB_STATUS=$(printf 'cookie: %s\n' "$WEB_COOKIE" | curl -q --globoff "${proxy[@]}" -sS --max-time "${WEB_MAX:-60}" -X "$1" \
     -H 'content-type: application/json' -H 'x-rfactory-action: 1' -H "origin: $base" \
     -o "$body_file" -w '%{http_code}' -H @- "${data[@]}" "$base$2") || rc=$?
   cat "$body_file"

@@ -35,7 +35,7 @@ extra_cleanup() { [ -z "${EVPID:-}" ] || kill "$EVPID" 2>/dev/null || true; rm -
 # the bot joins from a desktop VM: POST /api/call, then a new desktop in our scope and the call's `in-call` state
 real_ids() { api list | jq -r '.desktops[] | select(.spare | not) | .desktop_id'; } # a warm spare is not the call's VM
 before=$(real_ids)
-printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff -sSN -H @- "${VERIFY_SERVER_URL%/}/api/call/events" >"$EV" 2>"$EV.err" &
+printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff --noproxy '*' -sSN -H @- "${VERIFY_SERVER_URL%/}/api/call/events" >"$EV" 2>"$EV.err" &
 EVPID=$!
 r=$(approver POST /api/call "$(jq -nc --arg l "$VERIFY_MEET_LINK" '{link:$l}')") || true
 [ "$(jq -r '.ok // false' <<<"$r" 2>/dev/null)" = true ] || die "POST /api/call: $r"
@@ -78,7 +78,7 @@ if [ -z "$left" ]; then pass e2e-nothing-left; else fail e2e-nothing-left "left 
 teams_call() {
   local name=$1 base=$2 ev new t=$SECONDS r left
   new=; ev=$(mktemp); TEVS+=("$ev")
-  printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff -sSN -H @- "${base%/}/api/call/events" >"$ev" 2>/dev/null &
+  printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff --noproxy '*' -sSN -H @- "${base%/}/api/call/events" >"$ev" 2>/dev/null &
   EVPID=$!
   before=$(real_ids)
   r=$(VERIFY_SERVER_URL="$base" approver POST /api/call "$(jq -nc --arg l "$VERIFY_TEAMS_LINK" '{link:$l}')") || true

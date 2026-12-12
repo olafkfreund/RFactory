@@ -24,7 +24,7 @@ The verify scripts sign in through the cluster, not a local proxy. Sign in at `h
 
 `desktop/verify/signin.sh` and `desktop/verify/callevents.js` default to the cluster origin when `VERIFY_SERVER_URL` is unset. `signin.sh` makes one read-only request to `/api/config` and prints only the status and whether projects are enabled, never the response. It passes only on HTTP 200 with exactly one valid config object, and it never follows redirects.
 
-The scripts that change state or need a specific pod (`e2e.sh`, `handover.sh`, `liveview.sh`, `profiles.sh`, `secrets.sh`, `share.sh`) accept only a loopback origin, such as a port-forward. They check the origin before calling `kubectl` or anything else, and they refuse to run against the public cluster origin. [Verify scripts](../desktop/verify/)
+The scripts that change state or need a specific pod (`e2e.sh`, `handover.sh`, `liveview.sh`, `profiles.sh`, `secrets.sh`, `share.sh`) accept only a loopback origin, such as a port-forward. They check the origin before calling `kubectl` or making any network request, and they refuse to run against the public cluster origin. `readiness.sh` is the exception: it needs an explicit `VERIFY_SERVER_URL` but accepts any HTTPS origin and starts a call there, so point it only at a deployment you mean to test. [Verify scripts](../desktop/verify/)
 
 ## Meeting workspaces
 
