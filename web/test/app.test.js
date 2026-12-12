@@ -1248,3 +1248,41 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
 });
+
+test('elevated actions: refused code_card/run_card proposals and approvals show "Needs elevation" with no Approve button', async (t) => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history']) byId[id] = new Node('ul');
+  for (const id of ['actions-count']) byId[id] = new Node('span');
+  for (const id of ['actions-status']) byId[id] = new Node('p');
+  for (const id of ['actions', 'history']) byId[id] = new Node('section');
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    json: async () => ({ pending: [], history: [], can_approve: true }),
+  }));
+  await loadActions(doc);
+  const detail = 'Needs elevation: active branch-write grant required.';
+  handleCall(doc, {
+    type: 'action-updated',
+    action: { id: 'e1', action: 'code_card', card_key: 'C-1', state: 'refused', detail, proposed_by: 'user' },
+  });
+  assert.equal(byId['actions-pending'].textContent, 'None');
+  assert.ok(byId['actions-history'].textContent.includes('Needs elevation'));
+  assert.equal(byId['actions-history'].all().filter((n) => n.tag === 'button').length, 0);
+
+  handleCall(doc, {
+    type: 'action-pending',
+    action: {
+      id: 'e2', action: 'run_card', card_key: 'C-2', state: 'pending', hash: 'h2',
+      expires_at: new Date(Date.now() + 600000).toISOString(), proposed_by: 'user',
+    },
+  });
+  const approveBtn = byId['actions-pending'].all().find((n) => n.tag === 'button' && n.textContent === 'Approve');
+  assert.ok(approveBtn);
+  fetchMock.mock.mockImplementation(async () => ({
+    ok: false,
+    status: 403,
+    json: async () => ({ error: detail }),
+  }));
+  await approveBtn.listeners.click();
+  assert.ok(byId['actions-status'].textContent.includes('Needs elevation'));
+});

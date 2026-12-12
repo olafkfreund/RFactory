@@ -163,6 +163,12 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 - To revoke a key, remove the `agents` entry and `~/.config/rfactory/agent-keys/<name>`. Set `RFACTORY_AGENTS=off` if it was the last key. Run the bootstrap script and wait for the deployment rollout to finish.
 - The agent's model provider receives the data returned by its tools.
 
+## Elevated builds
+
+- By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
+- When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card` and `run_card` require an active `branch-write` grant (amending slice 1 decision 6 for those two actions). `plan_card`, `test_card`, and card edits (`create_card`, `update_card`, `move_card`, `reprioritise_card`) remain unchanged.
+- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`, but cannot stop a build already accepted by CFactory.
+
 ## Updating the feature list
 
 Any pull request that ships a feature or changes what is available must update the feature list in `README.md` and the affected guide page under `docs/` in the same pull request.

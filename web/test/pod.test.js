@@ -127,3 +127,13 @@ test('pod.sh forwards RFACTORY_NOTES, mounts the record when writes and shares a
   assert.doesNotMatch(run({ RFACTORY_WRITES: 'off' }).web, /RFACTORY_NOTES/);
   assert.equal(run({ RFACTORY_WRITES: 'off', RFACTORY_NOTES: 'yes' }).status, 2);
 });
+
+test('pod.sh forwards RFACTORY_ELEVATED_BUILDS and refuses other values', () => {
+  for (const value of ['on', 'off']) {
+    const r = run({ RFACTORY_ELEVATED_BUILDS: value, RFACTORY_APPROVERS: 'a@example.com' }, { writeKey: true });
+    assert.equal(r.status, 0);
+    assert.match(r.web, new RegExp(`-e RFACTORY_ELEVATED_BUILDS=${value}`));
+  }
+  assert.doesNotMatch(run({}).web, /RFACTORY_ELEVATED_BUILDS/);
+  assert.equal(run({ RFACTORY_ELEVATED_BUILDS: 'yes' }).status, 2);
+});

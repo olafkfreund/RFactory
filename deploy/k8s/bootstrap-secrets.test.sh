@@ -15,6 +15,7 @@ case " $* " in
     case " $* " in
       *RFACTORY_WRITES*) printf '%s' "${FAKE_WRITES:-on}" ;;
       *RFACTORY_INVESTIGATIONS*) printf '%s' "${FAKE_INVESTIGATIONS:-}" ;;
+      *RFACTORY_ELEVATED_BUILDS*) printf '%s' "${FAKE_ELEVATED_BUILDS:-}" ;;
       *RFACTORY_NOTES*) printf '%s' "${FAKE_NOTES:-}" ;;
       *RFACTORY_AGENTS*) printf '%s' "${FAKE_AGENTS:-}" ;;
       *) printf '%s' "${FAKE_SHARES:-on}" ;;
@@ -86,6 +87,9 @@ fixture; FAKE_SHARES=off refused
 fixture; FAKE_INVESTIGATIONS=on refused
 fixture; FAKE_INVESTIGATIONS=maybe refused
 fixture; printf '{"writes_enabled":true,"shares_enabled":true,"investigations_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
+fixture; FAKE_ELEVATED_BUILDS=on refused
+fixture; FAKE_ELEVATED_BUILDS=maybe refused
+fixture; printf '{"writes_enabled":true,"shares_enabled":true,"elevated_builds_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
 fixture; FAKE_NOTES=on refused
 fixture; FAKE_NOTES=maybe refused
 fixture; printf '{"writes_enabled":true,"shares_enabled":true,"notes_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
@@ -108,6 +112,8 @@ FAKE_INVESTIGATIONS=on run --dry-run
 
 fixture
 FAKE_INVESTIGATIONS=off run --dry-run
+printf '{"writes_enabled":true,"shares_enabled":true,"elevated_builds_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_ELEVATED_BUILDS=on run --dry-run
 
 fixture
 printf '{"writes_enabled":true,"shares_enabled":true,"notes_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
