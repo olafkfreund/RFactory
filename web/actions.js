@@ -76,6 +76,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (entry.timer) (clock.clearTimeout || clearTimeout)(entry.timer);
     pending.delete(entry.payload.id);
     const item = safe({ ...entry.payload, hash: entry.hash, ...entry.decision, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
+    if (item.origin === 'approved_note' && ['rejected', 'expired'].includes(state)) return publishDenial(item, entry.generation);
     if (entry.requiresElevation && ['expired', 'refused'].includes(state) && extra.detail === NEEDS_ELEVATION) return publishDenial(item, entry.generation);
     await record.append(item);
     remember(item);

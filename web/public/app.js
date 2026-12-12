@@ -1473,7 +1473,12 @@ function loadPanels(doc, agreedItems = false) {
   loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
-  loadActions(doc).then(() => setInterval(() => agreedItems ? loadActions(doc, true) : renderActions(doc), 30000));
+  loadActions(doc).then(() => setInterval(() => {
+    if (agreedItems || [...storeOf(doc).items.values()].some(a => a.origin === 'approved_note' && a.state === 'pending')) {
+      return loadActions(doc, true);
+    }
+    renderActions(doc);
+  }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
 }

@@ -1669,3 +1669,20 @@ test('post-call action refresh removes stale approved-note rows and preserves li
   assert.match(byId['actions-history'].textContent, /Fresh approved result/);
   assert.doesNotMatch(byId['actions-history'].textContent, /Old approved result/);
 });
+
+test('a project that lost its repository polls until the pending agreed card clears', async t => {
+  const url = '/api/actions?project=id-a';
+  const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' } };
+  const snapshot = { pending: [card], history: [], can_approve: true };
+  const page = await projectPage(t, '/p/alpha', { routes: { [url]: [200, snapshot] } });
+  const pending = page.byId['actions-pending'];
+  assert.ok(pending.all().some(n => n.tag === 'button' && n.textContent === 'Approve'));
+  snapshot.pending = [];
+  snapshot.history.push({ ...card, state: 'expired' });
+  for (const tick of page.panelTimers) await tick();
+  assert.equal(page.urls().filter(u => u === url).length, 2);
+  assert.equal(pending.textContent, 'None');
+  assert.match(page.byId['actions-history'].textContent, /expired/);
+  for (const tick of page.panelTimers) await tick();
+  assert.equal(page.urls().filter(u => u === url).length, 2);
+});

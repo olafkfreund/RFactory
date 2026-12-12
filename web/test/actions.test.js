@@ -759,3 +759,47 @@ test('only the newest 100 approved-note results survive recovery and call rotati
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.manager.list().history.map(item => item.id), [...expected.slice(1), action.id]);
 });
+
+for (const state of ['rejected', 'expired']) {
+  test('an agreed note can be proposed again when journaling ' + state + ' fails', async () => {
+    const owner = 'owner@example.com';
+    let failures = 0;
+    const f = setup({ agreed: true, rebind: async () => ({ ...binding, writable: true }),
+      append: async row => {
+        if (row.state === state && !failures) { failures++; throw new Error('journal unavailable'); }
+      } });
+    await f.manager.recover();
+    let expire;
+    f.clock.setTimeout = fn => { expire = fn; return { unref() {} }; };
+    f.clock.clearTimeout = () => {};
+    const notes = require('../notes.js').createNotesManager({ actions: f.manager, record: f.record, redactor: makeRedactor([]),
+      roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: owner, RFACTORY_APPROVERS: owner }),
+      clock: { now: () => f.clock.now(), setTimeout, clearTimeout } });
+    const projectId = binding.projectId;
+    notes.startCall(1, { project: { id: projectId, repositories: binding.repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Check logs' }, { generation: 1 });
+    notes.endCall();
+    const list = () => notes.list(owner, projectId).sets[0];
+    const set = list();
+    assert.equal((await notes.approve(set.id, owner, set.hash, projectId)).status, 200);
+    const propose = () => notes.propose(set.id, set.notes[0].id, owner, { what: 'agreed_card' }, projectId);
+    assert.equal((await propose()).status, 202);
+    const [first] = f.manager.list().pending;
+    if (state === 'rejected') {
+      assert.equal((await f.manager.reject(first.id, owner, first.hash)).status, 200);
+    } else {
+      f.clock.t = Date.parse(first.expires_at);
+      expire();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(failures, 1);
+    assert.equal(list().proposals[0].state, state);
+    assert.equal(list().notes[0].can_propose_agreed_card, true);
+    assert.equal((await approve(f, first)).status, 409);
+    assert.equal((await propose()).status, 202);
+    const [next] = f.manager.list().pending;
+    assert.notEqual(next.id, first.id);
+    assert.equal(f.entries.at(-1).id, next.id);
+    assert.deepEqual(f.calls, []);
+  });
+}
