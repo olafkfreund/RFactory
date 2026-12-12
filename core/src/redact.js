@@ -2,7 +2,6 @@
 
 const PATTERNS = [
   /gh[pousr]_[A-Za-z0-9]{36,}/g,
-  /lin_api_[A-Za-z0-9]{20,}/g,
   /glpat-[A-Za-z0-9._-]{20,}/g,
   /github_pat_[A-Za-z0-9_]{22,}/g,
   /sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/g,
@@ -12,8 +11,11 @@ const PATTERNS = [
 ];
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
 const wrap = String.raw`(?:\r?\n[ \t]*)?`;
-const wrappedPat = (prefix, body) => prefix.split('').join(wrap) + '(?:' + wrap + body + '){20,}';
-const WRAPPED_PAT = new RegExp(wrappedPat('glpat-', '[A-Za-z0-9._-]') + '|' + wrappedPat('lin_api_', '[A-Za-z0-9]'), 'g');
+const WRAPPED_GITLAB = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20,}', 'g');
+const LINEAR_PREFIX = new RegExp('lin_api_'.split('').join(wrap), 'g');
+// Linear keys have 40 body characters. Keep longer same-line runs private too.
+const LINEAR_BODY = new RegExp('(?:' + wrap + '[A-Za-z0-9]){20,40}[A-Za-z0-9]*', 'y');
+const LINE_BREAK = /\r?\n[ \t]*/y;
 const KEY_VALUE = /(authorization|x-api-key|api[_-]?key|token|password)(\s*[:=]\s*)("[^"]+"|'[^']+'|\S+)/gi;
 const PWD_QUERIES = [
   /([?&]pwd=)[^&#\s"<>]+/gi, // the Zoom web client can leave apostrophes literal
@@ -202,11 +204,37 @@ function makeRedactor(secrets) {
   if (secrets.some((secret) => secret.length < 8)) throw new Error('secret-too-short');
   const values = [...secrets].sort((a, b) => b.length - a.length);
 
+  const linearKeys = values.filter(key => key.startsWith('lin_api_'));
+  function* linearSpans(input) {
+    // Scan prefixes independently: a candidate's body may overlap the next prefix.
+    for (const prefix of input.matchAll(LINEAR_PREFIX)) {
+      const body = prefix.index + prefix[0].length;
+      let end = body;
+      for (const key of linearKeys) {
+        let at = body, i = 8;
+        for (; i < key.length; i++) {
+          LINE_BREAK.lastIndex = at;
+          if (LINE_BREAK.test(input)) at = LINE_BREAK.lastIndex;
+          if (input[at] !== key[i]) break;
+          at++;
+        }
+        if (i === key.length) { end = at; break; }
+      }
+      if (end === body) {
+        LINEAR_BODY.lastIndex = body;
+        if (!LINEAR_BODY.test(input)) continue;
+        end = LINEAR_BODY.lastIndex;
+      }
+      yield [prefix.index, end];
+    }
+  }
+
   function redactString(input) {
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
+    for (const span of linearSpans(input)) spans.push(span);
     if (input.includes('\n')) {
-      for (const match of input.matchAll(WRAPPED_PAT)) spans.push([match.index, match.index + match[0].length]);
+      for (const match of input.matchAll(WRAPPED_GITLAB)) spans.push([match.index, match.index + match[0].length]);
     }
     for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
       spans.push([match.index, match.index + match[0].length]);
@@ -263,10 +291,12 @@ function makeRedactor(secrets) {
     }
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
     const pem = pemSpans(value, options.pemOpen ?? null).spans;
-    const spans = [...pem];
+    const linear = mergeSpans([...linearSpans(value)]);
+    const linearEnds = new Set(linear.map(([, end]) => end));
+    const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
-    for (const pattern of [...PATTERNS, WRAPPED_PAT, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+    for (const pattern of [...PATTERNS, WRAPPED_GITLAB, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;
@@ -291,6 +321,7 @@ function makeRedactor(secrets) {
     // every rule also runs on the window with each join closed (other breaks kept as \n), so a match can span any number of joined lines
     let joined = '';
     const segments = []; // [start in joined, start in value, length]
+    const patBoundaries = [];
     const joinPoints = []; // offsets in joined where a break was closed
     for (let i = 0; i < lines.length; i++) {
       const text = content(i);
@@ -298,6 +329,7 @@ function makeRedactor(secrets) {
       if (i > 0 && joins(i - 1)) joinPoints.push(joined.length);
       segments.push([joined.length, offsets[i] + from, text.length - from]);
       joined += text.slice(from);
+      if (joins(i) && linearEnds.has(offsets[i] + text.length)) patBoundaries.push(joined.length);
       if (!joins(i) && i + 1 < lines.length) joined += '\n';
     }
     const after = (list, at) => { // first entry of a sorted list greater than `at`, or Infinity
@@ -336,11 +368,20 @@ function makeRedactor(secrets) {
         const point = before(end);
         return rule.min && point > start && point - start >= rule.min ? point : null;
       };
+      // Keep hex/base64 heuristics from gluing a completed PAT to the following line.
+      // The last character is already redacted. Masking it here keeps joined offsets intact.
+      let opaqueView = '', previous = 0;
+      for (const end of patBoundaries) {
+        opaqueView += joined.slice(previous, end - 1) + ' ';
+        previous = end;
+      }
+      opaqueView += joined.slice(previous);
       for (const rule of JOINED_RULES) {
+        const view = rule.min === 40 ? opaqueView : joined;
         rule.re.lastIndex = 0;
         const matched = []; // this rule's matches, in order: a join inside one needs no second try
         let found;
-        while ((found = rule.re.exec(joined)) !== null) {
+        while ((found = rule.re.exec(view)) !== null) {
           const end = take(rule, found.index, found.index + found[0].length);
           if (end === null) { rule.re.lastIndex = found.index + 1; continue; }
           matched.push([found.index, found.index + found[0].length]);
@@ -354,7 +395,7 @@ function makeRedactor(secrets) {
           if (point < reach) continue; // inside a match of this rule: tried already
           if (!word(joined.charCodeAt(point - 1)) && !base64(joined.charCodeAt(point - 1))) continue; // a real edge: `re` saw it
           rule.join.lastIndex = point;
-          const again = rule.join.exec(joined);
+          const again = rule.join.exec(view);
           if (!again) continue;
           const end = take(rule, point, point + again[0].length);
           if (end === null) continue; // rejected: a later join inside it may still start a token
@@ -397,7 +438,7 @@ function makeRedactor(secrets) {
 
     // span extension: a span reaching the end of a wrap-length line also covers the next line's leading token run
     const ends = new Set();
-    for (const [, end] of spans.slice(pem.length)) if (lineEnds.has(end)) ends.add(end);
+    for (const [, end] of spans.slice(pem.length)) if (lineEnds.has(end) && !linearEnds.has(end)) ends.add(end);
     for (let i = 0; i + 1 < lines.length; i++) {
       const text = content(i);
       if (text.length < WRAP_MIN || !ends.has(offsets[i] + text.length)) continue;
@@ -407,7 +448,7 @@ function makeRedactor(secrets) {
       if (!head) continue;
       const end = offsets[i + 1] + indent + head[0].length;
       add(offsets[i + 1] + indent, end);
-      if (end === offsets[i + 1] + next.length) ends.add(end);
+      if (end === offsets[i + 1] + next.length && !linearEnds.has(end)) ends.add(end);
     }
     const merged = mergeSpans(spans);
     let lineStart = 0;

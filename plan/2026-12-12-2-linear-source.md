@@ -111,6 +111,8 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 - Diff review found that `logSafeWindow` exposed Linear PAT fragments split across short lines. Step 1 now applies the wrapped PAT matcher to log-window spans. Regression tests cover splits after `lin_`, after `lin_api_` and within the key body, preserving line breaks and indentation.
 - Step 2 fixture replay now includes an issue without `state` and an issue with an empty `state` object. Both produce `unknown` and an empty `source_state`.
 
+- Re-review found that overlapping wrapped Linear PAT matches could expose the second key and could consume subsequent diagnostic lines. Step 1 now scans every Linear prefix, uses the exact registered key length when available and bounds unregistered matches across line breaks to the 40-character body. Regression tests exercise adjacent keys and diagnostic preservation in both model text and log windows.
+
 ## Evidence
 
 Pending implementation.

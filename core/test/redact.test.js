@@ -476,3 +476,27 @@ for (const split of [4, 8, 23]) test('registered Linear PAT split across short l
   const lines = ['key ' + key.slice(0, split), '  ' + key.slice(split) + ' end'];
   assert.deepEqual(r.logSafeWindow(lines), ['key [redacted]', '  [redacted] end']);
 });
+
+for (const registered of [true, false]) {
+  test('adjacent wrapped Linear keys are both redacted, registered=' + registered, () => {
+    const first = 'lin_api_' + 'a1B2'.repeat(8);
+    const next = 'lin_api_' + 'z9Y8'.repeat(10);
+    const r = makeRedactor(registered ? [first, next] : []);
+    const lines = [first, 'lin_', next.slice(4)];
+    assert.deepEqual(r.logSafeWindow(lines), lines.map(() => '[redacted]'));
+    assert.match(r.logSafe(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+  });
+
+  test('diagnostic lines survive a wrapped Linear key, registered=' + registered, () => {
+    const diagnostics = ['ERROR', 'retrying', 'connected'];
+    for (const size of registered ? [25, 40, 55] : [40]) {
+      const key = 'lin_api_' + 'a'.repeat(size);
+      const r = makeRedactor(registered ? [key] : []);
+      for (const split of [4, 18]) {
+        const lines = [key.slice(0, split), key.slice(split), ...diagnostics];
+        assert.deepEqual(r.logSafeWindow(lines), ['[redacted]', '[redacted]', ...diagnostics]);
+        assert.equal(r.logSafe(lines.join('\n')), ['[redacted]', ...diagnostics].join('\n'));
+      }
+    }
+  });
+}
