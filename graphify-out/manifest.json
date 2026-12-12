@@ -156,9 +156,9 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797056060.145375,
-    "seen": 1797056872.43075,
-    "ast_hash": "f54ea79c7063d020c1333c006a2a7a50",
+    "mtime": 1797057270.230616,
+    "seen": 1797057567.8441432,
+    "ast_hash": "0053c2999ac9cf1977bb893ee8ea08ea",
     "semantic_hash": ""
   },
   "core/src/share/board.js": {
@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1797054955.8663392,
-    "seen": 1797056872.4307537,
-    "ast_hash": "ebfb43d62f4f48cd1c737ac177e1b8ac",
+    "mtime": 1797057188.1741266,
+    "seen": 1797057567.8441482,
+    "ast_hash": "2424b604961a75d32e120ff0acd832de",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
@@ -306,9 +306,9 @@
     "semantic_hash": "f4d3808ed1f9824f4674abe3a2c5a141"
   },
   "core/test/scope.test.js": {
-    "mtime": 1797056044.9411108,
-    "seen": 1797056872.430836,
-    "ast_hash": "4d990251864c8f3c94277c95f8512a5f",
+    "mtime": 1797057262.1495142,
+    "seen": 1797057567.8442433,
+    "ast_hash": "6ccd97742bbc33707a40c9a0a4ad46ac",
     "semantic_hash": ""
   },
   "core/test/speech.test.js": {
@@ -360,9 +360,9 @@
     "semantic_hash": "2514d375c6d86e5f406b07a0f569d8fa"
   },
   "deploy/pod.sh": {
-    "mtime": 1797056566.088762,
-    "seen": 1797056872.430869,
-    "ast_hash": "f916f75d80a309a63655b7cd833bffbf",
+    "mtime": 1797057188.17387,
+    "seen": 1797057567.8442805,
+    "ast_hash": "d4ddcdd1ebd02ba889facead057801d0",
     "semantic_hash": ""
   },
   "deploy/source-guard.sh": {
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797056162.1542072,
-    "seen": 1797056872.4310164,
-    "ast_hash": "4215a5514fa6d0e9c4ff61fbb58973f6",
+    "mtime": 1797057188.1742947,
+    "seen": 1797057567.844458,
+    "ast_hash": "7a363ec264cded1f0c626bd45416c50c",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -870,15 +870,15 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1797056103.2880008,
-    "seen": 1797056872.4311686,
-    "ast_hash": "a34361a72564138e08e0ed8ec43c97a3",
+    "mtime": 1797057143.972196,
+    "seen": 1797057567.84467,
+    "ast_hash": "b143f3d7332fb3d40f366e70019984b2",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797056551.9345849,
-    "seen": 1797056872.4311748,
-    "ast_hash": "9a91f7e8b7808edba448ac34de63609f",
+    "mtime": 1797057188.173563,
+    "seen": 1797057567.8446772,
+    "ast_hash": "238690eafbdb7a1cf09d8972f7b2ce6c",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -906,9 +906,9 @@
     "semantic_hash": "c3a943eb0f1256ade51d1416d1562c71"
   },
   "web/test/pod.test.js": {
-    "mtime": 1797056572.0738368,
-    "seen": 1797056872.4311974,
-    "ast_hash": "604dee17dbf30aa75cf516d3759ea5e1",
+    "mtime": 1797057143.9730043,
+    "seen": 1797057567.8447018,
+    "ast_hash": "7ccbc306a7de40c61dc9da3fce875c79",
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
@@ -1476,15 +1476,15 @@
     "semantic_hash": ""
   },
   "deploy/k8s/bootstrap-secrets.sh": {
-    "mtime": 1797056582.068962,
-    "seen": 1797056872.4308603,
-    "ast_hash": "588b9c249c3f56e7ce56d55fd138ddea",
+    "mtime": 1797057188.173997,
+    "seen": 1797057567.8442712,
+    "ast_hash": "9971ed15b906b36e9d5f44d720c5bd35",
     "semantic_hash": ""
   },
   "deploy/k8s/bootstrap-secrets.test.sh": {
-    "mtime": 1797056587.576031,
-    "seen": 1797056872.4308624,
-    "ast_hash": "0a56d492acff2550b9719b38eaa8ffb1",
+    "mtime": 1797057156.7190495,
+    "seen": 1797057567.8442733,
+    "ast_hash": "8f583c4dce3fbba4831d0f45287969c5",
     "semantic_hash": ""
   },
   "web/investigations.js": {
@@ -3564,15 +3564,15 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-22-elevated-slice2.md": {
-    "mtime": 1797055986.796391,
-    "seen": 1797056872.431659,
-    "ast_hash": "9438e44de36cc0f587e860279ab1c52a",
+    "mtime": 1797057557.0860298,
+    "seen": 1797057567.8452213,
+    "ast_hash": "f1b578dd074194678d7010df4ebe597f",
     "semantic_hash": ""
   },
   "spec/2026-12-12-22-elevated-slice2.md": {
-    "mtime": 1797055986.780566,
-    "seen": 1797056872.4317412,
-    "ast_hash": "46a3aa5a5866e4e1b631602e560fc111",
+    "mtime": 1797057540.4144158,
+    "seen": 1797057567.8453162,
+    "ast_hash": "d23878eb9f011f998f6f1d946b8cd2ee",
     "semantic_hash": ""
   }
 }

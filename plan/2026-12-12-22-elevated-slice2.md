@@ -137,7 +137,10 @@ bash deploy/k8s/bootstrap-secrets.test.sh
 
 ## Evidence
 
-None yet.
+- 1 red: scope 23/26 → green 26/26. 2 red: actions+grants 42/60 → green 60/60. 3 red: call+server 181/186 → green 186/186 (Codex run 77c9bc62; lead rerun of both full suites: 906 passed, 0 failed).
+- 4: both full suites 908 passed, 0 failed (lead rerun).
+- Review fixes: both full suites 910 passed, 0 failed; `bash deploy/k8s/bootstrap-secrets.test.sh` passed (lead rerun).
+- Live: not run (post-merge lead step, owner's OK).
 
 ## Review triage
 
