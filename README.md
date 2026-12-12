@@ -151,7 +151,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 - Edit the deployment's scope in `scope.cluster.json` in the same configuration directory.
 - To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). Use `--baseline` before a policy change.
 - To re-seed the shared Claude login, follow `docs/secrets-management.md` in the `factory-gitops` repository, then restart RFactory.
-- `deploy/pod.sh` is for development only.
+- `deploy/pod.sh` is for development only. The old p620 pod's images and its `rfactory-actions` volume were gone by the 2026-12-12 cleanup day (#37), so no proof build was run. To start the local pod again, rebuild its images first, and expect an empty records volume. The local pod has not been started since the cleanup.
 
 ## Agents (MCP)
 
