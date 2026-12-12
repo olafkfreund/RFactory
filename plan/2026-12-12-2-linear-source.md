@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2
 spec: spec/2026-12-12-2-linear-source.md
 coders:
