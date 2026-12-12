@@ -13,7 +13,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Feature | What it does | Status | Live / known faults | Issue |
 |---|---|---|---|---|
 | Standup (text and voice) | Builds a standup from the board on the web page (`POST /api/standup`). Factory speaks the headline in a call. | shipped | — | #5, #8 |
-| Review and board-backed standup | Provides `GET /api/review` and `GET /api/review/<card_key>`, plus board-only standup without AI. | partly shipped (slice 1) | Stage results can match another card with the same correlation key until olafkfreund/CFactory#583 is fixed. | #28 |
+| Review and board-backed standup | Provides `GET /api/review` and `GET /api/review/<card_key>`, plus board-only standup without AI. In a call, “Factory, what's next?” speaks up to three ready cards from the project standup without an AI call. | partly shipped (slice 1) | Stage results can match another card with the same correlation key until olafkfreund/CFactory#583 is fixed. | #28 |
 | In-call read-only lookups | Looks up information in CFactory and configured GitHub repositories. A project can approve Claude and OpenAI answer models and offer a choice when a call starts. Write actions are a later slice. | partly shipped (read-only lookups and provider choice) | CFactory reads were verified live (#51). GitHub reads and provider choice still need live verification. | #51 |
 | Project-aware calls | Binds the call and page (`/p/<slug>` or the project picker) to an allowed CFactory project. GitHub reads use the individual repositories in that project. Shares, actions, and investigations stay within the project. | partly shipped (slices A and B) | Slice B GitHub reads are still unverified live because no GitHub token was deployed. | #52 |
 | Approved actions | Factory proposes board changes in a call. RFactory applies them only after an approver approves them on the page. | shipped | — | #10 |
@@ -46,6 +46,7 @@ RFactory reads the configured project's cards from CFactory, read-only. A card c
 - **unknown**: any other status, shown as it is.
 
 In a call Factory speaks a two- or three-sentence headline built from the counts. The page shows the full lists.
+Say “Factory, what's next?” to hear up to three ready cards from the project standup, in board order, without an AI call.
 
 **Freshness.** Issue data is `current`, `stale` or `unavailable`, from CFactory's sync state for the configured repository. A stale or failed read is reported as such, never as a gap.
 

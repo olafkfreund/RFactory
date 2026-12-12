@@ -446,6 +446,33 @@ test('routing order: leave, action, standup, question', () => {
   }
 });
 
+test('what’s next routes only when it is the whole addressed request', () => {
+  for (const [text, kind] of [
+    ["what's next?", 'next'], ['what’s next', 'next'], ['what is next?', 'next'],
+    ["please, what's next?", 'next'], ["what's next, please.", 'next'],
+    ["what's next on FCT-1?", 'question'], ["what's next in alpha-service?", 'question'],
+    ['what should we plan next?', 'question'], ["ask OpenAI: what's next?", 'question'],
+    ["second opinion on what's next?", 'question'],
+  ]) {
+    const { clock, addressed, heard } = setup();
+    heard('a', `Factory, ${text}`);
+    clock.tick(1500);
+    assert.deepEqual(addressed.map((item) => item.kind), [kind], text);
+  }
+});
+
+test('what’s next keeps caption order with a standup or question', () => {
+  for (const [text, kinds] of [
+    ["Factory, what's next? Factory, stand up.", ['next', 'standup']],
+    ["Factory, what is slow? Factory, what's next?", ['question', 'next']],
+  ]) {
+    const { clock, addressed, heard } = setup();
+    heard('a', text);
+    clock.tick(1500);
+    assert.deepEqual(addressed.map((item) => item.kind), kinds, text);
+  }
+});
+
 test('share: natural board and screen requests route after leave and before action', () => {
   const kinds = {
     'show the board': 'share',

@@ -60,6 +60,7 @@ The examples use the fictional repository `alpha-service` and card `ALPHA-12`.
 Say “Hey Factory, give us the standup.”
 
 Factory speaks a short headline from the project's board. The page shows the full lists. Use **Refresh** for a fresh standup without speaking in the call.
+Say “Hey Factory, what's next?” and Factory speaks up to three ready cards in board order without calling a model.
 
 ### Read-only lookup
 
