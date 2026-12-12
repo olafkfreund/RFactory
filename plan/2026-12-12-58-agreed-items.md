@@ -110,7 +110,15 @@ Remove the paired opt-in or set the scope flag false and the environment switch 
 
 ## Evidence
 
-Pending implementation.
+Lead-run, 2026-12-12 (red = the previous commit's sources with the new tests; green = the commit).
+
+- 1-4: changed suites 9 failed on the approved-plan sources, 447 passed at dc33c87; both full suites 1134 passed, 0 failed.
+- Diff review fixes (b7deb22): 3 failed, then 192 passed; full 1136 passed.
+- Coverage tests (9437459): 193 passed against the existing code; full 1137 passed.
+- Re-review fixes: 3479e1c 3 failed then 106 passed (full 1140); 43a5c3c 2 failed then 44 passed (full 1141); ff21632 2 failed then 45 passed (full 1142); 4acea35 2 failed then 46 passed (full 1143, 0 failed, 2 skipped without Chromium).
+- 5: `CHROMIUM_BIN=<chromium> RFACTORY_REQUIRE_BROWSER=1 node --test web/test/meeting-browser.test.js` → 2 passed, 0 skipped (note approval and staging send no writes; the Actions click sends one).
+- `bash -n deploy/pod.sh` passed; `graphify update .` refreshed `graphify-out/**`.
+- Not checked: a credential-backed CFactory write on the deployed page (the switch stays off by default).
 
 ## Review triage
 
@@ -119,3 +127,11 @@ Pending implementation.
 - codex r1 F2 stale note approvals and a retained hash after failed save needed route coverage => fixed (step 3 and O1)
 - codex r1 F3 card redaction and model-free staging needed explicit coverage => fixed (step 3 and O1)
 - codex r1 F4 the Chromium check could skip => fixed (step 5)
+
+Lead triage of the diff reviews:
+
+- codex diff r1: P2 page hash didn't bind the exact title; P2 unbounded history; P2 polling when disabled; P2 missing Chromium case => fixed in b7deb22.
+- agy diff r1 (plan mode): NOT READY for the missing step 5; medium coverage gaps (rejection, non-approver 403, extra body fields, stale-row reconciliation) => tests added in 9437459; low polling note => fixed in b7deb22.
+- codex diff r2: P2 journal failure stranded a proposal; P2 polling stopped with a pending card => fixed in 3479e1c.
+- codex diff r3-r5: polling edge cases mid-dispatch and at the deadline => fixed in 43a5c3c, ff21632, 4acea35.
+- Opus diff review (team-58, run 2f51af32): no P1/P2. Below threshold, not fixed here: other open tabs can miss a result whose write runs past the deadline (same as before this change); a cached "0 min left" label after the deadline (buttons hidden, server refuses); multi-card and overlapping-reply cases covered by reading only.
