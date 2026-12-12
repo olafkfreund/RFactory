@@ -7,14 +7,10 @@
 //                                        code, then, on 101, hold the stream until killed and print "closed" when the runner ends it
 //   node liveview.js page <pageurl>      load the noVNC page in headless Chrome ($VERIFY_CHROME); print "frame" or "noframe: <why>"
 // The session cookie (name=value) is read from $LV_COOKIE (not argv), goes in a cookie header and is never printed.
-const [mode, url] = process.argv.slice(2);
-const cookie = process.env.LV_COOKIE;
-if (!mode || !url) { console.error('usage: liveview.js open|hold|key|vnc|page <url>'); process.exit(2); }
-
-const headers = cookie ? { cookie } : {};
+const { parseCookies } = require('./origin.js');
 const out = (s) => process.stdout.write(`${s}\n`);
 
-function connect() {
+function connect(url, headers) {
   const ws = new WebSocket(url, { headers });
   ws.binaryType = 'arraybuffer';
   return ws;
@@ -40,27 +36,34 @@ function handshake(ws) {
   });
 }
 
+async function runPage(url, { cookie, chromium, executablePath }) {
+  const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
+  try {
+    const context = await browser.newContext();
+    if (cookie) {
+      const cookies = parseCookies(cookie, url);
+      try { await context.addCookies(cookies); } catch { throw new Error('could not install session cookies'); }
+    }
+    const page = await context.newPage();
+    await page.goto(url, { timeout: 30000 });
+    // noVNC draws into a canvas; a frame is a canvas with at least one non-black pixel
+    await page.waitForFunction(() => [...document.querySelectorAll('canvas')].some((c) => {
+      if (!c.width || !c.height) return false;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i] || d[i + 1] || d[i + 2]) return true;
+      return false;
+    }), null, { timeout: 30000 });
+    out('frame');
+  } catch (e) { out(`noframe: ${e.message.split('\n')[0]}`); } finally { await browser.close(); }
+}
+
 async function main() {
-  if (mode === 'page') {
-    const { chromium } = require('playwright-core');
-    const browser = await chromium.launch({ executablePath: process.env.VERIFY_CHROME, headless: true, args: ['--no-sandbox'] });
-    try {
-      const context = await browser.newContext();
-      const [name, ...value] = (cookie || '=').split('=');
-      if (name) await context.addCookies([{ name, value: value.join('='), url }]); // the page's own WebSocket sends it too
-      const page = await context.newPage();
-      await page.goto(url, { timeout: 30000 });
-      // noVNC draws into a canvas; a frame is a canvas with at least one non-black pixel
-      await page.waitForFunction(() => [...document.querySelectorAll('canvas')].some((c) => {
-        if (!c.width || !c.height) return false;
-        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-        for (let i = 0; i < d.length; i += 4) if (d[i] || d[i + 1] || d[i + 2]) return true;
-        return false;
-      }), null, { timeout: 30000 });
-      out('frame');
-    } catch (e) { out(`noframe: ${e.message.split('\n')[0]}`); } finally { await browser.close(); }
-    return;
-  }
+  const [mode, url] = process.argv.slice(2);
+  const cookie = process.env.LV_COOKIE;
+  if (!mode || !url) { console.error('usage: liveview.js open|hold|key|vnc|page <url>'); process.exit(2); }
+
+  const headers = cookie ? { cookie } : {};
+  if (mode === 'page') return runPage(url, { cookie, chromium: require('playwright-core').chromium, executablePath: process.env.VERIFY_CHROME });
   if (mode === 'vnc') {
     const { request } = require('node:https');
     const { readFileSync } = require('node:fs');
@@ -73,7 +76,7 @@ async function main() {
     req.end();
     return;
   }
-  const ws = connect();
+  const ws = connect(url, headers);
   if (mode === 'open') {
     const t = setTimeout(() => { out('silent'); process.exit(0); }, 10000); // accepted but no bytes: not a refusal
     ws.onmessage = () => { clearTimeout(t); out('open'); process.exit(0); };
@@ -94,4 +97,5 @@ async function main() {
     process.exit(0);
   } else { console.error('unknown mode'); process.exit(2); }
 }
-main().catch((e) => { out(`error: ${e.message}`); process.exit(1); });
+module.exports = { runPage };
+if (require.main === module) main().catch((e) => { out(`error: ${e.message}`); process.exit(1); });

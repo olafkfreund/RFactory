@@ -19,8 +19,14 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
+if [[ -v VERIFY_POD_SERVER_URL ]]; then
+  VERIFY_POD_SERVER_URL=$(require_loopback_origin "$VERIFY_POD_SERVER_URL") || die "VERIFY_POD_SERVER_URL requires a loopback origin"
+fi
+valid_cookie "${VERIFY_APPROVER_COOKIE:-}" || die "invalid VERIFY_APPROVER_COOKIE"
 need_kube; need_cmds curl jq grep
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_MEET_LINK
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_MEET_LINK
 export WEB_MAX=${WEB_MAX:-180} # POST /api/call, a request and an approve can take over 60 s under load
 EV=$(mktemp)
 TEVS=() # the Teams halves' event files
@@ -29,7 +35,7 @@ extra_cleanup() { [ -z "${EVPID:-}" ] || kill "$EVPID" 2>/dev/null || true; rm -
 # the bot joins from a desktop VM: POST /api/call, then a new desktop in our scope and the call's `in-call` state
 real_ids() { api list | jq -r '.desktops[] | select(.spare | not) | .desktop_id'; } # a warm spare is not the call's VM
 before=$(real_ids)
-printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -sSN -H @- "${VERIFY_SERVER_URL%/}/api/call/events" >"$EV" 2>"$EV.err" &
+printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff -sSN -H @- "${VERIFY_SERVER_URL%/}/api/call/events" >"$EV" 2>"$EV.err" &
 EVPID=$!
 r=$(approver POST /api/call "$(jq -nc --arg l "$VERIFY_MEET_LINK" '{link:$l}')") || true
 [ "$(jq -r '.ok // false' <<<"$r" 2>/dev/null)" = true ] || die "POST /api/call: $r"
@@ -72,10 +78,10 @@ if [ -z "$left" ]; then pass e2e-nothing-left; else fail e2e-nothing-left "left 
 teams_call() {
   local name=$1 base=$2 ev new t=$SECONDS r left
   new=; ev=$(mktemp); TEVS+=("$ev")
-  printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -sSN -H @- "${base%/}/api/call/events" >"$ev" 2>/dev/null &
+  printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -q --globoff -sSN -H @- "${base%/}/api/call/events" >"$ev" 2>/dev/null &
   EVPID=$!
   before=$(real_ids)
-  r=$(WEB_BASE=$base approver POST /api/call "$(jq -nc --arg l "$VERIFY_TEAMS_LINK" '{link:$l}')") || true
+  r=$(VERIFY_SERVER_URL="$base" approver POST /api/call "$(jq -nc --arg l "$VERIFY_TEAMS_LINK" '{link:$l}')") || true
   if [ "$(jq -r '.ok // false' <<<"$r" 2>/dev/null)" != true ]; then fail "e2e-teams-$name-joins" "POST /api/call: $r"; kill "$EVPID" 2>/dev/null || true; return; fi
   until grep -q '"state":"in-call"' "$ev" || [ $SECONDS -ge $((t + ${VERIFY_JOIN_WAIT:-240})) ]; do sleep 2; done
   new=$(real_ids | grep -vxF -f <(printf '%s\n' "$before") | head -1 || true)
@@ -87,7 +93,7 @@ teams_call() {
   else
     pass "e2e-teams-$name-joins"
     owner_confirm "e2e-teams-$name-answers" "In the Teams meeting say 'Factory, what is two plus two?'. Do you HEAR the bot answer aloud, and is its name marked as an AI?"
-    WEB_BASE=$base approver DELETE /api/call >/dev/null || true
+    VERIFY_SERVER_URL="$base" approver DELETE /api/call >/dev/null || true
     owner_confirm "e2e-teams-$name-leaves" "Has the bot left the Teams meeting?"
   fi
   kill "$EVPID" 2>/dev/null || true; EVPID=

@@ -137,7 +137,7 @@ function readiness({ refused = false, markStopped = true, live = false, leftAfte
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
   fs.mkdirSync(path.join(dir, 'bot/node_modules/@vibeconferencing/calls'), { recursive: true });
-  for (const name of ['readiness.sh', 'fixtures']) fs.symlinkSync(path.join(__dirname, name), path.join(verify, name));
+  for (const name of ['readiness.sh', 'fixtures', 'origin.js']) fs.symlinkSync(path.join(__dirname, name), path.join(verify, name));
   fs.writeFileSync(path.join(verify, 'lib.sh'), `${read('lib.sh')}
 owner_confirm() {
   echo "$1 $2"
@@ -155,18 +155,20 @@ cat >/dev/null
 method= path= body=
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    -o) shift; output=$1 ;;
     -X) shift; method=$1 ;;
     --data) shift; body=$1 ;;
     --max-time) shift; max=$1 ;;
-    http://dummy/*) path=$1 ;;
+    http://127.0.0.1:18080/*) path=$1 ;;
   esac
   shift
 done
 case "$path" in *'/api/call/status') route=status ;; *'/api/call') route=call ;; *) route=other ;; esac
 printf '%s %s %s\n' "$method" "$route" "$body" >> '${dir}/calls.log'
+code=200
 case "$method $route" in
   'POST call')
-    ${refused ? "echo '{\"error\":\"busy\"}'" : `rm -f '${dir}/stopped'; printf '%s' "$body" | jq -r .listen > '${dir}/mode'; echo '{"ok":true}'`} ;;
+    ${refused ? "code=409; echo '{\"error\":\"busy\"}'" : `rm -f '${dir}/stopped'; printf '%s' "$body" | jq -r .listen > '${dir}/mode'; echo '{"ok":true}'`} ;;
   'DELETE call')
     echo "delete max $max" >> '${dir}/calls.log'
     sleep ${deleteDelay}
@@ -178,10 +180,12 @@ case "$method $route" in
       sleep ${statusDelay}
       echo '{"running":false,"starting":false,"generation":7}'
     else echo '{"running":true,"starting":false,"generation":7,"project":{"id":"dummy-project"}}'; fi ;;
-esac
+esac > "$output"
+echo "$code"
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh
 case "$1" in
+  */origin.js) exec "${process.execPath}" "$@" ;;
   */callevents.js)
     echo reader >> '${dir}/calls.log'
     if [ '${live}' = false ]; then echo 'stream closed: idle' >&2; exit 3; fi
@@ -219,7 +223,7 @@ esac
 `, { mode: 0o755 });
   try {
     const r = spawnSync(path.join(verify, 'readiness.sh'), [], {
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VERIFY_SERVER_URL: 'http://dummy',
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VERIFY_SERVER_URL: 'http://127.0.0.1:18080',
         VERIFY_APPROVER_COOKIE: 'dummy-cookie', VERIFY_MEET_LINK: 'dummy-link', VERIFY_PROJECT_ID: 'dummy-project',
         CHROME_PATH: chrome, TMPDIR: dir, VERIFY_JOIN_WAIT: '3', VERIFY_ANSWER_WAIT: '2', VERIFY_TURN_WAIT: '3',
         VERIFY_SETTLE: '0', VERIFY_STOP_WAIT: String(stopWait), VERIFY_CONFIRM_DIR: '' }, encoding: 'utf8', timeout: 15000,
@@ -503,4 +507,244 @@ test('profiles.sh keeps the expiring profile\'s desktop in use', () => {
 
 test('liveview.sh bounds the second-viewer check with a timeout', () => {
   assert.match(read('liveview.sh'), /second=\$\(timeout 6 node "\$LV" vnc/);
+});
+
+function fixtureDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-signin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+for (const origin of ['', 'http://rfactory.example.test', 'https://example.test/./']) {
+  test('callevents validates origin before fetch: ' + (origin || 'default'), (t) => {
+    const dir = fixtureDir(t);
+    const fake = path.join(dir, 'fetch.js');
+    fs.writeFileSync(fake, "global.fetch = async url => { console.log(url); throw Error('recorded fetch'); };");
+    const r = spawnSync(process.execPath, ['-r', fake, path.join(__dirname, 'callevents.js'), 'p1'], {
+      env: { HOME: dir, VERIFY_APPROVER_COOKIE: 'c=1', ...(origin && { VERIFY_SERVER_URL: origin }) }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout.trim(), origin ? '' : 'https://rfactory.freundcloud.org.uk/api/call/events?project=p1');
+  });
+}
+
+test('liveview loads without CLI startup', () => {
+  const r = spawnSync(process.execPath, ['-e', "require('./liveview')"], { cwd: __dirname });
+  assert.equal(r.status, 0);
+});
+
+test('page installs each cookie chunk before navigation', (t) => {
+  const dir = fixtureDir(t);
+  const pkg = path.join(dir, 'node_modules/playwright-core');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'liveview.js'), path.join(dir, 'liveview.js'));
+  if (fs.existsSync(path.join(__dirname, 'origin.js'))) fs.copyFileSync(path.join(__dirname, 'origin.js'), path.join(dir, 'origin.js'));
+  fs.writeFileSync(path.join(pkg, 'index.js'), `exports.chromium = { launch: async () => ({
+    close() {}, newContext: async () => ({
+      addCookies(cookies) { console.log(JSON.stringify(cookies)); },
+      newPage: async () => ({ goto() { console.log('goto'); }, waitForFunction() {} })
+    })
+  }) }`);
+  const url = 'https://example.test/desktop.html?desktop_id=d1';
+  const r = spawnSync(process.execPath, ['liveview.js', 'page', url], { cwd: dir,
+    env: { HOME: dir, LV_COOKIE: '_oauth2_proxy_0=a==; _oauth2_proxy_1=b==' }, encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.stdout.trim().split('\n'), [JSON.stringify([
+    { name: '_oauth2_proxy_0', value: 'a==', url }, { name: '_oauth2_proxy_1', value: 'b==', url },
+  ]), 'goto', 'frame']);
+});
+
+function guardRun(t, script, vars) {
+  const dir = fixtureDir(t);
+  const verify = path.join(dir, 'desktop/verify');
+  fs.mkdirSync(verify, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'deploy'));
+  for (const file of [script + '.sh', 'origin.js', 'lib.sh']) fs.copyFileSync(path.join(__dirname, file), path.join(verify, file));
+  for (const cmd of ['curl', 'kubectl', 'nix', 'nix-store', 'podman', 'docker', 'deploy/source-guard.sh']) {
+    fs.writeFileSync(path.join(dir, cmd), '#!/bin/sh\nbasename "$0" >> "$HOME/calls"\nexit 97\n', { mode: 0o755 });
+  }
+  const env = { HOME: dir, TMPDIR: dir, PATH: dir + ':' + process.env.PATH };
+  for (const key of ['CERT', 'KEY', 'CA', 'APPROVER_COOKIE', 'FIXTURE_URL', 'FIXTURE_CTL', 'OTHER_SCOPE', 'MEET_LINK']) env['VERIFY_' + key] = 'dummy';
+  const r = spawnSync('bash', [path.join(verify, script + '.sh')], { env: { ...env, ...vars }, encoding: 'utf8', timeout: 3000 });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(fs.existsSync(path.join(dir, 'calls')) ? fs.readFileSync(path.join(dir, 'calls'), 'utf8') : '', '');
+  return r.stdout + r.stderr;
+}
+
+for (const script of ['liveview', 'secrets', 'e2e', 'handover', 'profiles', 'share']) {
+  test(script + ' enforces loopback before side effects', t => {
+    assert.match(guardRun(t, script, { VERIFY_SERVER_URL: 'https://rfactory.example.test' }), /VERIFY_SERVER_URL.*loopback/);
+    assert.match(guardRun(t, script, {}), /set VERIFY_SERVER_URL/);
+  });
+}
+
+for (const code of [200, 302, 401, 403, 404, 500]) {
+  test('web returns HTTP status ' + code, t => {
+    const dir = fixtureDir(t);
+    fs.writeFileSync(path.join(dir, 'curl'), `#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/args"
+cat > "$HOME/header"
+echo ${code}
+`, { mode: 0o755 });
+    const r = spawnSync('bash', ['-c', '. "$1"; curl() { "$HOME/curl" "$@"; }; web GET /api/config', '_', LIB], {
+      env: { HOME: dir, PATH: dir + ':' + process.env.PATH, VERIFY_SERVER_URL: 'http://localhost', WEB_COOKIE: 'c=dummy' },
+    });
+    assert.equal(r.status, code === 200 ? 0 : 22);
+    const args = fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n');
+    assert.equal(args[0], '-q');
+    assert.ok(args.includes('--globoff') && !args.includes('-L') && !args.join('').includes('dummy'));
+    assert.equal(fs.readFileSync(path.join(dir, 'header'), 'utf8'), 'cookie: c=dummy\n');
+  });
+}
+
+test('shell and Node agree on canonical and invalid origins', () => {
+  const { parseOrigin, DEFAULT_CLUSTER_ORIGIN } = require('./origin');
+  const bad = ['', ' https://host', 'https://ho st', 'https://host\r', 'https://host\n', 'https://ho\x01st',
+    'https://host\\', 'https://host?', 'https://host#x', 'https://a@host', 'https://h{a,b}', 'https://[a-z]',
+    'ftp://host', '//host', 'https://host/foo', 'https://host/./', 'https://host//', 'https://host:', 'https://host:65536',
+    'https://host:0', 'https://host:abc', 'http://rfactory.freundcloud.org.uk'];
+  for (const host of ['127.1', '0177.0.0.1', '0x7f000001', '2130706433', '[::ffff:127.0.0.1]', '127.0.0.2']) {
+    for (const scheme of ['http', 'https']) bad.push(scheme + '://' + host + ':4180');
+  }
+  const good = [DEFAULT_CLUSTER_ORIGIN, DEFAULT_CLUSTER_ORIGIN + '/', 'http://127.0.0.1:4180', 'http://localhost:4180',
+    'http://[::1]:4180', 'https://EXAMPLE.test:443/'];
+  for (const raw of [...bad, ...good]) {
+    const r = spawnSync('bash', ['-c', '. "$1"; verify_origin -- "$2"', '_', LIB, raw], { encoding: 'utf8' });
+    if (bad.includes(raw)) {
+      assert.throws(() => parseOrigin(raw), Error, raw);
+      assert.equal(r.status, 2, raw);
+    } else {
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), parseOrigin(raw));
+      assert.equal(parseOrigin(raw), new URL(raw).origin);
+    }
+  }
+  for (const value of [null, undefined, 42]) assert.throws(() => parseOrigin(value));
+});
+
+test('validates optional pod URL, explicit readiness URL and cookie before commands', t => {
+  const local = 'http://127.0.0.1:4180';
+  assert.match(guardRun(t, 'e2e', { VERIFY_SERVER_URL: local, VERIFY_POD_SERVER_URL: 'https://pod.example.test' }), /VERIFY_POD_SERVER_URL.*loopback/);
+  assert.match(guardRun(t, 'readiness', {}), /set VERIFY_SERVER_URL/);
+  assert.match(guardRun(t, 'readiness', { VERIFY_SERVER_URL: local + '/./' }), /invalid VERIFY_SERVER_URL/);
+  for (const cookie of ['a=\rb', 'a=\nb']) {
+    assert.match(guardRun(t, 'e2e', { VERIFY_SERVER_URL: local, VERIFY_APPROVER_COOKIE: cookie }), /invalid VERIFY_APPROVER_COOKIE/);
+  }
+});
+
+test('page helper binds parsed chunks to the target before goto', async () => {
+  const { parseCookies } = require('./origin');
+  const { runPage } = require('./liveview');
+  const url = 'https://rfactory.freundcloud.org.uk/desktop.html?desktop_id=d1';
+  for (const bad of ['bad', '=v', 'a=b\rc', 'a=b\nc', 'a=b\0']) assert.throws(() => parseCookies(bad, url));
+  const events = [];
+  const chromium = { launch: async () => ({ close() {}, newContext: async () => ({
+    addCookies: entries => events.push(entries),
+    newPage: async () => ({ goto: target => events.push(target), waitForFunction() {} }),
+  }) }) };
+  await runPage(url, { cookie: '_oauth2_proxy_0=sentinel-chunk-0==; _oauth2_proxy_1=sentinel-chunk-1==', chromium });
+  assert.deepEqual(events, [[0, 1].map(i => ({ name: '_oauth2_proxy_' + i, value: 'sentinel-chunk-' + i + '==', url })), url]);
+});
+
+async function localOrigin(t, handler) {
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function runShell(args, env) {
+  const child = spawn('bash', args, { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  child.stdout.on('data', c => { out += c; });
+  child.stderr.on('data', c => { err += c; });
+  const status = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+  return { status, out, err };
+}
+
+test('signin defaults to the cluster through a recording curl', async t => {
+  const dir = fixtureDir(t);
+  // Bind the fake inside the shell so even an unexpected URL cannot reach a network client.
+  const fake = path.join(dir, 'fake.sh');
+  fs.writeFileSync(fake, `curl() {
+    printf '%s\\n' "\${!#}" > "$HOME/target"
+    cat >/dev/null
+    while [ "$1" != -o ]; do shift; done
+    echo '{"commit":"abc","projects":false}' > "$2"
+    printf 200
+  }`);
+  const r = await runShell([path.join(__dirname, 'signin.sh')], { HOME: dir, BASH_ENV: fake, VERIFY_APPROVER_COOKIE: 'dummy=1' });
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.equal(fs.readFileSync(path.join(dir, 'target'), 'utf8').trim(), 'https://rfactory.freundcloud.org.uk/api/config');
+});
+
+test('signin validates status and a single config, grant uses the checked origin and JSON body', async t => {
+  const dir = fixtureDir(t);
+  const valid = '{"commit":"abc","projects":true}';
+  const cookie = 'c=sentinel-cookie';
+  fs.writeFileSync(path.join(dir, '.curlrc'), 'location\nverbose\n');
+  let diverted = 0;
+  const other = await localOrigin(t, (req, res) => { diverted++; res.end(); });
+  const requests = [];
+  let code, reply;
+  const local = await localOrigin(t, async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    requests.push([req.method, req.url, req.headers.origin, req.headers.cookie, body]);
+    res.writeHead(code, { location: other, 'x-secret-header': 'sentinel-response' });
+    res.end(reply);
+  });
+  const env = { HOME: dir, CURL_HOME: dir, WEB_BASE: other, VERIFY_SERVER_URL: local + '/', VERIFY_APPROVER_COOKIE: cookie };
+  for (const [status, body, projects] of [[200, valid, true], [200, valid.replace('true', 'false'), false],
+    [200, valid + valid], [200, '{"projects":true}'], [200, '{"commit":"abc"}'], [200, valid.replace('"abc"', '0')],
+    [200, valid.replace('true', '"true"')], [201, valid], [302, valid], [401, valid], [500, valid],
+    [200, '{"error":"forbidden"}'], [200, valid.replace('{', '{"error":null,')], [200, ''], [200, 'not-json']]) {
+    code = status; reply = body;
+    const r = await runShell([path.join(__dirname, 'signin.sh')], env);
+    assert.equal(r.status, projects === undefined ? 1 : 0, r.out);
+    if (projects === undefined) assert.match(r.out, new RegExp('FAIL signin-config: HTTP ' + status));
+    else assert.equal(r.out.trim(), 'PASS signin-config (HTTP 200; projects=' + projects + ')');
+    assert.doesNotMatch(r.out + r.err, /sentinel|x-secret-header|< HTTP/i);
+    assert.deepEqual(requests.pop(), ['GET', '/api/config', local, cookie, '']);
+  }
+  code = 200; reply = '{}';
+  const grant = await runShell(['-c', '. "$1"; grant d1 5 \'["open"]\'', '_', LIB], { ...env, VERIFY_FIXTURE_URL: 'fixture' });
+  assert.equal(grant.status, 0);
+  assert.deepEqual(requests.pop(), ['POST', '/api/desktop/d1/handover', local, cookie, '{"minutes":5,"actions":["open"],"hosts":["fixture"]}']);
+  for (const bad of ['', 'bad\rcookie', 'bad\ncookie']) {
+    const r = await runShell(['-c', '. "$1"; web GET /api/config', '_', LIB], { ...env, WEB_COOKIE: bad });
+    assert.equal(r.status, 2);
+  }
+  assert.equal(requests.length, 0);
+  assert.equal(diverted, 0);
+});
+
+test('both E2E event streams ignore redirect and verbose curlrc', async t => {
+  const dir = fixtureDir(t);
+  fs.writeFileSync(path.join(dir, '.curlrc'), 'location\nverbose\n');
+  let redirected = 0, hits = 0;
+  const other = await localOrigin(t, (req, res) => { redirected++; res.end(); });
+  const local = await localOrigin(t, (req, res) => {
+    hits++;
+    assert.equal(req.url, '/api/call/events');
+    assert.equal(req.headers.cookie, 'c=sentinel-cookie');
+    res.writeHead(302, { location: other }); res.end();
+  });
+  // Execute each actual pipeline in isolation, recording stderr inside curl's caller redirection.
+  const lines = read('e2e.sh').split('\n').filter(line => line.includes('| curl ') && line.includes('/api/call/events'));
+  assert.equal(lines.length, 2);
+  for (const line of lines) {
+    const r = await runShell(['-c', `curl() {
+      echo "$1" > "$HOME/first"
+      command curl "$@" 2>"$HOME/diagnostics"
+    }
+    ${line}
+    wait $!`], { HOME: dir, CURL_HOME: dir, VERIFY_SERVER_URL: local, base: local, EV: dir + '/out', ev: dir + '/out',
+      VERIFY_APPROVER_COOKIE: 'c=sentinel-cookie' });
+    assert.equal(r.status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'first'), 'utf8').trim(), '-q');
+    assert.equal(fs.readFileSync(path.join(dir, 'diagnostics'), 'utf8'), '');
+  }
+  assert.equal(hits, 2);
+  assert.equal(redirected, 0);
 });

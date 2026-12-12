@@ -46,15 +46,25 @@ api() {
     -X POST -H 'content-type: application/json' --data "$body" "$RUNNER_URL/$1"
 }
 
-# web <METHOD> <path> [json]: call the web server at VERIFY_SERVER_URL (behind oauth2-proxy) as the user whose session cookie is
-# WEB_COOKIE. Every call carries the CSRF header x-rfactory-action: 1 and an Origin equal to the server's host (web/desktop-routes.js).
-# The cookie goes in on stdin, not in argv, and is never printed.
+verify_origin() { node "$ROOT/desktop/verify/origin.js" "$@"; }
+require_loopback_origin() { verify_origin --loopback -- "$1"; }
+valid_cookie() { [[ -n ${1:-} && $1 != *$'\r'* && $1 != *$'\n'* ]]; }
+
+# web <METHOD> <path> [json]: send the session cookie on stdin. Preserve the HTTP body even for refusals.
 web() {
-  local base=${WEB_BASE:-$VERIFY_SERVER_URL} args # WEB_BASE: another web server (e2e.sh Teams from the pod)
-  base=${base%/}
-  args=(-sS --max-time "${WEB_MAX:-60}" -X "$1" -H 'content-type: application/json' -H 'x-rfactory-action: 1' -H "origin: $base")
-  [ -z "${3:-}" ] || args+=(--data "$3")
-  printf 'cookie: %s\n' "${WEB_COOKIE:-}" | curl "${args[@]}" -H @- "$base$2"
+  local base body_file rc=0 data=()
+  WEB_STATUS=
+  base=$(verify_origin -- "${VERIFY_SERVER_URL:-}") || return 2
+  valid_cookie "${WEB_COOKIE:-}" || { echo 'invalid session cookie' >&2; return 2; }
+  body_file=$(mktemp) || return 1
+  [ "$#" -lt 3 ] || data+=(--data "$3")
+  WEB_STATUS=$(printf 'cookie: %s\n' "$WEB_COOKIE" | curl -q --globoff -sS --max-time "${WEB_MAX:-60}" -X "$1" \
+    -H 'content-type: application/json' -H 'x-rfactory-action: 1' -H "origin: $base" \
+    -o "$body_file" -w '%{http_code}' -H @- "${data[@]}" "$base$2") || rc=$?
+  cat "$body_file"
+  rm -f "$body_file"
+  [ "$rc" = 0 ] || return "$rc"
+  [[ $WEB_STATUS == 2[0-9][0-9] ]] || return 22
 }
 approver() { WEB_COOKIE=$VERIFY_APPROVER_COOKIE web "$@"; }
 # act <id> <message-json>: the runner's `action` route (mTLS), one of the five desktop_* messages; prints the reply

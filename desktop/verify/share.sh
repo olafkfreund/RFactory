@@ -17,8 +17,10 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
 need_cmds curl jq node
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_FIXTURE_CTL VERIFY_MEET_LINK
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_FIXTURE_CTL VERIFY_MEET_LINK
 need_kube
 # a stale .retitled from an earlier run would let share-title-change pass without this run's page retitling
 curl -sS --max-time 10 "$VERIFY_FIXTURE_CTL/reset" >/dev/null || die "fixture not reachable at $VERIFY_FIXTURE_CTL"

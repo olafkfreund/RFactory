@@ -155,7 +155,8 @@ Run from the repository root.
 
 ## Deviations
 
-None yet.
+- Step 2 (Codex): the readiness fixture change moved from step 3 into step 2, so step 2's required suite could pass on its own. No behaviour change.
+- Steps 1-3: agy's coding guard fails its probe on 1.5.29, so all three went to Codex (`coders:` already updated before approval).
 
 ## Evidence
 
