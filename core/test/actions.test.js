@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText } = require('../src/actions/allowlist.js');
-const { deriveEffects, describe } = require('../src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const context = { scope: { source: { repository_id: 2 } }, snapshotKeys: new Set(['FCT-9']), redactor: makeRedactor([]) };
@@ -88,6 +88,34 @@ test('writes derive CFactory intake effects from the resulting ready card and de
   assert.equal(deriveEffects('move_card', { card_key: 'FCT-9', status: 'ready' }, { ...card, stage_runs: { code: { status: 'dispatched' } } }).startsWork, false);
   assert.equal(deriveEffects('move_card', { card_key: 'FCT-9', status: 'ready' }, { ...card, stage_runs: { code: { status: 'done' } } }).startsWork, false);
   assert.equal(deriveEffects('update_card', { card_key: 'FCT-9', title: 'New' }, card).github, true);
+});
+
+test('hard-tier intake retries planning before queued code, and stopping code starts no work', () => {
+  const ready = { ...card, status: 'ready' };
+  const retry = deriveEffects('update_card', { title: 'Edit' }, { ...ready, tier: 'hard',
+    stage_runs: { plan: { status: 'failed' }, code: { status: 'queued' } } });
+  assert.deepEqual(retry.stages, ['plan', 'code']);
+  assert.match(retry.text, /build follows successful planning/i);
+  const stopping = deriveEffects('update_card', { title: 'Edit' }, { ...ready, stage_runs: { code: { status: 'stopping' } } });
+  assert.deepEqual(stopping.stages, []);
+  assert.equal(stopping.startsWork, false);
+});
+
+test('card write elevation covers creates, supplied tier or status, and inherited code effects', () => {
+  function check(action, args, before, expected) {
+    assert.equal(cardWriteNeedsElevation(action, args, deriveEffects(action, args, before)), expected, action);
+  }
+  for (const args of [{ title: 'New' }, { title: 'New', tier: 'hard' }]) check('create_card', args, null, true);
+  for (const tier of ['low', card.tier]) check('update_card', { tier }, card, true);
+  for (const status of ['blocked', card.status]) check('move_card', { status }, card, true);
+  const ready = { ...card, status: 'ready' };
+  for (const [action, args] of [['update_card', { title: 'Edit' }], ['reprioritise_card', { priority: 1 }]]) {
+    check(action, args, ready, true);
+    check(action, args, { ...ready, tier: 'hard' }, false);
+    for (const status of ['dispatched', 'done', 'stopping'])
+      check(action, args, { ...ready, stage_runs: { code: { status } } }, false);
+  }
+  for (const action of ['plan_card', 'code_card', 'test_card', 'run_card']) check(action, {}, ready, false);
 });
 
 test('stage actions start unless already done; run resumes the first unfinished stage', () => {
