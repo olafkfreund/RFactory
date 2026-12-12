@@ -98,7 +98,7 @@ Remove the paired opt-in or set the scope flag false and the environment switch 
 
 ## Deviations
 
-None yet.
+- Step 4 was implemented by Codex (gpt-6.2-astra) instead of agy: agy coding is blocked on this host (version 1.5.29 fails its guard probe). agy still reviews the diff in plan mode.
 
 ## Evidence
 

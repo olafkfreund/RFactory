@@ -1596,3 +1596,42 @@ test('elevated actions: refused code_card/run_card proposals and approvals show 
   await approveBtn.listeners.click();
   assert.equal(byId['actions-status'].textContent, detail);
 });
+
+test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
+  const { doc, byId } = notesShim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const note = { id: 'note', kind: 'action', text: 'Exact title' };
+  const set = { id: 'set', state: 'approved', ended_at: '2026-12-12', notes: [note], proposals: [] };
+  const action = { id: 'action', state: 'pending', origin: 'approved_note', args: { title: note.text }, hash: 'decision',
+    repository_path: 'owner/board', effects: { text: 'Opens its GitHub issue.' } };
+  let canApprove = true, pending = [];
+  const posts = [];
+  t.mock.method(global, 'fetch', async (url, opts) => {
+    if (opts) {
+      posts.push([url, JSON.parse(opts.body)]);
+      pending = url.includes('/propose') ? [action] : [];
+    }
+    return { ok: true, json: async () => url === '/api/actions' ? { can_approve: true, pending, history: [] } :
+      { can_approve: canApprove, sets: [set] } };
+  });
+  const button = () => byId['notes-list'].all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  note.can_propose_agreed_card = true;
+  canApprove = false;
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  canApprove = true;
+  set.state = 'open';
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  set.state = 'approved';
+  await loadNotes(doc);
+  await button().listeners.click();
+  assert.deepEqual(posts, [['/api/notes/set/note/propose', { what: 'agreed_card' }]]);
+  const preview = byId['actions-pending'];
+  for (const value of ['Exact title', 'owner/board', 'Opens its GitHub issue.']) assert.ok(preview.textContent.includes(value));
+  await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
+  assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
+  assert.equal(preview.textContent, 'None');
+});

@@ -539,16 +539,22 @@ async function decide(doc, a, verb) {
     const body = await r.json();
     status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
+  if (a.origin === 'approved_note') await Promise.all([loadActions(doc, true), loadNotes(doc)]);
 }
 
-async function loadActions(doc) {
+async function loadActions(doc, postCallOnly = false) {
+  const store = storeOf(doc);
+  const seq = store.seq = (store.seq || 0) + 1;
   try {
     const r = await fetch(scoped(doc, '/api/actions'));
     if (!r.ok) return; // 404 when changes are off: the panels stay hidden
     const data = await r.json();
-    const store = storeOf(doc);
+    if (seq !== store.seq) return;
     store.canApprove = !!data.can_approve;
-    for (const a of [...data.history, ...data.pending]) store.items.set(a.id, a);
+    for (const [id, a] of store.items) if (a.origin === 'approved_note') store.items.delete(id);
+    for (const a of [...data.history, ...data.pending]) {
+      if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
+    }
     renderActions(doc);
   } catch { /* panels stay hidden */ }
 }
@@ -586,7 +592,7 @@ async function postNote(doc, tail, payload = {}) {
     if (status) status.textContent = 'Failed: network';
   }
   notesStoreOf(doc).editing = false;
-  await loadNotes(doc);
+  await Promise.all([loadNotes(doc), payload.what === 'agreed_card' && loadActions(doc, true)]);
 }
 
 function renderNote(doc, set, n, store) {
@@ -609,6 +615,13 @@ function renderNote(doc, set, n, store) {
   if (ev) {
     for (const s of ev.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
     li.appendChild(el(doc, 'div', 'the stage results contradict this', 'evidence'));
+  }
+  if (store.canApprove && set.state === 'approved' && n.kind === 'action' && n.can_propose_agreed_card === true) {
+    const propose = el(doc, 'button', 'Propose backlog card', 'btn');
+    propose.setAttribute('type', 'button');
+    propose.addEventListener('click', () => postNote(doc,
+      `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
+    li.appendChild(propose);
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');
@@ -1460,7 +1473,7 @@ function loadPanels(doc) {
   loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
-  loadActions(doc).then(() => setInterval(() => renderActions(doc), 30000));
+  loadActions(doc).then(() => setInterval(() => loadActions(doc, true), 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
 }

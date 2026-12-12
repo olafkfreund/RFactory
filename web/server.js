@@ -197,6 +197,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     const id = query.get('project');
     const running = call?.project?.id === id ? call.projectCall?.binding : null;
     return Promise.resolve(running || bind(id)).then((binding) => {
+      const recordedProject = manager.projectOf?.(entryId);
+      if (recordedProject && recordedProject !== binding.projectId) return json(res, 409, { error: 'not-this-project' });
       const list = manager.list(true, email);
       const entry = [...list.pending, ...(list.active || []), ...(list.running ? [list.running] : [])].find((e) => e.id === entryId);
       return entry && !belongs(entry, binding) ? json(res, 409, { error: 'not-this-project' }) : act();
@@ -307,7 +309,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       if (!origin || origin !== req.headers.host) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       readJson(req).then((body) => decide(res, query, actions, act[1], email, () => {
         if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
-        if (Object.keys(body).length !== 1 && actions.isJira?.(act[1])) return json(res, 400, { error: 'bad-request' });
+        if (Object.keys(body).length !== 1 && (actions.isJira?.(act[1]) || actions.isAgreedCard?.(act[1]))) return json(res, 400, { error: 'bad-request' });
         return actions[act[2]](act[1], email, body.hash).then(({ status, text, action }) => json(res, status, { text, ...(action ? { action } : {}) }),
           () => json(res, 500, { error: 'internal' }));
       }));
@@ -373,6 +375,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
             return object ? notes.edit(setId, noteId, email, { kind: body.kind, text: body.text, owner: body.owner, due: body.due }, projectId).then(done, fail) : bad();
           }
           if (change === 'propose') {
+            if (object && body.what === 'agreed_card') {
+              return projectId && Object.keys(body).length === 1
+                ? notes.propose(setId, noteId, email, body, projectId).then(done, fail) : bad();
+            }
             if (object && body.what === 'jira') {
               return Object.keys(body).length === 2 && ['create', 'transition'].includes(body.operation)
                 ? notes.propose(setId, noteId, email, body, projectId).then(done, fail) : bad();

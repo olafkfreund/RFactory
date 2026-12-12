@@ -700,3 +700,59 @@ test('Jira note proposal reaches the action list before any mutation', async () 
   assert.ok(rows.every(row => row.hash === rows[0].hash));
   assert.equal(rows.at(-1).decision_hash, hash);
 });
+
+test('post-call source eligibility follows in-call create results, retry state, retention and switch', async () => {
+  for (const state of ['done', 'uncertain', 'failed', 'refused', 'rejected', 'expired']) {
+    const f = setup();
+    const project = { id: 'project', repositories: [{ id: 2, path: 'owner/board' }] };
+    let repo = 2, source;
+    f.fake.agreedRepository = () => repo;
+    f.fake.submitAgreedCard = async (note, email, context) => {
+      source = context;
+      return { status: 202, action: { id: 'post' } };
+    };
+    f.manager.startCall(1, { project, writable: true });
+    say(f, { kind: 'action', text: 'Title' });
+    const [set] = sets(f, project.id);
+    const note = set.notes[0].id;
+    const propose = what => f.manager.propose(set.id, note, OWNER, { what }, project.id);
+    assert.equal((await propose('card')).status, 202);
+    f.fake.emit({ type: 'action-updated', action: { id: 'a1', state } });
+    f.manager.endCall();
+    assert.equal((await approveFor(f, set, OWNER, project.id)).status, 200);
+    const eligible = () => sets(f, project.id)[0].notes[0].can_propose_agreed_card === true;
+    const retry = ['refused', 'rejected', 'expired'].includes(state);
+    assert.equal(eligible(), retry);
+    repo = null;
+    assert.equal(eligible(), false);
+    assert.equal((await propose('agreed_card')).status, 409);
+    repo = 9;
+    assert.equal(eligible(), false);
+    repo = 2;
+    assert.equal((await propose('agreed_card')).status, retry ? 202 : 409);
+    if (!retry) continue;
+    assert.equal(eligible(), false);
+    assert.equal(source.current(OWNER), true);
+    if (state === 'expired') await f.clock.advance(DAY);
+    else await f.manager.discard(set.id, OWNER, project.id);
+    assert.equal(source.current(OWNER), false);
+  }
+});
+
+test('a decision delivered before agreed-card staging returns stays on the note', async () => {
+  const f = setup();
+  const project = { id: 'project', repositories: [{ id: 2, path: 'owner/board' }] };
+  f.fake.agreedRepository = () => 2;
+  const set = await ended(f, { project });
+  const noteId = set.notes.find(n => n.kind === 'action').id;
+  await approveFor(f, set, OWNER, project.id);
+  f.fake.submitAgreedCard = async () => {
+    const action = { id: 'early', origin: 'approved_note', set_id: set.id, note_id: noteId };
+    f.fake.emit({ type: 'action-pending', action });
+    f.fake.emit({ type: 'action-updated', action: { ...action, state: 'done', card: { card_key: 'CARD-1' } } });
+    return { status: 202, action };
+  };
+  assert.equal((await f.manager.propose(set.id, noteId, OWNER, { what: 'agreed_card' }, project.id)).status, 202);
+  const [proposal] = sets(f, project.id)[0].proposals;
+  assert.deepEqual([proposal.id, proposal.state, proposal.card_key], ['early', 'done', 'CARD-1']);
+});

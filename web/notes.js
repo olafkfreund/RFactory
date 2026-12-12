@@ -125,6 +125,18 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   const count = () => running?.notes.length ?? 0;
   const spoken = () => headline(running?.notes ?? []);
 
+  function approvedSource(set, note, email) {
+    const repo = actions?.agreedRepository?.();
+    return repo != null && set.project?.id && set.writable && set.ended_at && set.state === 'approved' &&
+      set.repositories.some(r => r.id === String(repo)) && isApprover(email) && visible(set.id, set.project.id, email) &&
+      note.kind === 'action' && note.text.trim() && note.text.length <= 200 && redactor.toModel(note.text) === note.text;
+  }
+
+  function canPropose(set, note, email) {
+    return approvedSource(set, note, email) && !set.proposals.some(p => p.note_id === note.id &&
+      p.action === 'create_card' && !['expired', 'rejected', 'refused'].includes(p.state));
+  }
+
   function list(email, projectId) {
     const approver = isApprover(email);
     const sets = [running, ...ended.values()].filter(Boolean)
@@ -132,6 +144,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
+        for (const note of out.notes) if (canPropose(set, note, email)) note.can_propose_agreed_card = true;
         if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && ['open', 'save-failed'].includes(set.state) && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
@@ -180,18 +193,19 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   }
 
   async function propose(setId, noteId, email, { what, confirm, operation } = {}, projectId) {
-    const g = guard(setId, noteId, email, projectId);
+    const agreed = what === 'agreed_card';
+    const g = guard(setId, noteId, email, projectId, { states: [agreed ? 'approved' : 'open'] });
     if (!g.set) return g;
     const { set, found } = g;
-    if (set !== running || !set.intake || !actions || !set.writable) return reply(409, 'Cards cannot be proposed now.');
-    if (!(what === 'jira' ? ['create', 'transition'].includes(operation) : ['card', 'owner', 'close'].includes(what) && operation === undefined)) return reply(400, 'Unknown proposal.');
+    if (agreed ? !canPropose(set, found, email) : set !== running || !set.intake || !actions || !set.writable) return reply(409, 'Cards cannot be proposed now.');
+    if (!agreed && !(what === 'jira' ? ['create', 'transition'].includes(operation) : ['card', 'owner', 'close'].includes(what) && operation === undefined)) return reply(400, 'Unknown proposal.');
     if (set.proposals.some((p) => p.note_id === found.id && p.what === what && p.operation === operation && ['submitting', 'pending'].includes(p.state))) {
       return reply(409, 'That is already proposed.');
     }
     let action; let card_key; let title;
     if (what === 'jira') {
       action = { action: 'jira_' + operation };
-    } else if (what === 'card') {
+    } else if (agreed || what === 'card') {
       if (found.kind !== 'action') return reply(409, 'Only an action item can become a card.');
       title = found.text.slice(0, 200);
       action = { action: 'create_card', args: { title, status: 'backlog' } };
@@ -210,7 +224,11 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     const release = () => { const i = set.proposals.indexOf(claim); if (i >= 0) set.proposals.splice(i, 1); };
     let result;
     try {
-      result = what === 'jira' ? await actions.submitJira(operation, found, lower(email), {
+      const sourceHash = set.hash;
+      result = agreed ? await actions.submitAgreedCard(found, lower(email), {
+        projectId, setId, meetingId: set.meetingId, sourceHash, sourceExpiresAt: Date.parse(set.ended_at) + KEEP,
+        current: caller => approvedSource(set, found, caller) && set.hash === sourceHash && set.notes.includes(found),
+      }) : what === 'jira' ? await actions.submitJira(operation, found, lower(email), {
         generation: set.generation, projectId, setId, meetingId: set.meetingId, current: () => running === set && set.intake && set.notes.includes(found),
       }) : await actions.submit(action, lower(email), { generation: set.generation,
         snapshotKeys: new Set(card_key ? [card_key] : []), evidence: what === 'close', confirm, quiet: what === 'card' });
@@ -220,7 +238,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     }
     if (result?.status === 202) {
       claim.id = result.action?.id;
-      claim.state = 'pending';
+      if (claim.state === 'submitting') claim.state = 'pending';
       emit(set);
       return reply(202, result.text);
     }
@@ -290,7 +308,12 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
 
   // A card proposal's result also arrives after the call has ended.
   actions?.subscribe((event) => {
-    if (event?.type !== 'action-updated' || !event.action?.id) return;
+    if (!event?.action?.id) return;
+    if (event.type === 'action-pending' && event.action.origin === 'approved_note') {
+      const claim = ended.get(event.action.set_id)?.proposals.find(p => p.note_id === event.action.note_id && p.state === 'submitting');
+      if (claim) claim.id = event.action.id;
+    }
+    if (event.type !== 'action-updated') return;
     for (const set of [running, ...ended.values()]) {
       const proposal = set?.proposals.find((p) => p.id === event.action.id);
       if (!proposal) continue;
