@@ -555,7 +555,8 @@ async function loadActions(doc, postCallOnly = false) {
     for (const a of [...data.history, ...data.pending]) {
       if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
       if (a.origin === 'approved_note') {
-        if (a.state === 'pending') store.agreedDeadlines.set(a.id, Date.parse(a.expires_at));
+        const deadline = Date.parse(a.expires_at);
+        if (a.state === 'pending' && deadline > Date.now()) store.agreedDeadlines.set(a.id, deadline);
         else store.agreedDeadlines.delete(a.id);
       }
     }
@@ -1479,10 +1480,11 @@ function loadPanels(doc, agreedItems = false) {
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
   loadActions(doc).then(() => setInterval(() => {
     const { agreedDeadlines } = storeOf(doc);
+    const shouldFetch = agreedItems || agreedDeadlines.size > 0;
     const now = Date.now();
     // A write in progress can be absent from both pending and history.
     for (const [id, deadline] of agreedDeadlines) if (!(deadline > now)) agreedDeadlines.delete(id);
-    if (agreedItems || agreedDeadlines.size) return loadActions(doc, true);
+    if (shouldFetch) return loadActions(doc, true);
     renderActions(doc);
   }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
