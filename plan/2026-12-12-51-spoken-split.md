@@ -1,0 +1,59 @@
+---
+status: draft
+issue: 51
+spec: spec/2026-12-12-51-spoken-split.md
+coders:
+  1: codex # Independent change with a regression check in the existing call suite.
+tiers:
+  1: "heavy — changes cancellation while speech synthesis and playback are in flight"
+reviewers:
+  - codex # Check queue ordering across lookup cancellation and playback acknowledgement.
+  - agy # Check the deferred synthesis tests and handling of late completion and rejection.
+files:
+  - web/call.js
+  - web/test/call.test.js
+  - plan/2026-12-12-51-spoken-split.md
+dependencies: []
+---
+
+# Plan: Release the speech queue when a lookup cue is cancelled
+
+PR #105 is already on upstream main. Take the cancelled-cue follow-up recorded in [the original #51 plan](2026-11-26-51-in-call-agents.md#deviations). Keep this worktree's assigned slug for the drafts.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 After a lookup cue is cancelled during synthesis, the next answer can start playing before that synthesis finishes, and the cancelled cue never plays. | Deferred synthesis checks in the call suite | pre-merge |
+| O2 A cue already playing finishes before the next answer starts, and spoken lookup answers keep their existing length limit. | Playback acknowledgement, spoken-cap and comparison checks in the call suite | pre-merge |
+
+## Steps
+
+1. In `web/test/call.test.js:1818–1832`, extend the deferred “One moment.” fixture into a test named `a cancelled lookup cue releases the speech queue during synthesis`. Confirm synthesis has started, supersede the lookup with a later caption, and assert that the later answer is handed to the bot before settling the deferred synthesis. Check late resolution and rejection for extra playback or a speech failure. Before the fix, run `node --test --test-name-pattern='a cancelled lookup cue releases the speech queue during synthesis' web/test/call.test.js` and record the assertion failure. Cover a cue already handed to the bot by withholding its playback acknowledgement until the later answer has been queued. In `web/call.js:278–300,389–408`, pass the existing lookup abort notification only for the two waiting cues and race only the synthesis wait against it. Release the queue when cancellation wins, observe any late synthesis rejection, and apply voice updates only for the current, uncancelled cue. Preserve the pre-playback cancellation check and wait for the bot acknowledgement once playback starts. Verify with `node --test web/test/call.test.js`.
+   Deps: none.
+   Traps: Keep lookup timers, endpoint revocation, result accounting and the existing `lookups_enabled` path. Keep normal speech and watch playback serialized. Preserve the sentence splitter and current answer limits. Keep the TTS timeout for discarded synthesis.
+
+## Post-merge
+
+The regression is covered by the local call suite. No dedicated live check is required.
+
+## Tests
+
+- Before changing production code, run the focused command above. The later answer should be absent while the cancelled cue's synthesis is pending.
+- Run `node --test web/test/call.test.js`. The queue, playback, provider comparison and spoken-length checks should all pass.
+
+## Rollback
+
+Revert the cue cancellation change and its regression assertions together.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+Pending implementation.
+
+## Review triage
+
+Pending review.
