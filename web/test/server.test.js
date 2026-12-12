@@ -1860,3 +1860,55 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });
+
+test('composed actions refuse stale build approvals over HTTP', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-build-grant-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write-key');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(16), { mode: 0o600 });
+  let calls = 0;
+  const upstream = http.createServer((_req, res) => { calls++; res.writeHead(503).end(); });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => upstream.close());
+  const scope = { writes_enabled: true, elevated_builds_enabled: true, source: { repository_id: 1,
+    write_key_file: writeKey, mcp_url: 'http://127.0.0.1:' + upstream.address().port } };
+  const redactor = makeRedactor([]), roles = rolesFor(ME, ME);
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  let time = 0;
+  const grants = require('../grants.js').createGrantManager({ roles, record, clock: { now: () => time },
+    schedule: { match: () => ({ id: 'slot', ends_at: time + 1000 }) } });
+  const ctx = { sessionId: 'call', projectId: null, linkHash: 'hash', isLive: () => true, inCall: true };
+  const compose = (grants) => require('../server.js').composeWrites({ scope, redactor, roles, dir, record, grants,
+    source: { getCard: async () => ({ card: {}, inRepository: true }) } });
+  const submit = (actions, action) => actions.submit({ action, args: { card_key: 'AF-1' } }, 'Caller',
+    { generation: 1, snapshotKeys: ['AF-1'] });
+  const disabled = await compose(null);
+  await disabled.actions.startCall(1, { grantCtx: ctx });
+  assert.equal((await submit(disabled.actions, 'code_card')).status, 403);
+  const made = await compose(grants);
+  assert.equal(made.record, record);
+  const { actions } = made;
+  const get = await start(t, { roles, source, actions });
+  for (const mode of ['revoked', 'expired', 'ended']) {
+    await actions.startCall(1, { grantCtx: ctx });
+    const { code } = await grants.requestCode(ME, { ...ctx, scope: 'branch-write' });
+    const { grant } = await grants.verifyCode(ME, { ...ctx, code });
+    const items = [];
+    for (const action of ['code_card', 'run_card']) {
+      const result = await submit(actions, action);
+      assert.equal(result.status, 202);
+      items.push(result.action);
+    }
+    if (mode === 'revoked') await grants.revoke(ME, { grantId: grant.grant_id });
+    if (mode === 'expired') time = grant.expires_at;
+    if (mode === 'ended') { grants.endCall(ctx.sessionId, 'finished'); await actions.endCall(); }
+    for (const item of items) {
+      const res = await get('/api/actions/' + item.id + '/approve', { method: 'POST',
+        headers: { origin: get.base, 'x-rfactory-action': '1' }, body: JSON.stringify({ hash: item.hash }) });
+      assert.equal(res.status, 403);
+      assert.match((await res.json()).text, /Needs elevation/);
+    }
+    assert.equal(calls, 0);
+  }
+});

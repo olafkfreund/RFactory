@@ -239,6 +239,25 @@ test('investigations_enabled needs both switches and writes; the env alone canno
   } finally { f.cleanup(); }
 });
 
+test('elevated_builds_enabled needs both switches and writes; the env alone cannot turn elevated-builds on', () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), f.scope); // absent means off
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => f.load(), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-need-writes/);
+    f.scope.writes_enabled = true;
+    f.scope.source.write_key_file = f.keyFile;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), f.scope);
+    f.scope.elevated_builds_enabled = false;
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = 'yes';
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /elevated-builds-enabled/);
+  } finally { f.cleanup(); }
+});
+
 test('notes_enabled needs the env and a Claude brain; the env alone cannot turn notes on', () => {
   const f = fixture();
   try {
@@ -380,6 +399,9 @@ test('GitHub token_file loads into secrets and extras after checking the file', 
     const absentSecrets = [], absentExtras = {};
     assert.deepEqual(load(absentSecrets, absentExtras), f.scope);
     assert.deepEqual([absentSecrets, absentExtras], [[], {}]);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => load(), /invalid-scope/);
+    delete f.scope.elevated_builds_enabled;
     f.scope.writes_enabled = true;
     fs.writeFileSync(file, JSON.stringify(f.scope));
     assert.throws(() => loadScope(file, { RFACTORY_WRITES: 'on' }), /invalid-scope/);
@@ -427,7 +449,7 @@ test('Jira scope validates fields, reads a 0600 token and redacts both credentia
     }
 
     const off = { ...scope };
-    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'notes']) {
+    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'elevated_builds', 'notes']) {
       const field = flag + '_enabled';
       const enabled = { ...scope, [field]: true };
       fails('invalid-scope', enabled);

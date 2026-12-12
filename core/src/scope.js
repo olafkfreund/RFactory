@@ -72,6 +72,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const text = fs.readFileSync(file, 'utf8');
   if (makeRedactor([]).toModel(text) !== text) throw new Error('scope-credential');
   const scope = JSON.parse(text);
+  if (scope.elevated_builds_enabled === true && ['jira', 'github'].includes(scope.source?.kind)) throw new Error('invalid-scope');
   if (scope.source?.kind === 'jira' &&
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
@@ -89,6 +90,11 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (Object.hasOwn(scope, 'shares_enabled') && typeof scope.shares_enabled !== 'boolean') throw new Error('shares-enabled');
   if (scope.shares_enabled === true && env.RFACTORY_SHARES !== 'on') throw new Error('shares-enabled');
   if (scope.shares_enabled !== true && env.RFACTORY_SHARES && env.RFACTORY_SHARES !== 'off') throw new Error('shares-enabled-env');
+  if (Object.hasOwn(scope, 'elevated_builds_enabled') && typeof scope.elevated_builds_enabled !== 'boolean') throw new Error('elevated-builds-enabled');
+  if (scope.elevated_builds_enabled === true) {
+    if (env.RFACTORY_ELEVATED_BUILDS !== 'on') throw new Error('elevated-builds-enabled');
+    if (!scope.writes_enabled) throw new Error('elevated-builds-need-writes');
+  } else if (env.RFACTORY_ELEVATED_BUILDS !== undefined && env.RFACTORY_ELEVATED_BUILDS !== 'off') throw new Error('elevated-builds-enabled-env');
   if (Object.hasOwn(scope, 'investigations_enabled') && typeof scope.investigations_enabled !== 'boolean') throw new Error('investigations-enabled');
   if (scope.investigations_enabled === true && env.RFACTORY_INVESTIGATIONS !== 'on') throw new Error('investigations-enabled');
   if (scope.investigations_enabled !== true && env.RFACTORY_INVESTIGATIONS && env.RFACTORY_INVESTIGATIONS !== 'off') throw new Error('investigations-enabled-env');
