@@ -1536,6 +1536,9 @@ test('a lookup answer is spoken as at most 3 sentences without markdown; the pag
     assert.equal(spoken(long), 'One is done. Two is open. Three is left.');
     assert.equal(spoken('Only one.'), 'Only one.');
     assert.equal(spoken('A. B? C! D.'), 'A. B? C!');
+    assert.equal(spoken('The title is "Why jobs fail." Two? Three! Four.'), 'The title is "Why jobs fail." Two? Three!');
+    assert.equal(spoken('One.”) Two? Three! Four.'), 'One.”) Two? Three!');
+    assert.equal(spoken('One (queued) today. Two? Three! Four.'), 'One (queued) today. Two? Three!');
   } finally { await f.end(); }
 });
 

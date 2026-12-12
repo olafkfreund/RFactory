@@ -30,7 +30,7 @@ const usd = (n) => Math.round(n * 1e6) / 1e6;
 const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
-const firstSentences = (text, count) => text.split(/(?<=[.!?])\s+/).slice(0, count).join(' ');
+const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
 function spoken(text, jiraBound) {
