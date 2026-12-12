@@ -13,7 +13,7 @@ const PATTERNS = [
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
 const wrap = String.raw`(?:\r?\n[ \t]*)?`;
 const wrappedPat = (prefix, body) => prefix.split('').join(wrap) + '(?:' + wrap + body + '){20,}';
-const PAT_MODEL = new RegExp(wrappedPat('glpat-', '[A-Za-z0-9._-]') + '|' + wrappedPat('lin_api_', '[A-Za-z0-9]'), 'g');
+const WRAPPED_PAT = new RegExp(wrappedPat('glpat-', '[A-Za-z0-9._-]') + '|' + wrappedPat('lin_api_', '[A-Za-z0-9]'), 'g');
 const KEY_VALUE = /(authorization|x-api-key|api[_-]?key|token|password)(\s*[:=]\s*)("[^"]+"|'[^']+'|\S+)/gi;
 const PWD_QUERIES = [
   /([?&]pwd=)[^&#\s"<>]+/gi, // the Zoom web client can leave apostrophes literal
@@ -206,7 +206,7 @@ function makeRedactor(secrets) {
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
     if (input.includes('\n')) {
-      for (const match of input.matchAll(PAT_MODEL)) spans.push([match.index, match.index + match[0].length]);
+      for (const match of input.matchAll(WRAPPED_PAT)) spans.push([match.index, match.index + match[0].length]);
     }
     for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
       spans.push([match.index, match.index + match[0].length]);
@@ -266,7 +266,7 @@ function makeRedactor(secrets) {
     const spans = [...pem];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
-    for (const pattern of [...PATTERNS, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+    for (const pattern of [...PATTERNS, WRAPPED_PAT, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;

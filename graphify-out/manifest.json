@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797081878.827037,
-    "seen": 1797082200.807575,
-    "ast_hash": "a3ee972ff9d137391a6dad77e2a76a2a",
+    "mtime": 1797082786.5350244,
+    "seen": 1797082913.1818259,
+    "ast_hash": "95203015d43b3a8141e402b90be05859",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -156,8 +156,8 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797081878.8267343,
-    "seen": 1797082200.8075874,
+    "mtime": 1797081878.0,
+    "seen": 1797082913.1818447,
     "ast_hash": "3e8c1a947b3ed00bb4a4869dc715bf7a",
     "semantic_hash": ""
   },
@@ -294,9 +294,9 @@
     "semantic_hash": "d61efa4fa37775eea9d2ca89128dfbdd"
   },
   "core/test/redact.test.js": {
-    "mtime": 1797081853.7141905,
-    "seen": 1797082200.8077145,
-    "ast_hash": "4f2e467dad60b10ccfa9cbaeb0711016",
+    "mtime": 1797082752.7053185,
+    "seen": 1797082913.1819837,
+    "ast_hash": "a4e5e51ba21a11285a8d232c744a004b",
     "semantic_hash": ""
   },
   "core/test/roles.test.js": {
@@ -828,8 +828,8 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797082075.9882188,
-    "seen": 1797082200.8079844,
+    "mtime": 1797082075.0,
+    "seen": 1797082913.1823227,
     "ast_hash": "d8c6413b719afe37fcd218347cf1de87",
     "semantic_hash": ""
   },
@@ -846,8 +846,8 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797082075.9871666,
-    "seen": 1797082200.8081284,
+    "mtime": 1797082075.0,
+    "seen": 1797082913.1824975,
     "ast_hash": "8604e17592b5b93db75e5b6931ed0e0e",
     "semantic_hash": ""
   },
@@ -3828,21 +3828,21 @@
     "semantic_hash": ""
   },
   "core/src/sources/linear.js": {
-    "mtime": 1797081950.7683926,
-    "seen": 1797082200.8076143,
+    "mtime": 1797081950.0,
+    "seen": 1797082913.1818762,
     "ast_hash": "984d2d379d05281ac101fecd5703a751",
     "semantic_hash": ""
   },
   "core/test/fixtures/linear-graphql.json": {
-    "mtime": 1797082171.5812223,
-    "seen": 1797082200.807674,
-    "ast_hash": "f0194d745906cc13585009339644e28e",
+    "mtime": 1797082786.533737,
+    "seen": 1797082913.1819336,
+    "ast_hash": "b782f8d25f1b46971b7da6be67ea4397",
     "semantic_hash": ""
   },
   "core/test/linear.test.js": {
-    "mtime": 1797082171.5840485,
-    "seen": 1797082200.8076982,
-    "ast_hash": "80f6134fff11baad8e5158bed535eff8",
+    "mtime": 1797082752.726964,
+    "seen": 1797082913.181964,
+    "ast_hash": "9bcfd21fce8bb85dab758f816b467ea5",
     "semantic_hash": ""
   },
   "intent/2026-12-12-2-linear-source.md": {
@@ -3852,9 +3852,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-2-linear-source.md": {
-    "mtime": 1797081706.8992574,
-    "seen": 1797082200.808781,
-    "ast_hash": "c50ebf4626b54f6142b83f333d06cf4f",
+    "mtime": 1797082786.5352101,
+    "seen": 1797082913.1832879,
+    "ast_hash": "39cd74cdf718d6789709a30633d0ed16",
     "semantic_hash": ""
   },
   "spec/2026-12-12-2-linear-source.md": {

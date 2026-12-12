@@ -469,3 +469,10 @@ test('Linear PATs are redacted inline and wrapped', () => {
   assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 16), token.slice(16) + ' end']),
     [lead + '[redacted]', '[redacted] end']);
 });
+
+for (const split of [4, 8, 23]) test('registered Linear PAT split across short lines at ' + split, () => {
+  const key = 'lin_api_' + 'a1B2'.repeat(8);
+  const r = makeRedactor([key]);
+  const lines = ['key ' + key.slice(0, split), '  ' + key.slice(split) + ' end'];
+  assert.deepEqual(r.logSafeWindow(lines), ['key [redacted]', '  [redacted] end']);
+});

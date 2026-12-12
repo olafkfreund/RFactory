@@ -26,7 +26,14 @@ for (const kind of ['team', 'project']) test(kind + ' replays the fixed read que
   assert.equal(calls, recordings[kind].length);
   assert.equal(raw.truncated, false);
   assert.deepEqual(raw.items.map(i => i.state), kind === 'team' ?
-    ['done', 'in_progress', 'left', 'left', 'left', 'unknown', 'unknown', 'unknown'] : ['done']);
+    ['done', 'in_progress', 'left', 'left', 'left', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown'] : ['done']);
+  if (kind === 'team') {
+    for (const id of ['SYN-9', 'SYN-10']) {
+      const item = raw.items.find(issue => issue.id === id);
+      assert.equal(item.state, 'unknown');
+      assert.equal(item.source_state, '');
+    }
+  }
   assert.equal(raw.newest_update, '2026-11-01T12:00:00.000Z');
 });
 test('both outbound operations validate against the pinned SDL', async () => {
