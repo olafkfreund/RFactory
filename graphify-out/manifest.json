@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797054956.0157707,
-    "seen": 1797056894.7078414,
-    "ast_hash": "a1dc0e2edde9fcecf923258244fc0268",
+    "mtime": 1797057962.2460208,
+    "seen": 1797071723.5965662,
+    "ast_hash": "9c2519bdc8a47b47fb3db18c39824c57",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "web/test/containerfile.test.js": {
-    "mtime": 1797056335.8748865,
-    "seen": 1797056894.708353,
-    "ast_hash": "9e3608e01d9719880fc7c1467a5502da",
+    "mtime": 1797057858.2332232,
+    "seen": 1797071723.597132,
+    "ast_hash": "8508ca921e077dd31eff1b9235d03ba1",
     "semantic_hash": ""
   },
   "web/test/desktop-routes.test.js": {
@@ -2958,9 +2958,9 @@
     "semantic_hash": ""
   },
   "core/bin/e2e-inventory.js": {
-    "mtime": 1797055837.367232,
-    "seen": 1797056894.7077894,
-    "ast_hash": "b3dbcecfbb3aa088953272353a81c683",
+    "mtime": 1797057858.232632,
+    "seen": 1797071723.5965087,
+    "ast_hash": "d7ab8caf781f5159447228cf59731378",
     "semantic_hash": ""
   },
   "core/test/e2e-inventory.test.js": {
@@ -3558,21 +3558,21 @@
     "semantic_hash": ""
   },
   "core/test/e2e-remove.test.js": {
-    "mtime": 1797056486.8547707,
-    "seen": 1797056894.7079024,
-    "ast_hash": "f4e3cfb3c5b60eccd5b0dc751e0feb4c",
+    "mtime": 1797058247.0866635,
+    "seen": 1797071723.5966318,
+    "ast_hash": "041c7291d50ca4023f9e559aca2c8a8d",
     "semantic_hash": ""
   },
   "core/tools/e2e-remove.js": {
-    "mtime": 1797056428.6060429,
-    "seen": 1797056894.7079647,
-    "ast_hash": "4cf5513dee2565fd5c87c6d203f8ddb3",
+    "mtime": 1797058259.3753097,
+    "seen": 1797071723.596708,
+    "ast_hash": "40fd255836578e2eae9257241bdadda3",
     "semantic_hash": ""
   },
   "docs/e2e-removal-runbook.md": {
-    "mtime": 1797056674.778124,
-    "seen": 1797056894.7086976,
-    "ast_hash": "726746d79991215b86f011f3a1c48740",
+    "mtime": 1797058236.2590613,
+    "seen": 1797071723.5975025,
+    "ast_hash": "7539d7df352671f6964e4cfee4cbc78a",
     "semantic_hash": ""
   },
   "intent/2026-12-12-60-removal-runbook.md": {
@@ -3582,9 +3582,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-60-removal-runbook.md": {
-    "mtime": 1797055606.9581857,
-    "seen": 1797056894.708904,
-    "ast_hash": "00e64fe03ebb5a528845161389a2ea77",
+    "mtime": 1797071712.3284276,
+    "seen": 1797071723.597727,
+    "ast_hash": "7ee83f60cdb9903a2267a601c721377c",
     "semantic_hash": ""
   },
   "spec/2026-12-12-60-removal-runbook.md": {
