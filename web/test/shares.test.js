@@ -413,3 +413,21 @@ for (const marker of ['BEGIN', 'END']) {
     await f.manager.stop('owner@example.com');
   });
 }
+
+for (const marker of ['BEGIN', 'END']) {
+  test('PEM eviction splits a CRLF ' + marker + ' inside the keyword', async () => {
+    const f = setup();
+    await f.manager.recover();
+    await f.manager.startCall(1, { desktop: f.desktop });
+    const body = (marker === 'BEGIN' ? 'short payload' : 'visible after') + '\r';
+    const lines = [...(marker === 'END' ? ['-----BEGIN PRIVATE KEY-----\r'] : []),
+      '-----' + marker.slice(0, 2) + '\r', marker.slice(2) + ' PRIVATE KEY-----\r', ...Array(399).fill(body)];
+    const batches = [lines, [body]];
+    const provider = async () => ({ repo: 'notes-api', sha: 'a'.repeat(40), at: new Date(f.clock.now()).toISOString(), lines: batches.shift() });
+    await f.manager.openFor('owner@example.com', { view: 'log', provider, title: 'Log' });
+    await until(() => f.entries.at(-1).state === 'running');
+    const expected = Array(200).fill(marker === 'BEGIN' ? '[redacted]\r' : body);
+    assert.deepEqual(f.calls.find(c => c[0] === 'openView')[3].lines, expected);
+    await f.manager.stop('owner@example.com');
+  });
+}

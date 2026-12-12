@@ -497,3 +497,43 @@ test('PEM wrap positions keep only surrounding log text visible', () => {
   assert.deepEqual(r.logSafeWindow(['-----BEGIN PRIVATE KEY-----', 'payload', '-----END PRIVATE', 'KEY-----', 'visible']),
     ['[redacted]', '[redacted]', '[redacted]', '[redacted]', 'visible']);
 });
+
+// web/shares.js: the lines beyond the last `keep` are evicted, carrying only the PEM state into the retained window
+function evicted(r, lines, keep) {
+  const state = r.pemSpans(lines.slice(0, -keep).join('\n'), null, '', true);
+  return r.logSafeWindow(lines.slice(-keep), { pemOpen: state.openLabel, partialMarker: state.partialMarker });
+}
+
+test('PEM markers split at any column across the eviction boundary, LF or CRLF', () => {
+  const r = makeRedactor([]);
+  for (const eol of ['', '\r']) {
+    for (const marker of ['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----']) {
+      for (let i = 1; i < marker.length; i++) {
+        const name = JSON.stringify([marker.slice(0, i), marker.slice(i), eol]);
+        const split = [marker.slice(0, i) + eol, marker.slice(i) + eol];
+        if (marker.includes('BEGIN')) {
+          const out = evicted(r, [...split, 'short payload' + eol, 'short payload' + eol], 3);
+          assert.ok(out.every((line) => line.trim() === '[redacted]'), name + ' ' + JSON.stringify(out));
+        } else {
+          const out = evicted(r, ['-----BEGIN PRIVATE KEY-----' + eol, 'payload' + eol, ...split, 'visible' + eol], 2);
+          assert.deepEqual([out[0].trim(), out[1]], ['[redacted]', 'visible' + eol], name);
+        }
+      }
+    }
+  }
+});
+
+test('an unfinished PEM BEGIN carries bounded state and keeps redacting past the limit', () => {
+  const r = makeRedactor([]);
+  let state = r.pemSpans('before\n-----BEGIN', null, '', true);
+  for (let refresh = 0; refresh < 50; refresh++) {
+    state = r.pemSpans(Array(10).fill('ABC 123').join('\n'), state.openLabel, state.partialMarker, true);
+    assert.ok(state.partialMarker.length <= 100, 'carry grew to ' + state.partialMarker.length);
+  }
+  const options = { pemOpen: state.openLabel, partialMarker: state.partialMarker };
+  assert.deepEqual(r.logSafeWindow(['ABC 123', '-----', 'short payload'], options), ['[redacted]', '[redacted]', '[redacted]']);
+  assert.deepEqual(r.logSafeWindow(['short payload', '-----END PRIVATE KEY-----', 'visible'], options), ['[redacted]', '[redacted]', 'visible']);
+  // within the limit an unfinished label still carries
+  const short = r.pemSpans('-----BEGIN RSA\nPRIVATE', null, '', true);
+  assert.deepEqual(r.logSafeWindow([' KEY-----', 'short payload'], { pemOpen: short.openLabel, partialMarker: short.partialMarker }), [' [redacted]', '[redacted]']);
+});
