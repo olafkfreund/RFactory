@@ -9,7 +9,7 @@ const { createAgentEndpoint } = require('../src/agent-endpoint.js');
 
 const key = 'rfk_' + 'a'.repeat(32);
 const otherKey = 'rfk_' + 'b'.repeat(32);
-const agents = [{ name: 'alpha', scope: 'read', projects: ['repo:2'], key }, { name: 'beta', scope: 'read', projects: ['repo:2'], key: otherKey }];
+const agents = [{ name: 'alpha', scope: 'read', projects: ['repo:2'], key }, { name: 'beta', scope: 'write', projects: ['repo:2'], key: otherKey }];
 const names = [{ name: 'whoami', description: 'test', inputSchema: { type: 'object' } }];
 const fake = { list: () => names, call: async (_agent, name) => name === 'whoami'
   ? { tool: name, project: '-', result: { name: 'alpha' } }
@@ -124,18 +124,24 @@ test('two running calls block a third; limits are per key and expire', async () 
   const gate = new Promise((resolve) => { release = resolve; });
   let entered = 0;
   const lines = [];
-  const tools = { ...fake, async call(agent, name) { entered++; if (entered <= 2) await gate; return { tool: name, project: 'repo:2', result: { agent: agent.name } }; } };
+  const tools = { list: agent => agent.scope === 'write' ? [...names, { ...names[0], name: 'propose_action' }] : names,
+    async call(agent, name) { entered++; if (entered <= 2) await gate; return { tool: name, project: 'repo:2', result: { agent: agent.name } }; } };
   const endpoint = createAgentEndpoint({ agents, tools, port: 0, clock: { now: () => now }, log: (line) => lines.push(line) });
   const url = await endpoint.start();
   const c = await client(url, key);
   const d = await client(url, otherKey);
   try {
+    assert.deepEqual((await c.listTools()).tools.map(item => item.name), ['whoami']);
+    assert.deepEqual((await d.listTools()).tools.map(item => item.name), ['whoami', 'propose_action']);
     const first = c.callTool({ name: 'whoami', arguments: {} });
     const second = d.callTool({ name: 'whoami', arguments: {} });
     while (entered < 2) await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal((await c.callTool({ name: 'whoami', arguments: {} })).content[0].text, 'busy');
+    for (const caller of [c, d]) assert.equal((await caller.callTool({ name: 'propose_action' })).content[0].text, 'busy');
+    assert.ok(lines.includes('rfactory-agents: alpha unknown - busy'));
+    assert.ok(lines.includes('rfactory-agents: beta propose_action - busy'));
     release(); await Promise.all([first, second]);
-    for (let i = 0; i < 28; i++) await c.callTool({ name: 'whoami', arguments: {} });
+    for (let i = 0; i < 27; i++) await c.callTool({ name: 'whoami', arguments: {} });
     assert.equal((await c.callTool({ name: 'whoami', arguments: {} })).content[0].text, 'rate-limited');
     assert.equal((await d.callTool({ name: 'whoami', arguments: {} })).isError, undefined);
     now += 60001;

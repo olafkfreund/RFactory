@@ -743,7 +743,7 @@ async function composeLookups({ scope, key, redactor, token, tokens = {}, jiraTo
   return { lookups, lookupsFor, endpoint, lookupUrl, project: { repositoryId: scope.source.repository_id, github: binding } };
 }
 
-// #27: the agents' read-only MCP listener, over its own bounded source (views share their parent's client, so never the page's).
+// #27: the agents' MCP listener, over its own bounded source (views share their parent's client, so never the page's).
 async function composeAgents({ scope, agents, key, redactor, call, slot, actions, shares, investigations, record, commit, port = 8090,
   createSource = require('@rfactory/core/src/sources/cfactory.js').createCfactorySource }) {
   if (!agents?.length) return null;

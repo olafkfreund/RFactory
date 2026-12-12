@@ -95,7 +95,18 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `node --test --test-name-pattern='MCP write key scope is accepted' core/test/scope.test.js` → invalid-agents, 1 failed
+- 1 red: `bash deploy/k8s/bootstrap-secrets.test.sh` → exit 2 with the synthetic write fixture
+- 1: `node --test core/test/scope.test.js` → 49 passed
+- 1: `bash deploy/k8s/bootstrap-secrets.test.sh` → bootstrap-secrets tests passed
+- 2 red: `node --test --test-name-pattern='^MCP proposal' web/test/agents.test.js` → 5 failed with the tool absent. With basic submission implemented, browser approval and grant binding passed, while the held connection returned 200 and the format-control and third proposals were accepted (3 failed).
+- 2: `node --test core/test/scope.test.js core/test/agent-endpoint.test.js web/test/agent-tools.test.js web/test/agents.test.js web/test/actions.test.js web/test/server.test.js web/test/grants.test.js web/test/actions-record.test.js` → 259 passed
+- O1: core/test/scope.test.js
+- O1: core/test/agent-endpoint.test.js
+- O2: web/test/actions.test.js
+- O2: web/test/agent-tools.test.js
+- O3: web/test/agents.test.js
+- O4: web/test/agents.test.js
 
 ## Review triage
 
