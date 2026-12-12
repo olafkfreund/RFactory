@@ -135,10 +135,14 @@ Revert the merge commit. Existing CFactory, GitHub, and Jira deployments never e
 
 ## Deviations
 
-None yet.
+- Codex diff review found four issues (wrapped token on the standup response, a super-linear closing-reference regex, duplicate rows across offset pages, the page not failing closed on a config error). All were fixed with red tests. The regex fix also changes the matcher shared with the GitHub source.
+- Steps 5 and 6 were done together by agy in one run.
 
 ## Evidence
 
+- 1: redact+scope 54 passed, 0 failed (lead rerun). 2: items 22 passed. 3: gitlab+items+scope 59 passed. 4–6: both full suites 909 passed.
+- Review fixes: `node --test web/test/*.test.js core/test/*.test.js` → 913 passed, 0 failed (lead rerun, with real npm ci installs).
+- Live check against a real gitlab.com project: not run (post-merge lead step, owner's OK).
 (Populated per step during implementation.)
 
 ## Review triage
