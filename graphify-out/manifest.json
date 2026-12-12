@@ -792,8 +792,8 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797084628.4011545,
-    "seen": 1797084653.9947853,
+    "mtime": 1797084628.0,
+    "seen": 1797084878.8205783,
     "ast_hash": "495a228a584fc4271e51e7840376c82a",
     "semantic_hash": ""
   },
@@ -828,9 +828,9 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797084628.4017644,
-    "seen": 1797084653.9948208,
-    "ast_hash": "2305160e768d762c34c7ee0f5a240651",
+    "mtime": 1797084855.049517,
+    "seen": 1797084878.820609,
+    "ast_hash": "e5b82fb92759b05a6de6966b0ea9923f",
     "semantic_hash": ""
   },
   "web/public/desktop.js": {
@@ -876,9 +876,9 @@
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797084612.5187862,
-    "seen": 1797084653.994995,
-    "ast_hash": "2c3c53aa9797d72c26e797e53059c5c1",
+    "mtime": 1797084841.039561,
+    "seen": 1797084878.8207924,
+    "ast_hash": "b6533fa7927fbb7ef6c845d8d23dbb51",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -3834,9 +3834,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-58-agreed-items.md": {
-    "mtime": 1797084628.4020271,
-    "seen": 1797084653.9957206,
-    "ast_hash": "42dd1db24ee160261bebd9820827a101",
+    "mtime": 1797084855.0497806,
+    "seen": 1797084878.8214455,
+    "ast_hash": "0166edc878a766eb6156589b6fc8b525",
     "semantic_hash": ""
   },
   "spec/2026-12-12-58-agreed-items.md": {

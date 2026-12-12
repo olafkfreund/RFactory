@@ -378,7 +378,7 @@ async function loadReviewCard(doc, card_key) {
 
 // Actions: one store per document, keyed by id so a replayed event and the first render cannot duplicate.
 const stores = new WeakMap();
-const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), canApprove: false }); return stores.get(doc); };
+const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), agreedDeadlines: new Map(), canApprove: false }); return stores.get(doc); };
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9]\d*$/;
 const JIRA_PROJECT = /^[A-Z][A-Z0-9_]{1,19}$/;
 const JIRA_DONE_NOTE = /^([A-Z][A-Z0-9_]{1,19}-[1-9]\d*) (?:is )?done[.!]?$/i;
@@ -554,6 +554,10 @@ async function loadActions(doc, postCallOnly = false) {
     for (const [id, a] of store.items) if (a.origin === 'approved_note') store.items.delete(id);
     for (const a of [...data.history, ...data.pending]) {
       if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
+      if (a.origin === 'approved_note') {
+        if (a.state === 'pending') store.agreedDeadlines.set(a.id, Date.parse(a.expires_at));
+        else store.agreedDeadlines.delete(a.id);
+      }
     }
     renderActions(doc);
   } catch { /* panels stay hidden */ }
@@ -1474,9 +1478,11 @@ function loadPanels(doc, agreedItems = false) {
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
   loadActions(doc).then(() => setInterval(() => {
-    if (agreedItems || [...storeOf(doc).items.values()].some(a => a.origin === 'approved_note' && a.state === 'pending')) {
-      return loadActions(doc, true);
-    }
+    const { agreedDeadlines } = storeOf(doc);
+    const now = Date.now();
+    // A write in progress can be absent from both pending and history.
+    for (const [id, deadline] of agreedDeadlines) if (!(deadline > now)) agreedDeadlines.delete(id);
+    if (agreedItems || agreedDeadlines.size) return loadActions(doc, true);
     renderActions(doc);
   }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));

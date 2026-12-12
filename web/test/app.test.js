@@ -1670,19 +1670,35 @@ test('post-call action refresh removes stale approved-note rows and preserves li
   assert.doesNotMatch(byId['actions-history'].textContent, /Old approved result/);
 });
 
-test('a project that lost its repository polls until the pending agreed card clears', async t => {
-  const url = '/api/actions?project=id-a';
-  const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' } };
-  const snapshot = { pending: [card], history: [], can_approve: true };
-  const page = await projectPage(t, '/p/alpha', { routes: { [url]: [200, snapshot] } });
-  const pending = page.byId['actions-pending'];
-  assert.ok(pending.all().some(n => n.tag === 'button' && n.textContent === 'Approve'));
-  snapshot.pending = [];
-  snapshot.history.push({ ...card, state: 'expired' });
-  for (const tick of page.panelTimers) await tick();
-  assert.equal(page.urls().filter(u => u === url).length, 2);
-  assert.equal(pending.textContent, 'None');
-  assert.match(page.byId['actions-history'].textContent, /expired/);
-  for (const tick of page.panelTimers) await tick();
-  assert.equal(page.urls().filter(u => u === url).length, 2);
-});
+for (const outcome of ['terminal result', 'deadline']) {
+  test('a project that lost its repository polls through an empty snapshot until the ' + outcome, async t => {
+    const url = '/api/actions?project=id-a';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60000;
+    const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' },
+      expires_at: new Date(deadline).toISOString() };
+    const snapshot = { pending: [card], history: [], can_approve: true };
+    const page = await projectPage(t, '/p/alpha', { routes: { [url]: [200, snapshot] } });
+    const pending = page.byId['actions-pending'];
+    const tick = async () => { for (const timer of page.panelTimers) await timer(); };
+    const requests = () => page.urls().filter(u => u === url).length;
+    assert.ok(pending.all().some(n => n.tag === 'button' && n.textContent === 'Approve'));
+    snapshot.pending = [];
+    await tick();
+    assert.equal(requests(), 2);
+    assert.equal(pending.textContent, 'None');
+    if (outcome === 'terminal result') {
+      snapshot.history.push({ ...card, state: 'done' });
+      await tick();
+      assert.equal(requests(), 3);
+      assert.match(page.byId['actions-history'].textContent, /done/);
+    } else {
+      await tick();
+      assert.equal(requests(), 3);
+      now = deadline;
+    }
+    await tick();
+    assert.equal(requests(), 3);
+  });
+}

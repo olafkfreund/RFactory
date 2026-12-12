@@ -106,7 +106,7 @@ Remove the paired opt-in or set the scope flag false and the environment switch 
 - Diff review, step 5. At the lead's request, Codex added and ran the required Chromium project-page case with the real notes and actions managers and a fake writer.
 
 - Re-review, step 2. Rejection and expiry of an agreed card publish the final no-write state to the note in memory and attempt the journal append. A failed append can leave the terminal row absent from the journal. The old approval is unusable and the note can stage a new proposal.
-- Re-review, step 4. A project page with staging unavailable continues refreshing Actions while its snapshot contains a pending agreed card. Local countdown rendering resumes after the pending row clears.
+- Re-review, step 4. A project page with staging unavailable continues refreshing Actions for each observed pending agreed card until the terminal result appears or its approval deadline passes. An empty snapshot removes the approval controls and preserves the deadline for polling.
 
 ## Evidence
 
