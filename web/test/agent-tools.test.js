@@ -205,3 +205,76 @@ test('agent record excludes workspace Jira rows before pagination with writes on
     assert.equal(next.next, undefined);
   }
 });
+
+async function liveGrant() {
+  const { createGrantManager } = require('../grants.js');
+  const email = 'owner@example.test';
+  let now = clock.now();
+  const ctx = { sessionId: 'session', linkHash: 'link', projectId: 'repo:1', inCall: true, scope: 'tests' };
+  const grants = createGrantManager({
+    clock: { now: () => now, setTimeout() {}, clearTimeout() {} },
+    schedule: { match: () => ({ id: 'slot', ends_at: clock.now() + 60000 }) },
+    roles: { has: (actor, role) => actor === email && role === 'approver' },
+    record: { async append() {} },
+  });
+  const call = { running: true, project: { id: ctx.projectId }, grantStatus: () => grants.status(ctx) };
+  const { tools } = setup({ call, readGrant: () => call.grantStatus() });
+  const read = () => result(tools, 'grant_status');
+  const { code } = await grants.requestCode(email, ctx);
+  const pending = await read();
+  const { status, grant } = await grants.verifyCode(email, { ...ctx, code, isLive: () => true });
+  assert.equal(status, 200);
+  assert.deepEqual(await read(), { grant: { scope: 'tests', expires_at: grant.expires_at } });
+  assert.deepEqual(pending, { grant: null });
+  return { read, ctx, expire: () => { now = grant.expires_at; }, revoke: () => grants.revoke(email, { grantId: grant.grant_id }) };
+}
+
+test('grant status is empty when expired', async () => {
+  const { expire, read } = await liveGrant();
+  expire();
+  assert.deepEqual(await read(), { grant: null });
+});
+
+test('grant status is empty when revoked', async () => {
+  const { revoke, read } = await liveGrant();
+  assert.equal((await revoke()).status, 200);
+  assert.deepEqual(await read(), { grant: null });
+});
+
+test('grant status hides cross-project calls', async () => {
+  const call = { running: false, project: { id: 'repo:1' } };
+  const slot = { starting: false };
+  let reads = 0;
+  const { tools } = setup({ call, slot, readGrant() { reads++; return { grant: null }; } });
+  const hidden = { tool: 'grant_status', project: '-', result: { grant: null } };
+  async function checkHidden(identity = agent) {
+    assert.deepEqual(await tools.call(identity, 'grant_status', {}), hidden);
+    assert.equal(reads, 0);
+  }
+  await checkHidden();
+  call.running = true;
+  slot.starting = true;
+  await checkHidden();
+  slot.starting = false;
+  call.project = null;
+  await checkHidden();
+  call.project = { id: 'repo:2' };
+  await checkHidden();
+  call.project = { id: 'repo:3' };
+  await checkHidden({ ...agent, projects: ['repo:3'] });
+  call.project = { id: 'repo:1' };
+  assert.deepEqual(await result(tools, 'grant_status'), hidden.result);
+  assert.equal(reads, 1);
+  const live = await liveGrant();
+  live.ctx.sessionId = 'replacement';
+  assert.deepEqual(await live.read(), hidden.result);
+});
+
+test('grant status hides other-user grant details', async () => {
+  const grant = { scope: 'tests', expires_at: clock.now(), grant_id: 'grant-private', granted_by: 'other@example.test' };
+  const { tools } = setup({ call: { running: true, project: { id: 'repo:1' } },
+    readGrant: () => ({ grant, code: 'ABC234', pending: true, scheduled: true, can_verify: true }),
+    record: { readDay: async () => [{ line: 1, entry: { kind: 'grant', project_id: 'repo:1', ...grant } }] } });
+  assert.deepEqual(await result(tools, 'grant_status'), { grant: { scope: 'tests', expires_at: clock.now() } });
+  assert.deepEqual((await result(tools, 'record', { project: 'repo:1' })).lines, []);
+});

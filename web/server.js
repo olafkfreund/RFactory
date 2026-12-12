@@ -638,7 +638,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   record.prune();
   setInterval(() => record.prune(), 86400000).unref();
   if (scope.shares_enabled) {
-    shares = require('./shares.js').createShareManager({ board: () => source.boardView(), record, redactor, scope, approvers: roles, enabled: true });
+    shares = require('./shares.js').createShareManager({ board: () => source.boardView(), source, rebind, record, redactor, scope, approvers: roles, enabled: true });
     await shares.recover();
   }
   const mayUseMeeting = (id, email) => roles.has(email, 'member') && scope.projects?.allow.some(p => p.id === id) && meetingMember(scope, id, email);
@@ -750,7 +750,8 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
   const source = createSource({ mcpUrl: scope.source.mcp_url, key, repositoryId: scope.source.repository_id, redactor, bounded: true });
   await source.start();
   const reads = createReads({ scope });
-  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, slot, actions, shares, investigations, record, commit });
+  const readGrant = call?.grantStatus ? () => call.grantStatus() : undefined;
+  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit });
   const endpoint = require('@rfactory/core/src/agent-endpoint.js').createAgentEndpoint({ agents, tools, port });
   const url = await endpoint.start();
   return { endpoint, url, source, close: async () => { await endpoint.close(); await source.close?.(); } };
