@@ -1,17 +1,17 @@
-# Graph Report - 114-jwks-probe  (2026-12-12)
+# Graph Report - 60-removal-runbook  (2026-12-12)
 
 ## Corpus Check
-- 422 files · ~701,107 words
+- 439 files · ~743,607 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
 ## Summary
-- 4981 nodes · 9056 edges · 333 communities (294 shown, 39 thin omitted)
-- Extraction: 84% EXTRACTED · 16% INFERRED · 0% AMBIGUOUS · INFERRED: 1463 edges (avg confidence: 0.91)
+- 5231 nodes · 9572 edges · 338 communities (297 shown, 41 thin omitted)
+- Extraction: 83% EXTRACTED · 17% INFERRED · 0% AMBIGUOUS · INFERRED: 1597 edges (avg confidence: 0.91)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6e434a67`
+- Built from commit: `a4c13e8f`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -20,24 +20,24 @@
 - app.test.js
 - rfb.js
 - test/call.test.js
-- web/test/notes.test.js
-- createCallManager
-- claude-cli.js
+- logging.js
+- Steps
+- takeInventory
 - createLifecycle
 - createGrantManager
-- Websock
+- .off
 - Plan: run RFactory in the factory cluster
-- test desktop-ui.test.js
+- desktop-ui.test.js
 - guard.test.js
-- ._updateClip
+- startup-timing.test.js
 - runner runner.test.js
 - agent-tools.js
 - e2e-inventory.test.js
-- redact.js
+- makeRedactor
 - runner runner.js
-- cfactory-write.js
+- avatar-renderer.test.js
 - test server.test.js
-- logging.js
+- cli.test.js
 - avatar-state.test.js
 - Profiles
 - github-web.test.js
@@ -46,63 +46,63 @@
 - rfactory-standup.js
 - join
 - server.js
-- cap
+- e2e-remove.test.js
 - share.js
 - claude-cli.test.js
 - ref_node_assert
-- main
+- tts.test.js
+- How the bot hears
+- lookups.js
 - createHearing
-- lookups.test.js
-- captions
 - stt-bridge.test.js
 - deflate.js
-- cfactory-write.test.js
+- cfactory-write.js
 - kyverno-scope.test.js
 - verify verify.test.js
 - rfactory.test.js
-- Spec: the bot hears the call itself (its own speech-to-text)
-- .text
+- listen
+- Steps
 - inflate.js
 - verify net.sh
 - verify profiles.sh
-- avatar-renderer.test.js
+- Intent: removal script and operator runbook for `e2e-*` cleanup
 - e2e-inventory.js
 - spike hello-call.test.js
 - app.js
-- makeRedactor
+- e2e-remove.test.js
 - createInvestigationManager
-- guard.js
+- `e2e-*` cleanup operator runbook
 - handleConnect
 - runner protocol.js
-- cli.test.js
+- kubevirt.test.js
 - schedule.test.js
 - proxy.js
-- Deviations from the spec (for approval with this plan)
-- lookupAnswer
-- web/package.json
+- Design
+- Plan: Elevated calls, slice 2 — require a `branch-write` grant for `code_card` and `run_card`
+- @rfactory/core
 - agent-endpoint.js
 - reaper reaper.test.js
 - blocked
-- Steps
-- kubevirt.test.js
+- web/call.js
+- takeInventory
 - test cfactory.test.js
 - agent/call.js
 - proxy.test.js
-- ref_node_crypto
+- profiles.test.js
 - bot bot/package.json
-- review.js
+- Steps
 - trees.js
 - runner k8s-lifecycle.test.js
 - live-view.test.js
-- checkFacts
+- createHearing
 - Display
-- Steps
-- gateway
+- refresh.js
+- Design
 - spike spike/package.json
-- startup-timing.test.js
+- startup-timing.js
 - test run.test.js
-- createShareManager
-- web/call.js
+- @rfactory/core
+- RFB
 - core/package.json
 - rfactory.js
 - bot run()
@@ -111,46 +111,46 @@
 - rfactory-client.js
 - desktop desktop/package.json
 - createNotesManager
-- stt.test.js
+- How the bot hears
 - Spec: an approved, read-only Claude investigation from the call
 - Design
 - el
-- Plan: a read-only standup from one Jira project, on the page (first slice of #59)
-- RFB
+- allowlist.js
+- Websock
 - k3d k14-env.sh
 - verify handover.sh
 - Intent: project-aware calls
-- web/test/actions.test.js
+- jira.test.js
 - Design
 - verify lifecycle.sh
 - Design
 - vnc.test.js
-- createActionManager
+- share.test.js
 - k3d gate.sh
-- ref_node_stream
+- Keyboard
 - meeting-browser.test.js
 - des.js
 - Design
-- shares.test.js
-- standup.test.js
+- share.test.js
+- protocol.test.js
 - boundary.test.js
-- Plan: an MCP server for agents, slice A: read RFactory with a read key
+- checkFacts
 - Intent: call the bot "Factory"
 - RSAAESAuthenticationState
-- shell-browser.test.js
-- k14 results: agent workspace desktops on k3d with KubeVirt
+- Decisions (carried from the approved intent and spec)
+- Design
 - verify e2e.sh
-- H264Decoder
+- H264Context
 - k3d k11.sh
 - k3d mk-tls.sh
-- Plan: project-aware calls, slice B (writes for every project)
+- claude-cli.js
 - verify liveview.sh
-- refresh.js
-- client.js
+- ok
+- client.test.js
 - Spec: one live test call with 5-10 team members talking to Factory
 - GestureHandler
-- test/board.test.js
-- k8s-policy.js
+- createRecord
+- lifecycle.js
 - browser.js
 - rfactory-auth.js
 - jira.test.js
@@ -170,32 +170,32 @@
 - spike run.sh
 - points
 - util.js
-- Spec: call the bot "Factory"
+- web/test/actions.test.js
 - check-egress.test.sh
-- client.test.js
-- share.test.js
+- running
+- grants.js
 - md5.js
 - TightDecoder
 - readiness.sh
-- ._handleMouse
+- RFB
 - readme.test.js
 - desktop-routes.test.js
 - eyes
 - scoped
-- Design
+- net.js
 - Socket
 - teams-tap-spike.js
 - Design
 - Intent: clean up the `e2e-*` test repositories (GitHub and CFactory)
 - protocol.test.js
 - Intent: run a Claude terminal from the call, and show it
-- notes-publication.js
+- k14 results: agent workspace desktops on k3d with KubeVirt
 - agent-endpoint.test.js
 - Intent: run RFactory in the factory cluster like the other Factory services
 - desktop.test.js
 - Spec: Phase 0, the Linux call test
 - Intent: A face for the bot that talks when it speaks
-- Design
+- meetings.test.js
 - Intent: an MCP server for agents, slice A: read RFactory with a read key
 - ZRLEDecoder
 - Intent: Meeting agent Phase 3, act on the Factories from the call
@@ -203,7 +203,7 @@
 - Intent: Meeting agent Phase 1b, a voice standup in Google Meet
 - Intent: Review and control the Factories from the standup and the bot
 - bootstrap-secrets.test.sh
-- allowlist.js
+- core/test/actions.test.js
 - Intent: Meeting agent web app for the Factories
 - Intent: Standalone mode, without the Factories
 - Intent: Agent workspace, a disposable desktop per call
@@ -212,7 +212,7 @@
 - portraits
 - index.js
 - source-guard.test.js
-- ref_node_fs
+- ._updateConnectionState
 - LegacyCrypto
 - theme.js
 - RSACipher
@@ -223,13 +223,13 @@
 - SHELL_INVENTORY.md
 - Intent: standup notes: record what is agreed, turn it into cards, publish the notes
 - bootstrap-secrets.sh
-- net.js
+- Spec: Phase 1b, a voice standup in Google Meet
 - assert-signature-location.sh
 - openai-responses.test.js
 - mesh
 - move
 - Intent: the call Chrome runs with its sandbox on, so Meet admits the bot
-- Standalone mode S1: end-to-end results (#2 step 10)
+- createShare
 - anchors
 - anchors
 - anchors
@@ -249,130 +249,135 @@
 - Buf8
 - deflateInfo
 - inflateInfo
-- createMeetings
+- Intent: in-call agents, the model with live tools, provider chosen per call
 - failure
 - check-egress.sh
-- Design
+- observer.js
 - Intent: one live test call with 5-10 team members talking to Factory
 - Spec: the call Chrome runs with its sandbox on, so Meet admits the bot
 - callevents.js
-- run.js
 - Design
-- observer.js
+- ref_node_fs
+- notes-publication.js
 - Keyboard
-- core/test/actions.test.js
-- greet
+- effects.js
+- meeting-browser.test.js
 - Intent: a user guide and a feature list for RFactory
-- loadScope
+- scope.js
 - Intent: Jira and Confluence: work items from Jira, follow-ups to Jira, notes to Confluence
 - Plan: `e2e-*` cleanup, first slice: the read-only inventory script
-- refuseKeyEnv
+- loadScope
 - Steps
-- Design
+- Plan: A face for the bot that talks when it speaks
 - share-desktop.test.js
-- createShare
-- Design
+- createProxy
+- Steps
 - loadRoles
-- Plan: Probe Keycloak JWKS reachability from the RFactory pod
+- ref_node_crypto
 - Design
 - Intent: Phase 2, slice A: the bot joins a Zoom meeting as a guest
-- createGuard
-- k8s-policy.test.js
-- meeting.js
-- Plan: standup notes, slice 1: dictated notes, review on the page, a Markdown download
-- .expired
-- Steps
-- Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant
-- profile.test.js
 - origin
 - createCfactorySource
+- meeting.js
+- Plan: Standalone GitLab standup on the web page (slice S3 of #2)
+- github-read.js
+- Steps
+- createControl
+- Intent: redact credentials that wrap across log lines
+- createShare
+- Intent: see why Meet refuses the call bot, and recover from it
 - Plan: Recover complete commands and dismiss the captions dialog in Meet
 - Desktop VMs on the k3d factory cluster
 - Plan: Give every Factory meeting a project workspace
-- ok
+- Plan: enforce an egress limit for the RFactory pod
 - desktop-startup-timing.md
 - Multi-participant live test
 - Intent: the bot hears the call itself (its own speech-to-text)
-- Steps
+- k8s-policy.test.js
 - Plan: Per-call choice of Claude or OpenAI
 - Spec: Choose Claude or OpenAI for read-only answers in a call
-- Steps
+- blocked
 - Plan: Phase 0, the Linux call test
-- @rfactory/core
-- a
+- observer.js
+- report
 - Intent: elevated calls, slice 1: pair a call in the portal and hold a grant for it
 - RFactory user guide
 - Plan: Clear the RFactory web release gate for the Meet captions fixes
-- validLink
-- Intent: see why Meet refuses the call bot, and recover from it
+- Spec: RFactory README and feature list (slice 1)
+- Steps
 - Intent: Measure and reduce desktop startup time for calls
 - Spec: Give every Factory meeting a project workspace
 - Intent: Publish approved standup notes through a pull request
 - Spec: Recover complete commands and dismiss the captions dialog in Meet
-- createProxy
+- Plan: the call Chrome runs with its sandbox on, so Meet admits the bot
 - Plan: Publish approved standup notes through a pull request
 - Desktop startup timing baseline
 - RFactory operator guide
 - Common requests during a call
-- fill_window
+- Intent: in-call agents, the model with live tools, provider chosen per call
 - Plan: Add project-bound Jira reads to calls
 - Spec: User and operator guides for RFactory
 - Spec: Read Jira issues in a project call
 - Spec amendment: Report protected cards in the e2e inventory
-- hearing.js
+- Plan: A face for the bot that talks when it speaks
 - Plan: Publish the user and operator guides
 - Plan: Keep protected cards visible in the held inventory
 - Intent: Recover complete commands and dismiss the captions dialog in Meet
 - inflator.js
-- Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave
-- Intent: Enforce an egress limit for the RFactory pod
-- lookup-endpoint.test.js
-- Plan: the call Chrome runs with its sandbox on, so Meet admits the bot
-- Intent: the first question after the bot joins is heard in Meet captions mode
-- Intent: Probe Keycloak JWKS reachability from the RFactory pod
-- cfactory.js
-- Spec: the bot hears in audio mode, and joins Meet on the first try
+- check
+- Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant
+- Plan: RFactory README and feature list (slice 1)
+- fill_window
+- Intent: see why Meet refuses the call bot, and recover from it
+- validNumber
+- Plan: Show the CFactory board in the call
+- e2e-remove.js
 - Intent: Clear the RFactory web release gate for the Meet captions fixes
 - Intent: Give every Factory meeting a project workspace
-- running
-- renderNotes
-- Spec: Agent workspace, a disposable desktop per call
+- ref_node_fs
+- Spec: Phase 3, act on the Factories from the call
+- a
+- Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave
+- Intent: removal script and operator runbook for `e2e-*` cleanup
+- Plan: the call Chrome runs with its sandbox on, so Meet admits the bot
 - Spec: Clear the RFactory web release gate for the Meet captions fixes
-- Intent: redact credentials that wrap across log lines
-- speak
-- gateway.js
-- grants.test.js
-- compare
+- Plan: an approved, read-only Claude investigation from the call (RFactory side)
 - makeTable
+- Plan: Review and standup from the board (#28, slice 1)
+- loadActions
+- ref_node_crypto
+- makeTable
+- cap
+- createApi
 
 ## God Nodes (most connected - your core abstractions)
 1. `RFB` - 103 edges
-2. `makeRedactor()` - 53 edges
-3. `createCallManager()` - 47 edges
-4. `createLifecycle()` - 46 edges
-5. `createApp()` - 44 edges
-6. `loadScope()` - 40 edges
+2. `makeRedactor()` - 58 edges
+3. `loadScope()` - 49 edges
+4. `createCallManager()` - 47 edges
+5. `createApp()` - 47 edges
+6. `createLifecycle()` - 46 edges
 7. `createInvestigationManager()` - 38 edges
 8. `Steps` - 38 edges
-9. `Steps` - 37 edges
-10. `run()` - 36 edges
+9. `run()` - 36 edges
+10. `checkFacts()` - 36 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Alternatives rejected` --references--> `afterJoin()`  [INFERRED]
-  spec/2026-11-27-56-first-question-captions.md → bot/run.js
 - `Steps` --references--> `event()`  [INFERRED]
   plan/2026-11-21-16-own-speech-to-text.md → bot/test/stt-bridge.test.js
+- `Proposed outcome` --references--> `compareAfter()`  [INFERRED]
+  intent/2026-12-12-60-removal-runbook.md → core/bin/e2e-inventory.js
 - `Findings this design rests on (checked 2026-11-19)` --references--> `code()`  [INFERRED]
   spec/2026-11-19-18-claude-terminals.md → core/bin/e2e-inventory.js
+- ``core/tools/e2e-remove.js`` --references--> `takeInventory()`  [INFERRED]
+  docs/e2e-removal-runbook.md → core/bin/e2e-inventory.js
 - `Decisions carried over (approved intent and spec)` --references--> `hashPayload()`  [INFERRED]
   plan/2026-11-19-18-claude-terminals.md → core/src/actions/allowlist.js
-- `3. Tests` --references--> `createHearing()`  [INFERRED]
-  spec/2026-11-26-62-bot-name-factory.md → core/src/call/hearing.js
 
 ## Import Cycles
 - None detected.
 
-## Communities (333 total, 39 thin omitted)
+## Communities (338 total, 41 thin omitted)
 
 ### Community 0 - "verify lib.sh"
 Cohesion: 0.07
@@ -380,25 +385,25 @@ Nodes (50): act(), admin(), api(), api_up(), approver(), as_pod_user(), ask(), b
 
 ### Community 1 - "app.test.js"
 Cohesion: 0.09
-Nodes (15): renderFooter(), ALPHA, assert, base, BETA, card(), Node, notesShim() (+7 more)
+Nodes (16): renderFooter(), ALPHA, assert, base, BETA, card(), Node, notesShim() (+8 more)
 
 ### Community 2 - "rfb.js"
 Cohesion: 0.06
-Nodes (18): CopyRectDecoder, JPEGDecoder, RawDecoder, RREDecoder, TightPNGDecoder, ZlibDecoder, Deflator, encodings (+10 more)
+Nodes (18): CopyRectDecoder, JPEGDecoder, RawDecoder, RREDecoder, ZlibDecoder, Deflator, encodings, _buildExtendedClipboardFlags() (+10 more)
 
 ### Community 3 - "test/call.test.js"
 Cohesion: 0.05
-Nodes (24): assert, CLAUDE_CHOICE, { createActionManager }, { createCallManager }, { createGrantManager }, { createInvestigationManager }, { EventEmitter }, fakeClock() (+16 more)
+Nodes (27): hashLink(), assert, CLAUDE_CHOICE, { createActionManager }, { createCallManager }, { createGrantManager }, { createInvestigationManager }, { EventEmitter } (+19 more)
 
-### Community 4 - "web/test/notes.test.js"
-Cohesion: 0.13
-Nodes (16): approveFor(), assert, { createHash }, { createNotesManager }, KEYS, { loadRoles }, { makeRedactor }, noteIds() (+8 more)
+### Community 4 - "logging.js"
+Cohesion: 0.09
+Nodes (4): HextileDecoder, DataChannel, rawChannelProps, ReadyStates
 
-### Community 5 - "createCallManager"
-Cohesion: 0.26
-Nodes (18): Steps, createCallManager(), announceProvider(), armQuiet(), audio(), captionSeen(), grantStatus(), incoming() (+10 more)
+### Community 5 - "Steps"
+Cohesion: 0.47
+Nodes (6): Steps, grantStatus(), pairingContext(), requestPairing(), revokeGrant(), verifyPairing()
 
-### Community 6 - "claude-cli.js"
+### Community 6 - "takeInventory"
 Cohesion: 0.12
 Nodes (16): ACTION_SYSTEM_PROMPT, ARGV, CAPTIONS_ACTION_GUIDANCE, { checkFacts }, { claudeHash, checkClaudeHome }, DESKTOP_SYSTEM_PROMPT, fs, LOOKUP_ERRORS (+8 more)
 
@@ -407,20 +412,28 @@ Cohesion: 0.11
 Nodes (36): createLifecycle(), accept(), allowAccept(), attachAgent(), boot(), callAttach(), cancel(), cancelNow() (+28 more)
 
 ### Community 8 - "createGrantManager"
-Cohesion: 0.23
-Nodes (20): allows(), binding(), createGrantManager(), check(), clearCode(), clearGrant(), emit(), endCall() (+12 more)
+Cohesion: 0.30
+Nodes (16): binding(), createGrantManager(), clearCode(), clearGrant(), emit(), endCall(), expireGrant(), finishGrant() (+8 more)
+
+### Community 9 - ".off"
+Cohesion: 0.10
+Nodes (16): assert, bareBlocked, bareStarted, before, card, { createCfactoryWriter, createNotesPublicationSink }, { createHash }, fs (+8 more)
 
 ### Community 10 - "Plan: run RFactory in the factory cluster"
-Cohesion: 0.20
-Nodes (10): Branches and worktrees, Corrections to the approved spec, Deviations, Lead steps, in order, Plan: run RFactory in the factory cluster, Rollback, Steps, Tests (+2 more)
+Cohesion: 0.15
+Nodes (13): Branches and worktrees, Corrections to the approved spec, Decisions (from the approved spec; owner defaults accepted 2026-11-24), Deviations, Landing record (2026-11-24), Lead steps, in order, Live check results (step 12), Plan: run RFactory in the factory cluster (+5 more)
 
-### Community 11 - "test desktop-ui.test.js"
+### Community 11 - "desktop-ui.test.js"
 Cohesion: 0.09
 Nodes (21): API(), boot(), clear(), countdownText(), el(), post(), render(), renderProfiles() (+13 more)
 
 ### Community 12 - "guard.test.js"
 Cohesion: 0.13
 Nodes (14): assert, { buildPolicy }, cniResult(), entry, { execFileSync }, fake(), fs, https (+6 more)
+
+### Community 13 - "startup-timing.test.js"
+Cohesion: 0.12
+Nodes (15): assert, { execFileSync, spawn, spawnSync }, fs, k8s(), { once }, os, path, pod() (+7 more)
 
 ### Community 14 - "runner runner.test.js"
 Cohesion: 0.08
@@ -431,60 +444,64 @@ Cohesion: 0.07
 Nodes (30): start(), action, atom(), { CARD_KEY }, createAgentTools(), invoke(), descriptions, freshness (+22 more)
 
 ### Community 16 - "e2e-inventory.test.js"
-Cohesion: 0.11
-Nodes (23): assert, { build, hashOf, compare, compareAfter, main }, clone(), endpointsOf(), { EventEmitter }, fixture(), fs, ghFake() (+15 more)
+Cohesion: 0.12
+Nodes (22): assert, { build, hashOf, compare, compareAfter, main, takeInventory }, clone(), endpointsOf(), { EventEmitter }, fixture(), fs, ghFake() (+14 more)
 
-### Community 17 - "redact.js"
-Cohesion: 0.16
-Nodes (18): base64(), JOINED_RULES, jwtSpans(), KEY_VALUE_AT, keyValueAt(), keyValueMatch(), keyValueSpans(), redactString() (+10 more)
+### Community 17 - "makeRedactor"
+Cohesion: 0.07
+Nodes (45): revalidate(), base64(), GITLAB_MODEL, JOINED_RULES, jwtSpans(), KEY_VALUE_AT, keyValueAt(), keyValueMatch() (+37 more)
 
 ### Community 18 - "runner runner.js"
-Cohesion: 0.08
-Nodes (28): clearInterval(), createK8s(), { bridgeViewOnly }, clientStatus(), createHandler(), { createK8s }, { createLifecycle }, createUpgrade() (+20 more)
+Cohesion: 0.09
+Nodes (27): clearInterval(), createK8s(), { bridgeViewOnly }, clientStatus(), createHandler(), { createK8s }, { createLifecycle }, createUpgrade() (+19 more)
 
-### Community 19 - "cfactory-write.js"
-Cohesion: 0.14
-Nodes (19): authenticatedClient(), getClient(), invoke(), { boundedFetch }, { Client }, createCfactoryNotesPublication(), createCfactoryWriter(), { createHash } (+11 more)
+### Community 19 - "avatar-renderer.test.js"
+Cohesion: 0.08
+Nodes (18): assert, { buildRendererSource }, { chromium }, fs, path, test, connect(), handshake() (+10 more)
 
 ### Community 20 - "test server.test.js"
 Cohesion: 0.06
 Nodes (29): assert, boardData, { createApp, makeLogin }, fakeBrain, fs, GH_KEYS, ghItems, { handleCall } (+21 more)
 
-### Community 21 - "logging.js"
-Cohesion: 0.10
-Nodes (4): HextileDecoder, DataChannel, rawChannelProps, ReadyStates
+### Community 21 - "cli.test.js"
+Cohesion: 0.11
+Nodes (18): checkClaudeModel(), { createHash }, destinationHash(), fs, path, turn(), { destinationHash }, OpenAI (+10 more)
 
 ### Community 22 - "avatar-state.test.js"
 Cohesion: 0.10
 Nodes (15): buildRendererSource(), installAvatar(), draw(), portrait(), triangle(), { source }, stateFactory(), createState() (+7 more)
 
+### Community 23 - "Profiles"
+Cohesion: 0.17
+Nodes (5): fs, LABEL, name(), Profiles, { randomUUID, hkdfSync }
+
 ### Community 24 - "github-web.test.js"
-Cohesion: 0.06
-Nodes (35): { Client }, connect(), call(), fetchScope(), getItem(), itemActivity(), paged(), { execFile } (+27 more)
+Cohesion: 0.05
+Nodes (40): { Client }, connect(), call(), fetchScope(), getItem(), itemActivity(), paged(), { execFile } (+32 more)
 
 ### Community 25 - "agents.test.js"
 Cohesion: 0.09
-Nodes (20): composeAgents(), agents, assert, cards, { Client }, compose(), { createApp, composeAgents, composeWrites, refuseKeyEnv }, fs (+12 more)
+Nodes (19): agents, assert, cards, { Client }, compose(), { createApp, composeAgents, composeWrites, refuseKeyEnv }, fs, { loadRoles } (+11 more)
 
 ### Community 26 - "core/test/notes.test.js"
 Cohesion: 0.13
 Nodes (20): hashPayload(), checkNote(), closeEvidence(), { FAILED }, { hashPayload }, KINDS, notesHash(), { reviewCard, ACTIVE } (+12 more)
 
 ### Community 27 - "rfactory-standup.js"
-Cohesion: 0.09
-Nodes (31): { checkFacts }, count(), fs, main(), path, { setup }, ageOf(), approveClaude() (+23 more)
+Cohesion: 0.13
+Nodes (22): ageOf(), approveClaude(), causes(), { checkFacts }, { connect }, { createBrain }, { createCfactorySource }, { createClaudeBrain, ARGV: CLAUDE_ARGV } (+14 more)
 
 ### Community 28 - "join"
-Cohesion: 0.09
-Nodes (27): releaseAttempt(), code(), join(), Steps, Decisions (approved intent and spec), Deviations, Plan: see why Meet refuses the call bot, and recover from it, Rollback (+19 more)
+Cohesion: 0.15
+Nodes (36): projectProviders(), runner(), Captions vs own transcription, Deviations (Codex review of the approved plan, 2026-11-17), createCallManager(), addressed(), announceProvider(), answer() (+28 more)
 
 ### Community 29 - "server.js"
-Cohesion: 0.09
-Nodes (36): 5. The web app and the page (`web/server.js`, `web/public/app.js`), { buildStandup, speakStandupHeadline }, createReads(), bind(), listProjects(), describe(), { mapCard }, refusal() (+28 more)
+Cohesion: 0.06
+Nodes (73): mapJira(), summarise(), Steps, Approved decisions carried from the spec, Steps, C1. Scope (`core/src/scope.js`), C2. Shared reads (`web/reads.js`), C3. Project ids on entries (+65 more)
 
-### Community 30 - "cap"
-Cohesion: 0.67
-Nodes (3): cap(), collect(), walk()
+### Community 30 - "e2e-remove.test.js"
+Cohesion: 0.12
+Nodes (14): assert, { buildRemovalPlan, compareBeforePhase, compareAfterPhase, main }, { EventEmitter }, fs, { hashOf, takeInventory, main: inventoryMain }, makeHarness(), makeWorld(), nodePath (+6 more)
 
 ### Community 31 - "share.js"
 Cohesion: 0.13
@@ -495,36 +512,36 @@ Cohesion: 0.13
 Nodes (26): createClaudeBrain(), answerTurn(), checkDestination(), lookupTurn(), note(), propose(), run(), stop() (+18 more)
 
 ### Community 33 - "ref_node_assert"
-Cohesion: 0.06
-Nodes (29): assert, crypto, dir, fs, ids, manifest, path, test (+21 more)
-
-### Community 34 - "main"
-Cohesion: 0.21
-Nodes (11): Deviations from the spec (approved with this plan), Final review deviations from this plan, main(), makeLogin(), refuseJiraEnv(), createTts(), say(), fs (+3 more)
-
-### Community 35 - "createHearing"
 Cohesion: 0.08
-Nodes (30): guestHelper(), createHearing(), heard(), assert, { createHearing }, fakeClock(), headlineRequests, noteRequests (+22 more)
+Nodes (22): toSpeech(), assert, checked(), { checkFacts, checkFactsDetailed }, snapshot, test, assert, fs (+14 more)
 
-### Community 36 - "lookups.test.js"
-Cohesion: 0.08
-Nodes (23): FACTORY, GITHUB, JIRA, { mapCard }, specs, { STATES }, validate(), { validPath, validNumber } (+15 more)
+### Community 34 - "tts.test.js"
+Cohesion: 0.09
+Nodes (22): CAPTION_WAKE, createHearing(), heard(), NOTE, NOTES, SELF_NAMES, WAKE, assert (+14 more)
 
-### Community 37 - "captions"
-Cohesion: 0.10
-Nodes (21): captions(), When the bot starts to hear (Meet captions), Approval (2026-11-27), Decisions (the approved intent and spec), Deviations, Plan: the first question after the bot joins is heard in Meet captions mode, Rollback, Tests (+13 more)
+### Community 35 - "How the bot hears"
+Cohesion: 0.11
+Nodes (19): checkFactsDetailed(), exact(), Decisions (the approved intent and spec), Deviations, Plan: finish the "Factory" rename and stop false wakes at a caption block start, Rollback, Steps, Tests (+11 more)
+
+### Community 36 - "lookups.js"
+Cohesion: 0.09
+Nodes (18): createLookups(), FACTORY, GITHUB, JIRA, { mapCard }, specs, { STATES }, validate() (+10 more)
+
+### Community 37 - "createHearing"
+Cohesion: 0.11
+Nodes (23): afterJoin(), captions(), Approval (2026-11-27), Decisions (the approved intent and spec), Deviations, Plan: the first question after the bot joins is heard in Meet captions mode, Rollback, Steps (+15 more)
 
 ### Community 38 - "stt-bridge.test.js"
-Cohesion: 0.08
-Nodes (11): installSttBridge(), assert, event(), fs, { installSttBridge }, path, RTCRtpReceiver, RTCRtpSender (+3 more)
+Cohesion: 0.06
+Nodes (16): installSttBridge(), assert, event(), fs, { installSttBridge }, path, RTCRtpReceiver, RTCRtpSender (+8 more)
 
 ### Community 39 - "deflate.js"
 Cohesion: 0.08
 Nodes (33): deflate(), deflateEnd(), deflateInit(), deflateInit2(), deflateReset(), deflateResetKeep(), deflateSetDictionary(), DeflateState() (+25 more)
 
-### Community 40 - "cfactory-write.test.js"
-Cohesion: 0.10
-Nodes (16): assert, bareBlocked, bareStarted, before, card, { createCfactoryWriter, createNotesPublicationSink }, { createHash }, fs (+8 more)
+### Community 40 - "cfactory-write.js"
+Cohesion: 0.14
+Nodes (20): authenticatedClient(), getClient(), invoke(), { boundedFetch }, { Client }, createCfactoryNotesPublication(), createCfactoryWriter(), { createHash } (+12 more)
 
 ### Community 41 - "kyverno-scope.test.js"
 Cohesion: 0.14
@@ -535,16 +552,16 @@ Cohesion: 0.10
 Nodes (19): assert, beats(), CHECKS, fs, http, INPUT, { join }, LIB (+11 more)
 
 ### Community 43 - "rfactory.test.js"
-Cohesion: 0.11
-Nodes (23): app(), assert, BIN, cli(), run(), signedIn(), start(), { createApp } (+15 more)
+Cohesion: 0.10
+Nodes (22): assert, BIN, cli(), run(), signedIn(), start(), { createApp }, { execFile, spawn } (+14 more)
 
-### Community 44 - "Spec: the bot hears the call itself (its own speech-to-text)"
-Cohesion: 0.14
-Nodes (13): base(), 1. The service: `rfactory-stt`, 2. In the bot (`bot/run.js`, both deployments): cut speech, send segments, 3. In the call manager (`web/call.js`): transcribe and hear, 4. The listen setting, 5. Packaging and deploy, Alternatives rejected, Design (+5 more)
+### Community 44 - "listen"
+Cohesion: 0.13
+Nodes (14): base(), Decisions (approved intent and spec, as delivered in slice A), 1. The service: `rfactory-stt`, 2. In the bot (`bot/run.js`, both deployments): cut speech, send segments, 3. In the call manager (`web/call.js`): transcribe and hear, 4. The listen setting, 5. Packaging and deploy, Alternatives rejected (+6 more)
 
-### Community 45 - ".text"
-Cohesion: 0.07
-Nodes (41): idle(), outcome(), commit(), listen(), action(), web(), bash(), `listen` values and the per-platform `auto` rule (+33 more)
+### Community 45 - "Steps"
+Cohesion: 0.04
+Nodes (72): idle(), code(), commit(), app(), listen(), action(), join(), web() (+64 more)
 
 ### Community 46 - "inflate.js"
 Cohesion: 0.08
@@ -558,63 +575,63 @@ Nodes (17): BP, connect(), deadline_left(), hello(), mk_target(), mkp(), NIP, no
 Cohesion: 0.23
 Nodes (18): app_restore(), app_sync(), argo_app(), attach(), ciphertext(), cm_field(), errmatch(), extra_cleanup() (+10 more)
 
-### Community 49 - "avatar-renderer.test.js"
-Cohesion: 0.11
-Nodes (13): source, commit, path, repo, assert, { buildRendererSource }, { chromium }, fs (+5 more)
+### Community 49 - "Intent: removal script and operator runbook for `e2e-*` cleanup"
+Cohesion: 0.07
+Nodes (20): http, { ListToolsRequestSchema, CallToolRequestSchema }, { randomBytes, timingSafeEqual }, { Server }, { StreamableHTTPServerTransport }, { ListToolsRequestSchema, CallToolRequestSchema }, { Server }, { StdioServerTransport } (+12 more)
 
 ### Community 50 - "e2e-inventory.js"
-Cohesion: 0.17
-Nodes (22): build(), codes(), { createCfactorySource }, { createHash }, fail(), FIXED, fs, keyOf() (+14 more)
+Cohesion: 0.13
+Nodes (31): build(), canon(), codes(), { createCfactorySource }, { createHash }, factoryObservations(), facts(), fail() (+23 more)
 
 ### Community 51 - "spike hello-call.test.js"
-Cohesion: 0.14
-Nodes (10): botName(), path, run(), assert, { EventEmitter }, fs, os, path (+2 more)
+Cohesion: 0.08
+Nodes (20): { buildRendererSource }, { CALL_EVENTS }, crypto, fs, { installSttBridge }, { makeRedactor }, os, path (+12 more)
 
 ### Community 52 - "app.js"
 Cohesion: 0.09
-Nodes (28): ACTION_HEADERS, grantRefresh, handleInvestigation(), INVESTIGATION_LIVE, investigationStateText(), investigationStoreOf(), investigationStores, loadInvestigations() (+20 more)
+Nodes (32): ACTION_HEADERS, decide(), decided(), decideInvestigation(), decideShare(), grantRefresh, handleShare(), INVESTIGATION_LIVE (+24 more)
 
-### Community 53 - "makeRedactor"
-Cohesion: 0.20
-Nodes (16): makeRedactor(), logSafeWindow(), toModel(), pemSpans(), assert, { makeRedactor }, test, { toModel, logSafe } (+8 more)
+### Community 53 - "e2e-remove.test.js"
+Cohesion: 0.12
+Nodes (15): assert, { createTts }, { EventEmitter }, fs, os, { PassThrough }, path, test (+7 more)
 
 ### Community 54 - "createInvestigationManager"
 Cohesion: 0.07
 Nodes (63): count(), COUNT_CLAIM, createInvestigationManager(), announce(), approve(), clearLiveTimers(), closeLog(), endCall() (+55 more)
 
-### Community 55 - "guard.js"
-Cohesion: 0.19
-Nodes (14): binding(), cidrFamily(), command(), apply(), { execFile }, execFileAsync, findVeth(), fs (+6 more)
+### Community 55 - "`e2e-*` cleanup operator runbook"
+Cohesion: 0.31
+Nodes (19): createShareManager(), approve(), cleanup(), close(), emit(), endCall(), expire(), frameFor() (+11 more)
 
 ### Community 56 - "handleConnect"
-Cohesion: 0.22
-Nodes (16): checkedAddresses(), addresses(), answerDns(), handleConnect(), handleForward(), serve(), drain(), inRange() (+8 more)
+Cohesion: 0.24
+Nodes (18): checkedAddresses(), get(), createProxy(), addresses(), answerDns(), entryFor(), handleConnect(), handleForward() (+10 more)
 
 ### Community 57 - "runner protocol.js"
 Cohesion: 0.27
 Nodes (15): board(), boolean(), columns, count(), hosts(), identity, log(), login() (+7 more)
 
-### Community 58 - "cli.test.js"
-Cohesion: 0.08
-Nodes (16): assert, CLI, { destinationHash, claudeHash }, dir, env, { EventEmitter }, { execFile }, fs (+8 more)
+### Community 58 - "kubevirt.test.js"
+Cohesion: 0.09
+Nodes (15): assert, CLI, { destinationHash, claudeHash }, dir, env, { EventEmitter }, { execFile }, fs (+7 more)
 
 ### Community 59 - "schedule.test.js"
-Cohesion: 0.12
-Nodes (21): { createHash, randomUUID }, createScheduleRegistry(), add(), list(), match(), remove(), save(), fs (+13 more)
+Cohesion: 0.14
+Nodes (17): { createHash, randomUUID }, createScheduleRegistry(), add(), list(), match(), remove(), save(), fs (+9 more)
 
 ### Community 60 - "proxy.js"
-Cohesion: 0.19
-Nodes (11): addressBits(), BASE_PROTECTED, crypto, dgram, dnsReply(), fs, http, ipv6Bytes() (+3 more)
+Cohesion: 0.17
+Nodes (14): addressBits(), BASE_PROTECTED, crypto, dgram, dnsReply(), fs, http, inRange() (+6 more)
 
-### Community 61 - "Deviations from the spec (for approval with this plan)"
-Cohesion: 0.09
-Nodes (23): label(), 8. Problems we hit, control(), wait(), Decisions carried over from the approved spec, Deviations from the spec (for approval with this plan), Facts checked in the real repos, Open questions for the owner (+15 more)
+### Community 61 - "Design"
+Cohesion: 0.08
+Nodes (28): label(), stopShare(), exec(), resolveLogin(), control(), Decisions carried over from the approved spec, Deviations from the spec (for approval with this plan), Facts checked in the real repos (+20 more)
 
-### Community 62 - "lookupAnswer"
-Cohesion: 0.23
-Nodes (17): projectProviders(), addressed(), answer(), askMeeting(), drain(), lookupAnswer(), notifyMeeting(), queueSpeech() (+9 more)
+### Community 62 - "Plan: Elevated calls, slice 2 — require a `branch-write` grant for `code_card` and `run_card`"
+Cohesion: 0.22
+Nodes (8): Deviations, Done when, Evidence, Plan: Elevated calls, slice 2 — require a `branch-write` grant for `code_card` and `run_card`, Post-merge, Review triage, Rollback, Tests
 
-### Community 63 - "web/package.json"
+### Community 63 - "@rfactory/core"
 Cohesion: 0.14
 Nodes (13): dependencies, @rfactory/core, devDependencies, playwright-core, engines, node, playwright-core, license (+5 more)
 
@@ -627,62 +644,62 @@ Cohesion: 0.17
 Nodes (13): createReaper(), leaseStale(), tick(), fs, main(), assert, { createReaper }, fake() (+5 more)
 
 ### Community 66 - "blocked"
-Cohesion: 0.28
-Nodes (17): Jira, Without the Factories, createPublications(), blocked(), canRead(), confirm(), destination(), eligible() (+9 more)
+Cohesion: 0.07
+Nodes (51): headline(), projectBoard(), mapCard(), Steps, Approved decisions (copied from the spec, so this plan stands alone), Contracts between the steps, GitLab, Jira (+43 more)
 
-### Community 67 - "Steps"
-Cohesion: 0.13
-Nodes (13): setCameraRenderer(), ctx(), Deviations after merge, Deviations (Codex review of the approved plan, 2026-11-17), Plan: A face for the bot that talks when it speaks, Rollback, Steps, Tests (+5 more)
+### Community 67 - "web/call.js"
+Cohesion: 0.11
+Nodes (17): 1. Decisions carried from the approved intent, 2. Order of the day, 3.1 The owner's test (item 2), 3.2 Stability (item 3), 3.3 Records (item 5), 3. The go/no-go check, 4. The proof builds, 5. What is removed, and what stays (+9 more)
 
-### Community 68 - "kubevirt.test.js"
-Cohesion: 0.13
-Nodes (13): octets(), parseCmdline(), assert, { createAgent }, { createCallWorker }, { createControl }, { dial }, { encode, createDecoder } (+5 more)
+### Community 68 - "takeInventory"
+Cohesion: 0.09
+Nodes (28): compareAfter(), takeInventory(), compareAfterPhase(), compareBeforePhase(), preCheck(), phase(), Done when, Evidence (+20 more)
 
 ### Community 69 - "test cfactory.test.js"
-Cohesion: 0.09
-Nodes (12): assert, callTool(), cards, { createCfactorySource, mapCard, inScope }, invReplies(), invWith(), listTools(), { makeRedactor } (+4 more)
+Cohesion: 0.10
+Nodes (10): assert, callTool(), cards, { createCfactorySource, mapCard, inScope }, invReplies(), invWith(), { makeRedactor }, reply() (+2 more)
 
 ### Community 70 - "agent/call.js"
 Cohesion: 0.14
 Nodes (15): createCallWorker(), { createShare, callLaunchArgs }, fs, MEET_GUEST, meetGuestScript(), { PassThrough }, assert, { createCallWorker, withProxy, MEET_GUEST, TEAMS_CAPTIONS } (+7 more)
 
 ### Community 71 - "proxy.test.js"
-Cohesion: 0.13
-Nodes (11): assert, auth(), { createApi, createProxy, parseHello, checkedAddresses, parseDns }, entry, { EventEmitter }, fs, guard, os (+3 more)
+Cohesion: 0.12
+Nodes (12): createApi(), assert, auth(), { createApi, createProxy, parseHello, checkedAddresses, parseDns }, entry, { EventEmitter }, fs, guard (+4 more)
 
-### Community 72 - "ref_node_crypto"
-Cohesion: 0.06
-Nodes (28): fs, LABEL, { randomUUID, hkdfSync }, admin, assert, fakeK8s(), fixture(), fs (+20 more)
+### Community 72 - "profiles.test.js"
+Cohesion: 0.15
+Nodes (12): admin, assert, fakeK8s(), fixture(), fs, { hkdfSync }, MASTER, os (+4 more)
 
 ### Community 73 - "bot bot/package.json"
 Cohesion: 0.14
 Nodes (13): dependencies, playwright-core, @vibeconferencing/calls, engines, node, playwright-core, @vibeconferencing/calls, license (+5 more)
 
-### Community 74 - "review.js"
-Cohesion: 0.16
-Nodes (16): discussionNote(), { FAILED }, issueUrl(), NOT_IN_CARD_DATA, reviewCard(), reviewProject(), stageRun(), STAGES (+8 more)
+### Community 74 - "Steps"
+Cohesion: 0.15
+Nodes (17): discussionNote(), { FAILED }, issueUrl(), NOT_IN_CARD_DATA, reviewCard(), reviewProject(), stageRun(), STAGES (+9 more)
 
 ### Community 75 - "trees.js"
 Cohesion: 0.16
 Nodes (28): bi_flush(), bi_reverse(), bi_windup(), build_bl_tree(), build_tree(), compress_block(), copy_block(), d_code() (+20 more)
 
 ### Community 76 - "runner k8s-lifecycle.test.js"
-Cohesion: 0.10
-Nodes (16): assert, { createDecoder }, { createLifecycle }, { createUpgrade }, { EventEmitter }, pod, setup(), Socket (+8 more)
+Cohesion: 0.19
+Nodes (9): assert, { createDecoder }, { createLifecycle }, { createUpgrade }, { EventEmitter }, pod, setup(), Socket (+1 more)
 
 ### Community 77 - "live-view.test.js"
 Cohesion: 0.15
 Nodes (11): assert, client(), clientSession, { createApp }, fbUpdate, includes(), { loadRoles }, net (+3 more)
 
-### Community 78 - "checkFacts"
+### Community 78 - "createHearing"
 Cohesion: 0.05
-Nodes (47): checkFacts(), checkFactsDetailed(), CLAIM, COUNT, { summarise }, WORDS, summarise(), assert (+39 more)
+Nodes (46): 1. Isolation (D11, D13), 2. Standup (exit 0, 4.6 s), 3. Ask (exit 0, 5.3 s), 4. Bench (exit 0, 1 m 16 s), Found by the runs and fixed before the run above, Setup, Standalone mode S1: end-to-end results (#2 step 10), Verdict: **pass** (+38 more)
 
-### Community 80 - "Steps"
-Cohesion: 0.06
-Nodes (47): headline(), COLUMNS, projectBoard(), { repositoryOf }, STAGES, inScope(), mapCard(), repositoryOf() (+39 more)
+### Community 80 - "refresh.js"
+Cohesion: 0.17
+Nodes (13): crypto, FILE, fs, main(), net, parseCidrs(), path, refresh() (+5 more)
 
-### Community 81 - "gateway"
+### Community 81 - "Design"
 Cohesion: 0.14
 Nodes (14): gateway(), Problem, Network (replaces the approved "Network" section), Alternatives rejected, Decisions (2026-11-27), Deferred, Design, How each decision is carried (+6 more)
 
@@ -690,33 +707,33 @@ Nodes (14): gateway(), Problem, Network (replaces the approved "Network" section
 Cohesion: 0.15
 Nodes (12): dependencies, playwright-core, @vibeconferencing/calls, playwright-core, @vibeconferencing/calls, license, name, private (+4 more)
 
-### Community 83 - "startup-timing.test.js"
-Cohesion: 0.06
-Nodes (47): ADMISSION, attemptNumber(), BROWSER, CACHE, capture(), CAPTURE_ERRORS, correlate(), keep() (+39 more)
+### Community 83 - "startup-timing.js"
+Cohesion: 0.11
+Nodes (22): ADMISSION, attemptNumber(), BROWSER, CACHE, CAPTURE_ERRORS, correlate(), keep(), ENDINGS (+14 more)
 
 ### Community 84 - "test run.test.js"
 Cohesion: 0.08
-Nodes (17): poll(), advance(), assert, audioJoined(), { chromium }, { EventEmitter }, fs, joined() (+9 more)
+Nodes (14): assert, { chromium }, { EventEmitter }, fs, joined(), { PassThrough }, path, { run } (+6 more)
 
-### Community 85 - "createShareManager"
-Cohesion: 0.31
-Nodes (19): createShareManager(), approve(), cleanup(), close(), emit(), endCall(), expire(), frameFor() (+11 more)
+### Community 85 - "@rfactory/core"
+Cohesion: 0.16
+Nodes (11): { boundedJson, validNumber }, createGitlabSource(), LIST_QUERY, { mapGitlab }, { validGitlabProject }, assert, { createGitlabSource }, json() (+3 more)
 
-### Community 86 - "web/call.js"
-Cohesion: 0.08
-Nodes (25): CLAUDE, BOT_CMD, { buildStandup, speakStandupHeadline }, { checkClaudeModel }, { checkFacts, checkFactsDetailed }, emitLimits(), { createHearing, SELF_NAMES }, { createShareDesktop } (+17 more)
+### Community 86 - "RFB"
+Cohesion: 0.09
+Nodes (22): toWhisperLanguage(), WHISPER_LANGUAGES, BOT_CMD, { buildStandup, speakStandupHeadline }, { checkClaudeModel }, { checkFacts, checkFactsDetailed }, { createHearing, SELF_NAMES }, { createShareDesktop } (+14 more)
 
 ### Community 87 - "core/package.json"
 Cohesion: 0.14
 Nodes (13): bin, rfactory, dependencies, @modelcontextprotocol/sdk, openai, engines, node, license (+5 more)
 
 ### Community 88 - "rfactory.js"
-Cohesion: 0.19
-Nodes (15): argumentsFor(), { DEFAULT_URL, createClient, failure, sanitize, targetUrl }, hideToken(), human(), { login, logout, readSession }, main(), MULTILINE, { parseArgs } (+7 more)
+Cohesion: 0.18
+Nodes (16): argumentsFor(), { DEFAULT_URL, createClient, failure, sanitize, targetUrl }, hideToken(), human(), { login, logout, readSession }, main(), MULTILINE, { parseArgs } (+8 more)
 
 ### Community 89 - "bot run()"
-Cohesion: 0.15
-Nodes (28): run(), abandon(), afterJoin(), discardOpen(), findCaptionDismiss(), idleAvatar(), newGate(), onAudio() (+20 more)
+Cohesion: 0.13
+Nodes (31): run(), abandon(), discardOpen(), findCaptionDismiss(), guestHelper(), poll(), idleAvatar(), newGate() (+23 more)
 
 ### Community 90 - "Design"
 Cohesion: 0.13
@@ -735,32 +752,32 @@ Cohesion: 0.18
 Nodes (10): dependencies, playwright-core, engines, node, playwright-core, name, private, scripts (+2 more)
 
 ### Community 94 - "createNotesManager"
-Cohesion: 0.25
-Nodes (18): createNotesManager(), approve(), awaiting(), discard(), download(), edit(), emit(), find() (+10 more)
+Cohesion: 0.08
+Nodes (40): { checkNote, sentence, headline, toMarkdown, notesHash }, createNotesManager(), approve(), awaiting(), discard(), download(), edit(), emit() (+32 more)
 
-### Community 95 - "stt.test.js"
-Cohesion: 0.12
-Nodes (13): Environment and scope reference, Per-call worker environment variables (set internally), Scope fields (`RFACTORY_SCOPE_FILE`), Web server environment variables, createStt(), transcribe(), fs, assert (+5 more)
+### Community 95 - "How the bot hears"
+Cohesion: 0.14
+Nodes (13): Environment and scope reference, How the bot hears, Language, `listen` values and the per-platform `auto` rule, Per-call worker environment variables (set internally), Privacy, Rollback, Web server environment variables (+5 more)
 
 ### Community 96 - "Spec: an approved, read-only Claude investigation from the call"
 Cohesion: 0.18
 Nodes (10): 1. AIFactory: an `investigate` run kind (AIFactory repository, its own issue), 2. CFactory: an `investigate` action (CFactory repository, its own issue), 3. RFactory: hearing, approval, the shared log, the spoken result, Alternatives rejected, Design, Findings this design rests on (checked 2026-11-19), Order and dependencies, Risks (+2 more)
 
 ### Community 97 - "Design"
-Cohesion: 0.15
-Nodes (12): Alternatives rejected, Design, Images: built, signed and promoted by CI, like CFactory, One pod, as today, Order and cutover, Owner decisions (proposed defaults), Pod security, Reach: tunnel, DNS, Keycloak (+4 more)
+Cohesion: 0.12
+Nodes (15): checkClaudeHome(), hasOverride(), Alternatives rejected, Claude login: the shared `factory-cli-creds`, like CFactory, Design, Images: built, signed and promoted by CI, like CFactory, One pod, as today, Order and cutover (+7 more)
 
 ### Community 98 - "el"
 Cohesion: 0.23
 Nodes (15): ago(), clear(), clock(), day(), el(), fill(), loadMeetings(), loadReviewCard() (+7 more)
 
-### Community 99 - "Plan: a read-only standup from one Jira project, on the page (first slice of #59)"
-Cohesion: 0.33
-Nodes (5): Decisions (2026-11-27), Open questions, Plan: a read-only standup from one Jira project, on the page (first slice of #59), Rollback, Tests
+### Community 99 - "allowlist.js"
+Cohesion: 0.21
+Nodes (14): ACTIONS, bounded(), canonical(), CREATE_STATUSES, { createHash }, criteria(), FIELDS, INVESTIGATION_FIELDS (+6 more)
 
-### Community 100 - "RFB"
-Cohesion: 0.08
-Nodes (6): clientEncodings(), fbUpdateRequest(), RFB, xvpOp(), decodeUTF8(), encodeUTF8()
+### Community 100 - "Websock"
+Cohesion: 0.10
+Nodes (4): fbUpdateRequest(), decodeUTF8(), encodeUTF8(), Websock
 
 ### Community 101 - "k3d k14-env.sh"
 Cohesion: 0.44
@@ -774,9 +791,9 @@ Nodes (8): fixture_reached(), hits(), open_page(), page_loaded(), session_of(), 
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (owner, 2026-11-26: "approved", with the recommendations), Intent: project-aware calls, Open questions, Problem, Proposed outcome
 
-### Community 104 - "web/test/actions.test.js"
-Cohesion: 0.12
-Nodes (12): approve(), assert, binding, create, { createActionManager }, { hashPayload }, { loadRoles }, { makeRedactor } (+4 more)
+### Community 104 - "jira.test.js"
+Cohesion: 0.08
+Nodes (42): 3. Call and server wiring (`web/call.js`, `web/server.js`), { closeEvidence }, createActionManager(), approve(), refuseElevation(), checkElevation(), elevationLost(), emit() (+34 more)
 
 ### Community 105 - "Design"
 Cohesion: 0.14
@@ -787,74 +804,66 @@ Cohesion: 0.42
 Nodes (7): case_hold(), egress_cut(), fresh(), hold(), settled(), lifecycle.sh script, watch_end()
 
 ### Community 107 - "Design"
-Cohesion: 0.18
-Nodes (10): Alternatives rejected, Bounded run time, Decisions on the intent's open questions (proposed), Design, PEM flag across polls (`web/shares.js:49-51`), PEM marker scanner, Risks, Spec: redact credentials that wrap across log lines (+2 more)
+Cohesion: 0.20
+Nodes (9): Alternatives rejected, Bounded run time, Decisions on the intent's open questions (proposed), Design, PEM flag across polls (`web/shares.js:49-51`), PEM marker scanner, Risks, Spec: redact credentials that wrap across log lines (+1 more)
 
 ### Community 108 - "vnc.test.js"
 Cohesion: 0.12
 Nodes (19): bridgeViewOnly(), createFilter(), assert, { createFilter, bridgeViewOnly }, { Duplex }, fbReq, run(), session (+11 more)
 
-### Community 109 - "createActionManager"
-Cohesion: 0.28
-Nodes (17): Steps, createActionManager(), approve(), emit(), endCall(), expire(), finish(), list() (+9 more)
+### Community 109 - "share.test.js"
+Cohesion: 0.18
+Nodes (14): binding(), cidrFamily(), command(), apply(), { execFile }, execFileAsync, fs, https (+6 more)
 
 ### Community 110 - "k3d gate.sh"
 Cohesion: 0.25
 Nodes (7): RUNNER_URL, gate.sh script, VERIFY_CA, VERIFY_CERT, VERIFY_KEY, VERIFY_NODE_CLI, VERIFY_PROBE_IMAGE
 
-### Community 111 - "ref_node_stream"
-Cohesion: 0.17
-Nodes (10): assert, { createVmSpawn }, { Duplex }, { test }, createVmSpawn(), { EventEmitter }, firstLine(), { PassThrough } (+2 more)
-
 ### Community 112 - "meeting-browser.test.js"
-Cohesion: 0.12
-Nodes (16): peer(), assert, { chromium }, { createApp }, { createCallManager }, { createMeetings }, { createNotesManager }, { createRecord } (+8 more)
+Cohesion: 0.07
+Nodes (33): peer(), createRecord(), append(), files(), lastEntries(), prune(), unfinishedInvestigations(), unfinishedShares() (+25 more)
 
 ### Community 113 - "des.js"
 Cohesion: 0.09
 Nodes (13): DES, DESCBCCipher, DESECBCipher, PC2, SP1, SP2, SP3, SP4 (+5 more)
 
 ### Community 114 - "Design"
-Cohesion: 0.13
-Nodes (14): 11. Not in this slice, 1. The switch, 2. Hearing a note, 4. The notes of a call, 6. Approving and downloading, 7. Card proposals from a note, 8. The spoken headline, 9. The record (+6 more)
+Cohesion: 0.14
+Nodes (13): 11. Not in this slice, 1. The switch, 2. Hearing a note, 4. The notes of a call, 6. Approving and downloading, 8. The spoken headline, 9. The record, Alternatives rejected (+5 more)
 
-### Community 115 - "shares.test.js"
-Cohesion: 0.12
-Nodes (17): Landing record (2026-11-24), Live check results (step 12), The action record, approve(), assert, binding, callOf(), { createShareManager } (+9 more)
+### Community 115 - "share.test.js"
+Cohesion: 0.18
+Nodes (8): assert, browser, { createShare, titleFor, callLaunchArgs, installCaptureGuard }, http, pick(), { test }, { URL_BOARD }, titleFor()
 
-### Community 116 - "standup.test.js"
-Cohesion: 0.20
-Nodes (8): { FAILED, mapCard }, speakStandupHeadline(), assert, build(), { buildStandup, speakStandupHeadline }, freshness(), { makeRedactor }, test
+### Community 116 - "protocol.test.js"
+Cohesion: 0.11
+Nodes (16): buildStandup(), { FAILED, mapCard }, speakStandupHeadline(), assert, build(), { buildStandup, speakStandupHeadline }, freshness(), { makeRedactor } (+8 more)
 
 ### Community 117 - "boundary.test.js"
 Cohesion: 0.11
 Nodes (12): assert, { createApp, recordBrain }, { createCallManager }, { createCfactorySource }, { EventEmitter }, fs, { loadRoles }, { makeRedactor } (+4 more)
 
-### Community 118 - "Plan: an MCP server for agents, slice A: read RFactory with a read key"
-Cohesion: 0.14
-Nodes (13): Approval (2026-11-27), C1. Scope (`core/src/scope.js`), C2. Shared reads (`web/reads.js`), C3. Project ids on entries, C4. The listener (`core/src/agent-endpoint.js`), Contracts (fixed; steps refer to them), Open questions, Plan: an MCP server for agents, slice A: read RFactory with a read key (+5 more)
+### Community 118 - "checkFacts"
+Cohesion: 0.20
+Nodes (9): Approval (2026-11-27), Decisions carried over (intent and spec, approved 2026-11-27), Open questions, Plan: an MCP server for agents, slice A: read RFactory with a read key, Plan decisions (new here; the owner approves them with this plan), Rollback, Tests, readDay() (+1 more)
 
 ### Community 119 - "Intent: call the bot "Factory""
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (owner, 2026-11-26: "approved", with the recommendations), Intent: call the bot "Factory", Open questions, Problem, Proposed outcome
 
-### Community 120 - "RSAAESAuthenticationState"
-Cohesion: 0.13
-Nodes (3): RA2Cipher, RSAAESAuthenticationState, EventTargetMixin
+### Community 121 - "Decisions (carried from the approved intent and spec)"
+Cohesion: 0.29
+Nodes (6): Decisions (carried from the approved intent and spec), Deviations found during implementation, Deviations from the spec (made while planning, for approval with this plan), Plan: the bot hears the call itself (its own speech-to-text), Rollback, Tests
 
-### Community 121 - "shell-browser.test.js"
-Cohesion: 0.18
-Nodes (7): assert, { chromium }, { createApp }, { loadRoles }, { makeRedactor }, { spawnSync }, test
-
-### Community 122 - "k14 results: agent workspace desktops on k3d with KubeVirt"
-Cohesion: 0.13
-Nodes (13): After k14 (2026-11-19), Checks, Evidence, Images under test, k14 results: agent workspace desktops on k3d with KubeVirt, Manual capacity checks (real desktops), Measurements, Open findings (+5 more)
+### Community 122 - "Design"
+Cohesion: 0.17
+Nodes (10): { checkFacts }, count(), fs, main(), path, { setup }, CLAIM, COUNT (+2 more)
 
 ### Community 123 - "verify e2e.sh"
 Cohesion: 0.53
 Nodes (4): real_ids(), e2e.sh script, teams_call(), WEB_MAX
 
-### Community 124 - "H264Decoder"
+### Community 124 - "H264Context"
 Cohesion: 0.16
 Nodes (3): H264Context, H264Decoder, H264Parser
 
@@ -866,45 +875,45 @@ Nodes (4): env_of(), RFACTORY_DESKTOP, RFACTORY_RUNNER_URL, k11.sh script
 Cohesion: 0.70
 Nodes (4): FILES, key(), leaf(), mk-tls.sh script
 
-### Community 127 - "Plan: project-aware calls, slice B (writes for every project)"
-Cohesion: 0.22
-Nodes (8): Approval (2026-11-27), Decisions (approved intent and spec, as they apply to slice B), Deviations, Open questions, Plan: project-aware calls, slice B (writes for every project), Rollback, State on 2026-11-27 (checked read-only), Tests
+### Community 127 - "claude-cli.js"
+Cohesion: 0.16
+Nodes (12): approve(), assert, binding, callOf(), { createShareManager }, { loadRoles }, { makeRedactor }, projectView() (+4 more)
 
 ### Community 128 - "verify liveview.sh"
 Cohesion: 0.70
 Nodes (4): extra_cleanup(), pod_up(), liveview.sh script, shot()
 
-### Community 129 - "refresh.js"
-Cohesion: 0.17
-Nodes (13): crypto, FILE, fs, main(), net, parseCidrs(), path, refresh() (+5 more)
+### Community 129 - "ok"
+Cohesion: 0.09
+Nodes (23): ok(), hello(), Waking the bot, Affected users and systems, Constraints, Decisions (2026-11-28), Intent: Captions mode robustness for repository names, card keys, wake words, and Meet dialogs, Open questions (+15 more)
 
-### Community 130 - "client.js"
-Cohesion: 0.17
-Nodes (10): createRunnerClient(), call(), fs, https, ROUTE_TIMEOUT_MS, connect(), handshake(), main() (+2 more)
+### Community 130 - "client.test.js"
+Cohesion: 0.10
+Nodes (16): createRunnerClient(), call(), fs, https, ROUTE_TIMEOUT_MS, assert, { createHandler, createUpgrade }, { createRunnerClient } (+8 more)
 
 ### Community 131 - "Spec: one live test call with 5-10 team members talking to Factory"
 Cohesion: 0.18
 Nodes (10): 2. The runbook page (slice 1, docs), 3. How the results are scored without a code change, 4. The day (slice 2, no code), 5. Deferred, Alternatives rejected, Approval (2026-11-27), Design, Open questions (+2 more)
 
-### Community 133 - "test/board.test.js"
-Cohesion: 0.17
-Nodes (12): assert, callTool(), card(), { createCfactorySource }, { encode }, { makeRedactor }, { projectBoard }, redactor (+4 more)
+### Community 133 - "createRecord"
+Cohesion: 0.10
+Nodes (18): COLUMNS, { repositoryOf }, STAGES, { Client }, STATE, { StreamableHTTPClientTransport }, assert, callTool() (+10 more)
 
-### Community 134 - "k8s-policy.js"
-Cohesion: 0.16
-Nodes (14): BASE_PROTECTED, block(), buildPolicy(), contains(), ipNumber(), net, portRules(), ranges (+6 more)
+### Community 134 - "lifecycle.js"
+Cohesion: 0.10
+Nodes (21): BASE_PROTECTED, block(), buildPolicy(), contains(), ipNumber(), net, portRules(), ranges (+13 more)
 
 ### Community 135 - "browser.js"
 Cohesion: 0.09
 Nodes (5): dragThreshold, hasScrollbarGutter, isTouchDevice, supportsCursorURIs, supportsWebCodecsH264Decode
 
 ### Community 136 - "rfactory-auth.js"
-Cohesion: 0.20
-Nodes (10): { constants }, { failure, relogin, targetUrl, sanitize }, fs, { homedir }, { isAbsolute, join }, logout(), { randomUUID }, saveSession() (+2 more)
+Cohesion: 0.19
+Nodes (11): { constants }, { failure, relogin, targetUrl, sanitize }, fs, { homedir }, { isAbsolute, join }, logout(), { randomUUID }, readSession() (+3 more)
 
 ### Community 137 - "jira.test.js"
-Cohesion: 0.11
-Nodes (24): mapJira(), boundedJson(), { boundedJson }, createJiraRead(), projectIssue(), createJiraSource(), snapshot(), currentIssues() (+16 more)
+Cohesion: 0.12
+Nodes (21): { boundedJson }, createJiraRead(), projectIssue(), createJiraSource(), snapshot(), currentIssues(), inProject(), jiraTransport() (+13 more)
 
 ### Community 139 - "u8ArrayToBigInt"
 Cohesion: 0.24
@@ -924,23 +933,23 @@ Nodes (16): points, C, JL, JR, LB, LL, LM, LR (+8 more)
 
 ### Community 154 - "util.js"
 Cohesion: 0.17
-Nodes (5): DOMKeyTable, codepoints, getKey(), getKeycode(), getKeysym()
+Nodes (10): assert, { createVmSpawn }, { Duplex }, { test }, createVmSpawn(), { EventEmitter }, firstLine(), { PassThrough } (+2 more)
 
-### Community 155 - "Spec: call the bot "Factory""
+### Community 155 - "web/test/actions.test.js"
 Cohesion: 0.20
 Nodes (9): 1. The name, everywhere a person sees or hears it, 2. The wake rule (`core/src/call/hearing.js`), 3. Tests, Alternatives rejected, Amendment (owner, 2026-11-26): share requests in natural words (#63), Design, Risks, Spec: call the bot "Factory" (+1 more)
 
 ### Community 156 - "check-egress.test.sh"
-Cohesion: 0.25
-Nodes (10): calls(), FAKE_ARGS, FAKE_CALLS, FAKE_OUT, FAKE_PROGRAM, fixture(), make_cert(), PATH (+2 more)
+Cohesion: 0.27
+Nodes (9): calls(), FAKE_ARGS, FAKE_CALLS, FAKE_OUT, FAKE_PROGRAM, fixture(), PATH, run() (+1 more)
 
-### Community 157 - "client.test.js"
-Cohesion: 0.14
-Nodes (11): assert, { createHandler, createUpgrade }, { createRunnerClient }, { execFileSync }, fs, https, os, { PassThrough, Duplex } (+3 more)
+### Community 157 - "running"
+Cohesion: 0.10
+Nodes (20): Deviations, What is shown: the board projection, 4. RFactory: a call is bound to one project (`web/server.js`, `web/call.js`), 1. Keys and the scope file (decisions 1, 8), 2. The agent listener (decision 2; constraints "never taken for a person", "keys are secrets"), 3. Shared reads (the one control API), 5. What an agent sees: the wrapper, 6. Project ids on proposals and record lines (+12 more)
 
-### Community 158 - "share.test.js"
-Cohesion: 0.18
-Nodes (8): assert, browser, { createShare, titleFor, callLaunchArgs, installCaptureGuard }, http, pick(), { test }, { URL_BOARD }, titleFor()
+### Community 158 - "grants.js"
+Cohesion: 0.22
+Nodes (8): allows(), crypto, SCOPES, assert, { createGrantManager, allows }, crypto, fixture(), test
 
 ### Community 159 - "md5.js"
 Cohesion: 0.31
@@ -950,9 +959,9 @@ Nodes (12): add(), cmn(), ff(), gg(), hh(), ii(), M(), MD5() (+4 more)
 Cohesion: 0.35
 Nodes (10): alive(), extra_cleanup(), mode_checks(), settle(), readiness.sh script, stop_call(), stop_helpers(), wait_event() (+2 more)
 
-### Community 162 - "._handleMouse"
-Cohesion: 0.15
-Nodes (5): extendedPointerEvent(), keyEvent(), pointerEvent(), QEMUExtendedKeyEvent(), clientToElement()
+### Community 162 - "RFB"
+Cohesion: 0.05
+Nodes (9): clientEncodings(), enableContinuousUpdates(), extendedPointerEvent(), keyEvent(), pointerEvent(), RFB, setDesktopSize(), xvpOp() (+1 more)
 
 ### Community 163 - "readme.test.js"
 Cohesion: 0.25
@@ -967,20 +976,20 @@ Cohesion: 0.22
 Nodes (11): eyes, maxDrop, anchors, file, sha256, anchors, anchors, file (+3 more)
 
 ### Community 166 - "scoped"
-Cohesion: 0.23
-Nodes (16): decide(), decided(), decideInvestigation(), decideShare(), handleShare(), loadShares(), localTime(), renderShare() (+8 more)
+Cohesion: 0.40
+Nodes (10): loadReview(), localTime(), run(), scoped(), wireElevation(), changeGrant(), changeSchedule(), loadSchedule() (+2 more)
 
-### Community 167 - "Design"
-Cohesion: 0.22
-Nodes (8): Alternatives rejected, Brains, Design, Risks, Scopes, roles, credentials, Shape, Slices, Spec: Standalone mode, with a choice of source and brain
+### Community 167 - "net.js"
+Cohesion: 0.27
+Nodes (10): cidr(), contains(), ipValue(), net, preview(), assert, protectedRanges, test (+2 more)
 
 ### Community 169 - "teams-tap-spike.js"
 Cohesion: 0.29
 Nodes (6): child, [repo, stt], segs, { spawn }, transcribe(), wav()
 
 ### Community 170 - "Design"
-Cohesion: 0.20
-Nodes (9): 2. A rejected mention still ends the request before it (`hearing.js:50-71`), 3. What people are told, 4. The shared views (`desktop/guest/agent/viewer/board.js:30`, `:35`), 5. Tests, Alternatives rejected, Design, Risks, Spec: finish the "Factory" rename and stop false wakes at a caption block start (+1 more)
+Cohesion: 0.18
+Nodes (10): 1. The wake rule (`core/src/call/hearing.js:3`), 2. A rejected mention still ends the request before it (`hearing.js:50-71`), 3. What people are told, 4. The shared views (`desktop/guest/agent/viewer/board.js:30`, `:35`), 5. Tests, Alternatives rejected, Design, Risks (+2 more)
 
 ### Community 171 - "Intent: clean up the `e2e-*` test repositories (GitHub and CFactory)"
 Cohesion: 0.25
@@ -994,9 +1003,9 @@ Nodes (7): assert, fs, { MAX, encode, createDecoder, tag }, net, os, path, { tes
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (owner, 2026-11-19), Intent: run a Claude terminal from the call, and show it, Open questions, Problem, Proposed outcome
 
-### Community 174 - "notes-publication.js"
-Cohesion: 0.12
-Nodes (14): { checkNote, sentence, headline, toMarkdown, notesHash }, endCall(), startCall(), sweep(), { createPublications, repositoriesOf }, BUSY, { createHash, randomUUID }, FORBIDDEN (+6 more)
+### Community 174 - "k14 results: agent workspace desktops on k3d with KubeVirt"
+Cohesion: 0.15
+Nodes (12): Alternatives rejected, Design, Exposure, Facts this rests on (checked on p620, 2026-11-18), Lifecycle, Live view, Profiles, Risks (+4 more)
 
 ### Community 175 - "agent-endpoint.test.js"
 Cohesion: 0.15
@@ -1011,16 +1020,16 @@ Cohesion: 0.18
 Nodes (12): createGateway(), call(), numberFrom(), snapshot(), assert, { createGateway }, { createSessions }, { makeRedactor } (+4 more)
 
 ### Community 178 - "Spec: Phase 0, the Linux call test"
-Cohesion: 0.20
-Nodes (9): Alternatives rejected, Context for later phases (not decided here), Decisions on the intent's Phase 0 questions, Design, Goal, Pass / fail, Risks, Spec: Phase 0, the Linux call test (+1 more)
+Cohesion: 0.15
+Nodes (11): Alternatives rejected, Context for later phases (not decided here), Decisions on the intent's Phase 0 questions, Design, Goal, Pass / fail, Pieces, Risks (+3 more)
 
 ### Community 179 - "Intent: A face for the bot that talks when it speaks"
 Cohesion: 0.22
 Nodes (8): Affected users and systems, Constraints, Decisions (owner, 2026-11-17), Intent: A face for the bot that talks when it speaks, Open questions, Problem, Proposed outcome (first slice), Source of the portraits
 
-### Community 180 - "Design"
-Cohesion: 0.15
-Nodes (12): Alternatives rejected, Design, Exposure, Facts this rests on (checked on p620, 2026-11-18), Lifecycle, Live view, Profiles, Risks (+4 more)
+### Community 180 - "meetings.test.js"
+Cohesion: 0.18
+Nodes (9): assert, { createMeetings, KEEP_MS }, fixture(), fs, os, path, { randomUUID }, snapshot (+1 more)
 
 ### Community 181 - "Intent: an MCP server for agents, slice A: read RFactory with a read key"
 Cohesion: 0.25
@@ -1046,17 +1055,17 @@ Nodes (7): Affected users and systems, Constraints, Decisions (owner, 2026-11-23
 Cohesion: 0.46
 Nodes (7): agent_fixture(), FAKE_LOG, fixture(), PATH, refused(), run(), bootstrap-secrets.test.sh script
 
-### Community 188 - "allowlist.js"
-Cohesion: 0.20
-Nodes (15): ACTIONS, bounded(), canonical(), CREATE_STATUSES, { createHash }, criteria(), FIELDS, INVESTIGATION_FIELDS (+7 more)
+### Community 188 - "core/test/actions.test.js"
+Cohesion: 0.13
+Nodes (17): INVESTIGATION_LIMITS, deriveEffects(), describe(), SERVICE, STAGE, stageFor(), stateOf(), WRITES (+9 more)
 
 ### Community 189 - "Intent: Meeting agent web app for the Factories"
 Cohesion: 0.29
 Nodes (6): Affected users and systems, Constraints, Intent: Meeting agent web app for the Factories, Open questions, Problem, Proposed outcome
 
 ### Community 190 - "Intent: Standalone mode, without the Factories"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Intent: Standalone mode, without the Factories, Open questions, Problem, Proposed outcome
+Cohesion: 0.08
+Nodes (19): Affected users and systems, Constraints, Intent: Standalone mode, without the Factories, Open questions, Problem, Proposed outcome, Decisions (2026-11-27), Open questions (+11 more)
 
 ### Community 191 - "Intent: Agent workspace, a disposable desktop per call"
 Cohesion: 0.29
@@ -1075,16 +1084,12 @@ Cohesion: 0.25
 Nodes (8): anchors, file, sha256, file, sha256, portraits, f01, f09
 
 ### Community 195 - "index.js"
-Cohesion: 0.08
-Nodes (31): assert, browser, { createAgent }, { createProfile }, { encode }, http, { startHeartbeat }, { test, mock } (+23 more)
+Cohesion: 0.05
+Nodes (49): assert, browser, { createAgent }, { createProfile }, { encode }, http, { startHeartbeat }, { test, mock } (+41 more)
 
 ### Community 196 - "source-guard.test.js"
 Cohesion: 0.18
 Nodes (10): Source adapters, assert, fs, git(), guard, os, path, repo() (+2 more)
-
-### Community 197 - "ref_node_fs"
-Cohesion: 0.05
-Nodes (38): fs, os, path, fs, assert, { createK8s }, fs, http (+30 more)
 
 ### Community 199 - "theme.js"
 Cohesion: 0.67
@@ -1102,13 +1107,13 @@ Nodes (12): Affected users and systems, Constraints, Decisions (2026-11-27), Int
 Cohesion: 0.83
 Nodes (3): env_of(), bootstrap-secrets.sh script, write_secret()
 
-### Community 208 - "net.js"
-Cohesion: 0.27
-Nodes (10): cidr(), contains(), ipValue(), net, preview(), assert, protectedRanges, test (+2 more)
+### Community 208 - "Spec: Phase 1b, a voice standup in Google Meet"
+Cohesion: 0.40
+Nodes (4): Alternatives rejected, Risks, Spec: Phase 1b, a voice standup in Google Meet, Verification
 
 ### Community 210 - "openai-responses.test.js"
 Cohesion: 0.08
-Nodes (21): { boundedJson }, { checkOpenAiDestination }, fs, instructions, { LOOKUP_LIMIT }, openAiTurn(), path, validTokens() (+13 more)
+Nodes (20): checkOpenAiDestination(), { boundedJson }, { checkOpenAiDestination }, fs, instructions, { LOOKUP_LIMIT }, openAiTurn(), path (+12 more)
 
 ### Community 211 - "mesh"
 Cohesion: 0.33
@@ -1122,9 +1127,9 @@ Nodes (6): move, C, JL, JR, LB, LM
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (approved 2026-11-27), Intent: the call Chrome runs with its sandbox on, so Meet admits the bot, Open questions, Problem, Proposed outcome
 
-### Community 214 - "Standalone mode S1: end-to-end results (#2 step 10)"
-Cohesion: 0.20
-Nodes (8): 1. Isolation (D11, D13), 2. Standup (exit 0, 4.6 s), 3. Ask (exit 0, 5.3 s), 4. Bench (exit 0, 1 m 16 s), Found by the runs and fixed before the run above, Setup, Standalone mode S1: end-to-end results (#2 step 10), Verdict: **pass**
+### Community 214 - "createShare"
+Cohesion: 0.22
+Nodes (8): Affected users and systems, Candidate causes, and what the code says, Constraints, Decisions (2026-11-27), Intent: the first question after the bot joins is heard in Meet captions mode, Open questions, Problem, Proposed outcome
 
 ### Community 215 - "anchors"
 Cohesion: 0.50
@@ -1182,17 +1187,17 @@ Nodes (3): Avatar portraits, Changes, Provenance
 Cohesion: 0.29
 Nodes (6): Affected users and systems, Constraints, Intent: the bot hears in audio mode, and joins Meet on the first try, Open questions, Problem, Proposed outcome
 
-### Community 237 - "createMeetings"
+### Community 237 - "Intent: in-call agents, the model with live tools, provider chosen per call"
 Cohesion: 0.37
 Nodes (15): copyOutcomes(), createMeetings(), approve(), finish(), ids(), locked(), prune(), read() (+7 more)
 
 ### Community 238 - "failure"
-Cohesion: 0.41
-Nodes (11): oidc(), readSession(), createClient(), checkExpiry(), heard(), listProjects(), projectId(), request() (+3 more)
+Cohesion: 0.45
+Nodes (10): oidc(), createClient(), checkExpiry(), heard(), listProjects(), projectId(), request(), failure() (+2 more)
 
-### Community 240 - "Design"
-Cohesion: 0.13
-Nodes (14): Alternatives rejected, Design, Effects are derived, not trusted, Execution: re-check, claim, record, dispatch once, Keys and switches, Pending actions and approval, Reading CFactory's results, Recognising an action request (+6 more)
+### Community 240 - "observer.js"
+Cohesion: 0.11
+Nodes (18): Alternatives rejected, Design, Effects are derived, not trusted, Execution: re-check, claim, record, dispatch once, Keys and switches, Pending actions and approval, Reading CFactory's results, Recognising an action request (+10 more)
 
 ### Community 241 - "Intent: one live test call with 5-10 team members talking to Factory"
 Cohesion: 0.25
@@ -1206,123 +1211,123 @@ Nodes (5): Alternatives rejected, Design, Risks, Spec: the call Chrome runs with
 Cohesion: 0.29
 Nodes (5): filter(), GREETING, HEARING, LOG_CLASSES, STATES
 
-### Community 244 - "run.js"
-Cohesion: 0.17
-Nodes (10): { buildRendererSource }, { CALL_EVENTS }, crypto, fs, { installSttBridge }, { makeRedactor }, os, path (+2 more)
+### Community 244 - "Design"
+Cohesion: 0.20
+Nodes (8): assert, crypto, dir, fs, ids, manifest, path, test
 
-### Community 245 - "Design"
-Cohesion: 0.18
-Nodes (10): Alternatives rejected, Design, Documentation, Embedded Node 22 probe (`jwks:<url>`), JWKS URL setting and validation, Offline test coverage (`deploy/k8s/check-egress.test.sh`), Risks, Spec: Probe Keycloak JWKS reachability from the RFactory pod (+2 more)
+### Community 245 - "ref_node_fs"
+Cohesion: 0.07
+Nodes (25): fs, os, path, fs, assert, { createK8s }, fs, http (+17 more)
 
-### Community 246 - "observer.js"
-Cohesion: 0.28
-Nodes (8): [chrome, dir], close(), controller, endWatch, fs, path, stop(), stopped
+### Community 246 - "notes-publication.js"
+Cohesion: 0.49
+Nodes (10): get(), createGuard(), counters(), heartbeat(), reconcile(), reconcileOnce(), server(), status() (+2 more)
 
 ### Community 247 - "Keyboard"
-Cohesion: 0.17
-Nodes (7): Keyboard, _capturedElemChanged(), _captureObserver, _captureProxy(), releaseCapture(), setCapture(), stopEvent()
+Cohesion: 0.11
+Nodes (10): DOMKeyTable, codepoints, getKey(), getKeycode(), getKeysym(), _capturedElemChanged(), _captureObserver, _captureProxy() (+2 more)
 
-### Community 248 - "core/test/actions.test.js"
-Cohesion: 0.13
-Nodes (17): INVESTIGATION_LIMITS, deriveEffects(), describe(), SERVICE, STAGE, stageFor(), stateOf(), WRITES (+9 more)
+### Community 248 - "effects.js"
+Cohesion: 0.18
+Nodes (10): Decisions (2026-11-27), Decisions (the approved intent and spec), Deviations, Evidence, Names used below, Open questions, Plan: cleanup day for the p620 RFactory pod leftovers, Rollback (+2 more)
 
-### Community 249 - "greet"
+### Community 249 - "meeting-browser.test.js"
 Cohesion: 0.20
-Nodes (9): Decisions (the approved intent and spec), Deviations, Plan: finish the "Factory" rename and stop false wakes at a caption block start, Rollback, Steps, Tests, 1. The wake rule (`core/src/call/hearing.js:3`), greet() (+1 more)
+Nodes (9): Deviations, Done when, Evidence, Plan: Count quoted sentences in spoken answers, Post-merge, Review triage, Rollback, Steps (+1 more)
 
 ### Community 250 - "Intent: a user guide and a feature list for RFactory"
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: a user guide and a feature list for RFactory, Open questions, Problem, Proposed outcome
 
-### Community 251 - "loadScope"
-Cohesion: 0.05
-Nodes (51): checkClaudeModel(), checkOpenAiDestination(), { createHash }, destinationHash(), fs, path, resolveDestination(), createBrain() (+43 more)
+### Community 251 - "scope.js"
+Cohesion: 0.06
+Nodes (50): setCameraRenderer(), { checkOpenAiDestination, checkClaudeModel }, CLAUDE, DESTINATIONS, fs, LISTEN, loadScope(), { makeRedactor } (+42 more)
 
 ### Community 252 - "Intent: Jira and Confluence: work items from Jira, follow-ups to Jira, notes to Confluence"
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Approval (2026-11-27), Constraints, Intent: Jira and Confluence: work items from Jira, follow-ups to Jira, notes to Confluence, Open questions, Problem, Proposed outcome
 
 ### Community 253 - "Plan: `e2e-*` cleanup, first slice: the read-only inventory script"
-Cohesion: 0.22
-Nodes (8): Decisions (2026-11-27), Decisions (approved intent and spec), Deviations, Open questions, Plan: `e2e-*` cleanup, first slice: the read-only inventory script, Rollback, Rules for implementers, Tests
+Cohesion: 0.16
+Nodes (15): compare(), number(), 2. `core/bin/e2e-inventory.js`: the pure part (codex), 3. `core/bin/e2e-inventory.js`: readers and the command line (coder), 4. Full tests, review, commit (lead), 5. One live read-only run, and the list on issue #60 (lead), Decisions (2026-11-27), Decisions (approved intent and spec) (+7 more)
 
-### Community 254 - "refuseKeyEnv"
-Cohesion: 0.08
-Nodes (24): Affected users and systems, Amendments (owner, 2026-11-26), Constraints, Decisions (owner, 2026-11-26: "approve with your recommendations"), Intent: in-call agents, the model with live tools, provider chosen per call, Open questions, Problem, Proposed outcome (+16 more)
+### Community 254 - "loadScope"
+Cohesion: 0.14
+Nodes (15): Deviations from the spec (approved with this plan), Deviations from the spec (approved with this plan), Final review deviations from this plan, 4. Credentials, destination and egress, 1. The scope file: a Jira source (`core/src/scope.js`), 3. The Jira adapter (new `core/src/sources/jira.js`), 4. Status rules (`core/src/items.js`, new `mapJira`), 6. What does not change (+7 more)
 
 ### Community 255 - "Steps"
-Cohesion: 0.24
-Nodes (15): Steps, formatProvider(), handleAction(), handleCall(), loadActions(), loadPanels(), renderAction(), renderActions() (+7 more)
+Cohesion: 0.36
+Nodes (8): formatProvider(), handleCall(), renderLimits(), validProviders(), wireProjectCall(), open(), refresh(), send()
 
-### Community 256 - "Design"
-Cohesion: 0.18
-Nodes (10): 1. CFactory: projects on the server (CFactory PR A, then PR B), 2. RFactory: the allowlist and its secrets (`core/src/scope.js`), 4. RFactory: a call is bound to one project (`web/server.js`, `web/call.js`), 5. RFactory: each proposal keeps its target (`web/actions.js`, `web/shares.js`, `web/investigations.js`), 6. Rollout order, Alternatives rejected, Design, Risks (+2 more)
+### Community 256 - "Plan: A face for the bot that talks when it speaks"
+Cohesion: 0.20
+Nodes (9): 1. CFactory: projects on the server (CFactory PR A, then PR B), 2. RFactory: the allowlist and its secrets (`core/src/scope.js`), 5. RFactory: each proposal keeps its target (`web/actions.js`, `web/shares.js`, `web/investigations.js`), 6. Rollout order, Alternatives rejected, Design, Risks, Spec: project-aware calls (+1 more)
 
 ### Community 257 - "share-desktop.test.js"
 Cohesion: 0.24
 Nodes (7): createShareDesktop(), schedule(), stopPolling(), assert, { createShareDesktop }, setup(), test
 
-### Community 258 - "createShare"
-Cohesion: 0.47
-Nodes (9): createShare(), capture(), matches(), start(), stop(), tabGone(), teardown(), installCaptureGuard() (+1 more)
+### Community 258 - "createProxy"
+Cohesion: 0.25
+Nodes (8): findVeth(), wait(), Decisions carried over from the approved spec revision, Deviations from the spec revision (Codex re-check and plan review, for approval with this plan), Plan: desktops as KubeVirt VMs in the k3d cluster (#3, revision), Rollback, Steps, Tests
 
-### Community 259 - "Design"
-Cohesion: 0.17
-Nodes (11): 1. Call session identity and lifecycle (`web/call.js`), 2. Meeting schedule registry (`web/schedule.js`, `web/server.js`), 4. Grant manager (`web/grants.js`), 5. HTTP routes, CSRF check, and UI (`web/server.js`, `web/public/app.js`, `web/public/index.html`, `web/Containerfile`), Alternatives rejected, Decisions (2026-11-28), Design, Open questions (+3 more)
+### Community 259 - "Steps"
+Cohesion: 0.39
+Nodes (8): ACTIONS, createSessions(), approveShare(), check(), get(), grant(), revoke(), origin()
 
 ### Community 260 - "loadRoles"
-Cohesion: 0.16
-Nodes (12): loadRoles(), has(), rolesOf(), Decisions carried over from the approved spec, Decisions for this plan, Deviations, Plan: v1 roles in code (admin, approver, member), slice "roles" of #2, Rollback (+4 more)
+Cohesion: 0.15
+Nodes (13): loadRoles(), has(), rolesOf(), assert, { loadRoles }, test, Decisions carried over from the approved spec, Decisions for this plan (+5 more)
 
-### Community 261 - "Plan: Probe Keycloak JWKS reachability from the RFactory pod"
-Cohesion: 0.20
-Nodes (9): Deviations, Done when, Evidence, Plan: Probe Keycloak JWKS reachability from the RFactory pod, Post-merge, Review triage, Rollback, Steps (+1 more)
+### Community 261 - "ref_node_crypto"
+Cohesion: 0.07
+Nodes (30): FAIL, failing(), GITLAB_FAIL, labelNames(), logins(), mapGithub(), mapGitlab(), assert (+22 more)
 
 ### Community 262 - "Design"
-Cohesion: 0.17
-Nodes (11): Alternatives rejected, Control-channel additions (an additive change to #3), Design, Order and dependencies, Proposing, approving, stopping, Risks, Spec: Show the CFactory board in the call, Switches and record (+3 more)
+Cohesion: 0.18
+Nodes (10): Alternatives rejected, Control-channel additions (an additive change to #3), Design, Order and dependencies, Proposing, approving, stopping, Risks, Spec: Show the CFactory board in the call, The constraint that shapes it (+2 more)
 
 ### Community 263 - "Intent: Phase 2, slice A: the bot joins a Zoom meeting as a guest"
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: Phase 2, slice A: the bot joins a Zoom meeting as a guest, Open questions, Problem, Proposed outcome
 
-### Community 264 - "createGuard"
-Cohesion: 0.35
-Nodes (12): createApi(), get(), createGuard(), counters(), heartbeat(), reconcile(), reconcileOnce(), server() (+4 more)
+### Community 264 - "origin"
+Cohesion: 0.13
+Nodes (13): source, commit, path, repo, assert, { destinationHash }, fixture(), fs (+5 more)
 
-### Community 265 - "k8s-policy.test.js"
-Cohesion: 0.28
-Nodes (8): addressBits(), assert, assertPolicySchema(), { buildPolicy }, cidrContains(), input, ranges, test
+### Community 265 - "createCfactorySource"
+Cohesion: 0.12
+Nodes (14): Approval (2026-11-27), Choices made in this plan (for approval with it), Deviations, Plan: standup notes, slice 1: dictated notes, review on the page, a Markdown download, Rollback, Tests, Agents (MCP), Deployment (+6 more)
 
 ### Community 266 - "meeting.js"
-Cohesion: 0.14
-Nodes (20): endpoint(), Agents (MCP), Deployment, Feature list, Licence, RFactory, Roles, Standup and review (+12 more)
+Cohesion: 0.05
+Nodes (39): Canary 1: single `remove` set without a card, Canary 2: single `remove` set with a `backlog` card, Carry each CFactory canary into the next approval, CLI reference, `core/bin/e2e-inventory.js` (read-only), `core/tools/e2e-remove.js`, `e2e-*` cleanup operator runbook, Final verification (+31 more)
 
-### Community 267 - "Plan: standup notes, slice 1: dictated notes, review on the page, a Markdown download"
+### Community 267 - "Plan: Standalone GitLab standup on the web page (slice S3 of #2)"
 Cohesion: 0.22
-Nodes (8): Approval (2026-11-27), Choices made in this plan (for approval with it), Contracts between the steps, Deviations, Plan: standup notes, slice 1: dictated notes, review on the page, a Markdown download, Rollback, Tests, closeIntake()
+Nodes (8): Deviations, Done when, Evidence, Plan: Standalone GitLab standup on the web page (slice S3 of #2), Post-merge, Review triage, Rollback, Tests
 
-### Community 268 - ".expired"
-Cohesion: 0.29
-Nodes (6): Decisions carried over from the approved spec and intent, Deviations from the spec (approved with this plan), Plan: Phase 3, act on the Factories from the call, Rollback, Tests, Waves
+### Community 268 - "github-read.js"
+Cohesion: 0.31
+Nodes (7): boundedJson(), createGithubRead(), newest(), request(), repoUrl(), { TextDecoder }, 2. The connection: Jira Cloud's REST API, directly
 
 ### Community 269 - "Steps"
-Cohesion: 0.13
-Nodes (22): pageLeft(), failureReport(), leftConfirmed(), watchLeft(), resolveListen(), Decisions (2026-11-28), Deviations, Open questions (+14 more)
+Cohesion: 0.12
+Nodes (23): pageLeft(), failureReport(), leftConfirmed(), watchLeft(), resolveListen(), Approved spec decisions, Decisions (2026-11-28), Deviations (+15 more)
 
-### Community 270 - "Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant"
+### Community 270 - "createControl"
 Cohesion: 0.29
 Nodes (6): Decisions (2026-11-28), Deviations, Open questions, Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant, Rollback, Tests
 
-### Community 271 - "profile.test.js"
-Cohesion: 0.24
-Nodes (7): createProfile(), readHead(), assert, { createProfile }, KEY, setup(), { test }
+### Community 271 - "Intent: redact credentials that wrap across log lines"
+Cohesion: 0.18
+Nodes (9): After k14 (2026-11-19), Checks, Evidence, Images under test, k14 results: agent workspace desktops on k3d with KubeVirt, Manual capacity checks (real desktops), Measurements, Open findings (+1 more)
 
-### Community 272 - "origin"
-Cohesion: 0.27
-Nodes (11): ACTIONS, createSessions(), approveShare(), check(), get(), grant(), revoke(), stopShare() (+3 more)
+### Community 272 - "createShare"
+Cohesion: 0.47
+Nodes (9): createShare(), capture(), matches(), start(), stop(), tabGone(), teardown(), installCaptureGuard() (+1 more)
 
-### Community 273 - "createCfactorySource"
+### Community 273 - "Intent: see why Meet refuses the call bot, and recover from it"
 Cohesion: 0.36
 Nodes (10): createCfactorySource(), call(), connect(), view(), comments(), freshness(), scopedCards(), withClient() (+2 more)
 
@@ -1331,16 +1336,16 @@ Cohesion: 0.22
 Nodes (8): Deviations, Evidence, Plan: Recover complete commands and dismiss the captions dialog in Meet, Post-merge, Review triage, Rollback, Steps, Tests
 
 ### Community 275 - "Desktop VMs on the k3d factory cluster"
-Cohesion: 0.22
-Nodes (9): 1. Prerequisites, 2. TLS: `mk-tls.sh`, 3. Images: `import-images.sh`, 4. Before the first sync: `prep.sh`, 5. The ArgoCD app, 6. The gate: `gate.sh`, 7. Desktops on: `k11.sh`, 9. Rollback (+1 more)
+Cohesion: 0.20
+Nodes (10): 1. Prerequisites, 2. TLS: `mk-tls.sh`, 3. Images: `import-images.sh`, 4. Before the first sync: `prep.sh`, 5. The ArgoCD app, 6. The gate: `gate.sh`, 7. Desktops on: `k11.sh`, 8. Problems we hit (+2 more)
 
 ### Community 276 - "Plan: Give every Factory meeting a project workspace"
-Cohesion: 0.22
-Nodes (8): Browser contract, Deviations, Evidence, Plan: Give every Factory meeting a project workspace, Post-merge, Review triage, Rollback, Tests
+Cohesion: 0.20
+Nodes (9): Browser contract, Deviations, Evidence, Plan: Give every Factory meeting a project workspace, Post-merge, Review triage, Rollback, Steps (+1 more)
 
-### Community 277 - "ok"
-Cohesion: 0.09
-Nodes (24): ok(), hello(), Waking the bot, Affected users and systems, Constraints, Decisions (2026-11-28), Intent: Captions mode robustness for repository names, card keys, wake words, and Meet dialogs, Open questions (+16 more)
+### Community 277 - "Plan: enforce an egress limit for the RFactory pod"
+Cohesion: 0.22
+Nodes (8): Approval (2026-11-27), Decisions (approved intent and spec, as they apply to slice B), Deviations, Open questions, Plan: project-aware calls, slice B (writes for every project), Rollback, State on 2026-11-27 (checked read-only), Tests
 
 ### Community 278 - "desktop-startup-timing.md"
 Cohesion: 0.15
@@ -1354,9 +1359,9 @@ Nodes (7): a. The invitation, b. The timeline, c. The script, d. The score sheet
 Cohesion: 0.25
 Nodes (7): Affected users and systems, Constraints, Decisions (owner, 2026-11-21: "approved"), Intent: the bot hears the call itself (its own speech-to-text), Open questions, Problem, Proposed outcome
 
-### Community 281 - "Steps"
-Cohesion: 0.36
-Nodes (9): Steps, Steps, loadReview(), openPage(), renderItem(), run(), wireCall(), composeStandalone() (+1 more)
+### Community 281 - "k8s-policy.test.js"
+Cohesion: 0.28
+Nodes (8): addressBits(), assert, assertPolicySchema(), { buildPolicy }, cidrContains(), input, ranges, test
 
 ### Community 282 - "Plan: Per-call choice of Claude or OpenAI"
 Cohesion: 0.33
@@ -1366,17 +1371,21 @@ Nodes (5): Deviations, Plan: Per-call choice of Claude or OpenAI, Rollback, Step
 Cohesion: 0.33
 Nodes (5): Alternatives considered, Design, Risks, Spec: Choose Claude or OpenAI for read-only answers in a call, Verification
 
-### Community 284 - "Steps"
-Cohesion: 0.09
-Nodes (36): compareAfter(), tools(), ask(), source(), required(), number(), raw(), Problem (+28 more)
+### Community 284 - "blocked"
+Cohesion: 0.07
+Nodes (28): setup(), createBrain(), tools(), ask(), listTools(), raw(), Problem, Decisions carried over from the approved spec (+20 more)
 
 ### Community 285 - "Plan: Phase 0, the Linux call test"
 Cohesion: 0.15
 Nodes (11): Decisions carried over from the approved spec, Deviations from the spec (approved with this plan), Plan: Phase 0, the Linux call test, Rollback, Tests, Findings, Not done, Phase 0 results: can a guest bot join Google Meet, speak and read captions? (+3 more)
 
-### Community 286 - "@rfactory/core"
-Cohesion: 0.20
-Nodes (8): @rfactory/core, { closeEvidence }, { deriveEffects, describe }, FINAL, { randomUUID }, { validate, hashPayload, canonical }, { hashPayload }, { randomUUID }
+### Community 286 - "observer.js"
+Cohesion: 0.28
+Nodes (8): [chrome, dir], close(), controller, endWatch, fs, path, stop(), stopped
+
+### Community 288 - "report"
+Cohesion: 0.33
+Nodes (8): capture(), main(), parse(), readRows(), push(), receiveLine(), report(), Deviations
 
 ### Community 289 - "Intent: elevated calls, slice 1: pair a call in the portal and hold a grant for it"
 Cohesion: 0.25
@@ -1390,13 +1399,13 @@ Nodes (9): Address Factory in a call, Avatar and shared view, Choose a listening
 Cohesion: 0.22
 Nodes (8): Deviations, Evidence, Plan: Clear the RFactory web release gate for the Meet captions fixes, Post-merge, Review triage, Rollback, Steps, Tests
 
-### Community 292 - "validLink"
-Cohesion: 0.11
-Nodes (17): Approved decisions carried from the spec, Decisions (2026-11-28), Deviations, Open questions, Plan: RFactory README and feature list (slice 1), Rollback, Steps, Tests (+9 more)
+### Community 292 - "Spec: RFactory README and feature list (slice 1)"
+Cohesion: 0.22
+Nodes (8): 1. Structure of `README.md`, 2. Deferred to slice 2, Alternatives rejected, Design, Open questions, Risks, Spec: RFactory README and feature list (slice 1), Verification
 
-### Community 293 - "Intent: see why Meet refuses the call bot, and recover from it"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Intent: see why Meet refuses the call bot, and recover from it, Open questions, Problem, Proposed outcome
+### Community 293 - "Steps"
+Cohesion: 0.25
+Nodes (7): Affected users and systems, Approval (2026-11-27), Constraints, Intent: remove the p620 RFactory pod leftovers (after the fallback week), Open questions, Problem, Proposed outcome
 
 ### Community 294 - "Intent: Measure and reduce desktop startup time for calls"
 Cohesion: 0.29
@@ -1414,9 +1423,9 @@ Nodes (6): Affected users and systems, Constraints, Intent: Publish approved sta
 Cohesion: 0.25
 Nodes (7): Alternatives rejected, Design, Dismiss a uniquely identified captions dialog after admission, Recover a move request when Meet finishes transcribing it, Risks, Spec: Recover complete commands and dismiss the captions dialog in Meet, Verification
 
-### Community 298 - "createProxy"
-Cohesion: 0.39
-Nodes (7): createApi(), get(), createProxy(), entryFor(), snapshot(), watch(), limiter()
+### Community 298 - "Plan: the call Chrome runs with its sandbox on, so Meet admits the bot"
+Cohesion: 0.25
+Nodes (6): Affected users and systems, Constraints, Intent: Count quoted sentences in spoken answers, Open questions, Problem, Proposed outcome
 
 ### Community 299 - "Plan: Publish approved standup notes through a pull request"
 Cohesion: 0.29
@@ -1434,9 +1443,9 @@ Nodes (7): Cluster deployment, Components, Meeting workspaces, RFactory operator
 Cohesion: 0.33
 Nodes (6): Common requests during a call, Proposed board changes (actions), Read-only investigation, Read-only lookup, Screen share, Standup
 
-### Community 303 - "fill_window"
-Cohesion: 0.43
-Nodes (8): deflate_fast(), deflate_huff(), deflate_rle(), deflate_slow(), deflate_stored(), fill_window(), flush_block_only(), longest_match()
+### Community 303 - "Intent: in-call agents, the model with live tools, provider chosen per call"
+Cohesion: 0.22
+Nodes (8): Affected users and systems, Amendments (owner, 2026-11-26), Constraints, Decisions (owner, 2026-11-26: "approve with your recommendations"), Intent: in-call agents, the model with live tools, provider chosen per call, Open questions, Problem, Proposed outcome
 
 ### Community 304 - "Plan: Add project-bound Jira reads to calls"
 Cohesion: 0.33
@@ -1454,9 +1463,9 @@ Nodes (5): Alternatives considered, Design, Risks, Spec: Read Jira issues in a p
 Cohesion: 0.33
 Nodes (5): Alternatives considered, Design, Risks, Spec amendment: Report protected cards in the e2e inventory, Verification
 
-### Community 308 - "hearing.js"
-Cohesion: 0.29
-Nodes (5): CAPTION_WAKE, NOTE, NOTES, SELF_NAMES, WAKE
+### Community 308 - "Plan: A face for the bot that talks when it speaks"
+Cohesion: 0.25
+Nodes (7): speechLevel(), Decisions carried over (approved intent and spec), Deviations after merge, Plan: A face for the bot that talks when it speaks, Rollback, Tests, Timing and "never frozen"
 
 ### Community 309 - "Plan: Publish the user and operator guides"
 Cohesion: 0.40
@@ -1470,37 +1479,37 @@ Nodes (4): Plan: Keep protected cards visible in the held inventory, Rollback, S
 Cohesion: 0.29
 Nodes (6): Affected users and systems, Constraints, Intent: Recover complete commands and dismiss the captions dialog in Meet, Open questions, Problem, Proposed outcome
 
-### Community 313 - "Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave"
+### Community 313 - "check"
+Cohesion: 0.16
+Nodes (12): Affected users and systems, Constraints, Intent: Elevated calls, slice 2 — require a `branch-write` grant for `code_card` and `run_card`, Open questions, Problem, Proposed outcome, 2. Grant-gated `code_card` and `run_card` lifecycle (`web/actions.js`), Design (+4 more)
+
+### Community 314 - "Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant"
+Cohesion: 0.32
+Nodes (7): Alternatives rejected, Design, Risks, Spec: Count quoted sentences in spoken answers, Verification, firstSentences(), spoken()
+
+### Community 315 - "Plan: RFactory README and feature list (slice 1)"
+Cohesion: 0.25
+Nodes (7): Decisions (2026-11-28), Deviations, Open questions, Plan: RFactory README and feature list (slice 1), Rollback, Steps, Tests
+
+### Community 316 - "fill_window"
+Cohesion: 0.43
+Nodes (8): deflate_fast(), deflate_huff(), deflate_rle(), deflate_slow(), deflate_stored(), fill_window(), flush_block_only(), longest_match()
+
+### Community 317 - "Intent: see why Meet refuses the call bot, and recover from it"
 Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave, Open questions, Proposed outcome
+Nodes (6): Affected users and systems, Constraints, Intent: see why Meet refuses the call bot, and recover from it, Open questions, Problem, Proposed outcome
 
-### Community 314 - "Intent: Enforce an egress limit for the RFactory pod"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: Enforce an egress limit for the RFactory pod, Open questions, Proposed outcome
+### Community 318 - "validNumber"
+Cohesion: 0.60
+Nodes (6): validNumber(), snapshot(), collect(), readDetails(), get(), list()
 
-### Community 315 - "lookup-endpoint.test.js"
-Cohesion: 0.07
-Nodes (20): http, { ListToolsRequestSchema, CallToolRequestSchema }, { randomBytes, timingSafeEqual }, { Server }, { StreamableHTTPServerTransport }, { ListToolsRequestSchema, CallToolRequestSchema }, { Server }, { StdioServerTransport } (+12 more)
-
-### Community 316 - "Plan: the call Chrome runs with its sandbox on, so Meet admits the bot"
-Cohesion: 0.29
-Nodes (6): Accepted risk, Decisions carried over (approved intent and spec), Deviations, Plan: the call Chrome runs with its sandbox on, so Meet admits the bot, Rollback, Tests
-
-### Community 317 - "Intent: the first question after the bot joins is heard in Meet captions mode"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: the first question after the bot joins is heard in Meet captions mode, Open questions, Proposed outcome
-
-### Community 318 - "Intent: Probe Keycloak JWKS reachability from the RFactory pod"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Intent: Probe Keycloak JWKS reachability from the RFactory pod, Open questions, Problem, Proposed outcome
-
-### Community 319 - "cfactory.js"
+### Community 319 - "Plan: Show the CFactory board in the call"
 Cohesion: 0.33
-Nodes (4): boundedFetch(), { Client }, STATE, { StreamableHTTPClientTransport }
+Nodes (5): Decisions carried over (approved intent and spec), Gates, Plan: Show the CFactory board in the call, Rollback, Tests
 
-### Community 320 - "Spec: the bot hears in audio mode, and joins Meet on the first try"
-Cohesion: 0.33
-Nodes (5): Alternatives rejected, Design, Risks, Spec: the bot hears in audio mode, and joins Meet on the first try, Verification
+### Community 320 - "e2e-remove.js"
+Cohesion: 0.12
+Nodes (37): boundedFetch(), applyGithubStep(), buildRemovalPlan(), { Client }, comparePartial(), { createCfactorySource, boundedFetch }, defaultWriteClientFactory(), DELETE_TOOLS (+29 more)
 
 ### Community 321 - "Intent: Clear the RFactory web release gate for the Meet captions fixes"
 Cohesion: 0.29
@@ -1510,65 +1519,73 @@ Nodes (6): Affected users and systems, Constraints, Intent: Clear the RFactory w
 Cohesion: 0.29
 Nodes (6): Affected users and systems, Constraints, Intent: Give every Factory meeting a project workspace, Open questions, Problem, Proposed outcome
 
-### Community 323 - "running"
-Cohesion: 0.07
-Nodes (35): gone(), Decisions carried over (approved intent and spec), Gates, Plan: Show the CFactory board in the call, Rollback, Steps, Tests, Decisions carried over (approved intent and spec) (+27 more)
+### Community 323 - "ref_node_fs"
+Cohesion: 0.29
+Nodes (6): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: Enforce an egress limit for the RFactory pod, Open questions, Proposed outcome
 
-### Community 324 - "renderNotes"
+### Community 324 - "Spec: Phase 3, act on the Factories from the call"
+Cohesion: 0.29
+Nodes (6): DESKTOP, { mapGithub, summarise, STATES }, NAMES, { origin }, SCHEMAS, STATES
+
+### Community 325 - "a"
 Cohesion: 0.67
 Nodes (6): handleNotes(), loadNotes(), notesStoreOf(), postNote(), renderNote(), renderNotes()
 
-### Community 325 - "Spec: Agent workspace, a disposable desktop per call"
-Cohesion: 0.40
-Nodes (4): Alternatives rejected, Risks, Spec: Agent workspace, a disposable desktop per call, Verification
+### Community 326 - "Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave"
+Cohesion: 0.29
+Nodes (6): Affected users and systems, Constraints, Decisions (2026-11-27), Intent: a command-line tool for RFactory, slice A: sign in, read, join and leave, Open questions, Proposed outcome
+
+### Community 327 - "Intent: removal script and operator runbook for `e2e-*` cleanup"
+Cohesion: 0.29
+Nodes (6): Affected users and systems, Constraints, Intent: removal script and operator runbook for `e2e-*` cleanup, Open questions, Problem, Proposed outcome
+
+### Community 328 - "Plan: the call Chrome runs with its sandbox on, so Meet admits the bot"
+Cohesion: 0.29
+Nodes (6): Accepted risk, Decisions carried over (approved intent and spec), Deviations, Plan: the call Chrome runs with its sandbox on, so Meet admits the bot, Rollback, Tests
 
 ### Community 329 - "Spec: Clear the RFactory web release gate for the Meet captions fixes"
 Cohesion: 0.33
 Nodes (5): Alternatives rejected, Design, Risks, Spec: Clear the RFactory web release gate for the Meet captions fixes, Verification
 
-### Community 332 - "Intent: redact credentials that wrap across log lines"
-Cohesion: 0.29
-Nodes (6): Affected users and systems, Constraints, Intent: redact credentials that wrap across log lines, Open questions, Problem, Proposed outcome
-
-### Community 334 - "speak"
-Cohesion: 0.09
-Nodes (21): Captions vs own transcription, How the bot hears, Language, Privacy, Rollback, When own transcription is not configured, Deviations from the spec (approved with this plan), Plan: Phase 1b, a voice standup in Google Meet (+13 more)
-
-### Community 338 - "gateway.js"
-Cohesion: 0.09
-Nodes (21): DESKTOP, { mapGithub, summarise, STATES }, NAMES, { origin }, SCHEMAS, FAIL, failing(), labelNames() (+13 more)
-
-### Community 340 - "grants.test.js"
+### Community 330 - "Plan: an approved, read-only Claude investigation from the call (RFactory side)"
 Cohesion: 0.33
-Nodes (5): assert, { createGrantManager, allows }, crypto, fixture(), test
+Nodes (5): Decisions carried over (approved intent and spec), Gates, Plan: an approved, read-only Claude investigation from the call (RFactory side), Rollback, Tests
 
-### Community 342 - "compare"
-Cohesion: 0.83
-Nodes (4): canon(), compare(), facts(), hashOf()
+### Community 332 - "Plan: Review and standup from the board (#28, slice 1)"
+Cohesion: 0.40
+Nodes (4): Plan: Review and standup from the board (#28, slice 1), Roles, Rollback, Tests
 
-### Community 343 - "makeTable"
+### Community 333 - "loadActions"
+Cohesion: 0.31
+Nodes (10): handleAction(), handleInvestigation(), investigationStateText(), investigationStoreOf(), loadActions(), loadInvestigations(), loadPanels(), renderActions() (+2 more)
+
+### Community 335 - "makeTable"
 Cohesion: 0.67
 Nodes (3): crc32(), makeTable(), read_buf()
 
+### Community 337 - "cap"
+Cohesion: 0.67
+Nodes (3): cap(), collect(), walk()
+
 ## Knowledge Gaps
 - **41 isolated node(s):** `@vibeconferencing/calls`, `playwright-core`, `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY` (+36 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2535 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **39 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2653 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **41 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Websock` connect `Websock` to `rfb.js`, `RFB`, `logging.js`?**
-  _High betweenness centrality (0.076) - this node is a cross-community bridge._
+- **Why does `Cursor` connect `Cursor` to `rfb.js`, `browser.js`?**
+  _High betweenness centrality (0.065) - this node is a cross-community bridge._
 - **What connects `@vibeconferencing/calls`, `playwright-core`, `VERIFY_PROBE_IMAGE` to the rest of the system?**
   _41 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.07080200501253132 - nodes in this community are weakly interconnected._
-- **Why does `Steps` connect `Steps` to `createCallManager`, `Websock`, `agents.test.js`, `core/test/notes.test.js`, `server.js`, `Spec: the bot hears the call itself (its own speech-to-text)`, `.text`, `makeRedactor`, `createInvestigationManager`, `allowlist.js`, `running`, `review.js`, `checkFacts`, `Steps`, `createShareManager`, `el`, `createActionManager`, `failure`, `Plan: an MCP server for agents, slice A: read RFactory with a read key`, `loadScope`, `refuseKeyEnv`?**
-  _High betweenness centrality (0.064) - this node is a cross-community bridge._
+- **Why does `Websock` connect `Websock` to `rfb.js`, `Steps`, `logging.js`, `._updateConnectionState`?**
+  _High betweenness centrality (0.057) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.08817204301075268 - nodes in this community are weakly interconnected._
-- **Why does `Display` connect `Display` to `rfb.js`, `createInvestigationManager`?**
-  _High betweenness centrality (0.063) - this node is a cross-community bridge._
+  _Cohesion score 0.09274193548387097 - nodes in this community are weakly interconnected._
+- **Why does `Display` connect `Display` to `rfb.js`, `logging.js`, `Steps`?**
+  _High betweenness centrality (0.053) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.05519480519480519 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.055218855218855216 - nodes in this community are weakly interconnected._
