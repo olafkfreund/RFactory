@@ -29,6 +29,8 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
     const previous = redactor[method];
     redactor[method] = (value) => keyRedactor.toModel(previous(value));
   }
+  const previousSecretCheck = redactor.containsNormalisedSecret;
+  redactor.containsNormalisedSecret = value => previousSecretCheck(value) || keyRedactor.containsNormalisedSecret(value);
   const safe = (value) => redactor.logSafe(value);
   let connected;
   async function getClient() {

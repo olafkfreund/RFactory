@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
+const { validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText } = require('../src/actions/allowlist.js');
 const { deriveEffects, describe } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
@@ -197,6 +197,28 @@ test('descriptions name the conditional destination and retain the work warning'
 });
 
 test('re-review: newline inside a configured passphrase preserves the following space', () => {
-  const { previewableText } = require('../src/actions/allowlist.js');
   assert.equal(previewableText('demo only\n phrase', makeRedactor(['demo only phrase'])), false);
+});
+
+for (const [scenario, text, expected] of [
+  ['mid-word wrap', 'demo on\nly phrase', false],
+  ['word-boundary wrap', 'demo only\nphrase', false],
+  ['indented wrap', 'demo only\n\t  phrase', false],
+  ['CRLF wrap', 'demo only\r\nphrase', false],
+  ['three-line wrap', 'demo\nonl\ny phrase', false],
+  ['ordinary multiline text', 'demo only\nan ordinary phrase', true],
+]) {
+  test('normalised description: ' + scenario, () => {
+    assert.equal(previewableText(text, makeRedactor(['demo only phrase'])), expected);
+  });
+}
+
+test('normalised description: both text and configured secret are normalised, including on one line', () => {
+  const redactor = makeRedactor(['irrelevant secret', 'demo\t only   phrase']);
+  for (const text of ['prefix demo only phrase suffix', 'prefix demoonlyphrase suffix', 'demo only\u00a0phrase'])
+    assert.equal(previewableText(text, redactor), false);
+});
+
+test('description preview still refuses recognisable tokens split across short lines without a configured secret', () => {
+  assert.equal(previewableText('Bearer abcdefgh\nijklmnop', makeRedactor([])), false);
 });

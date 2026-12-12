@@ -78,14 +78,14 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1797080370.7704055,
-    "seen": 1797080558.6266317,
-    "ast_hash": "1c285fe313aee3e3e7feb7902480d889",
+    "mtime": 1797082693.3169954,
+    "seen": 1797082733.128773,
+    "ast_hash": "c9a2aae3d494fd9bd933a0da449a359a",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
-    "mtime": 1797080407.4817507,
-    "seen": 1797080558.6266348,
+    "mtime": 1797080407.0,
+    "seen": 1797082733.1287775,
     "ast_hash": "8fe78288f5b343dad5eaef118e543248",
     "semantic_hash": ""
   },
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797077075.9440622,
-    "seen": 1797078910.136135,
-    "ast_hash": "44cae4a294f59ec2e7357cfd32e15982",
+    "mtime": 1797082673.0482557,
+    "seen": 1797082733.128819,
+    "ast_hash": "ed138cc187584da4457e7bea2383785d",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -168,14 +168,14 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1797080407.4818835,
-    "seen": 1797080558.6267078,
-    "ast_hash": "d399c99315803ad1920af67a4beed588",
+    "mtime": 1797082628.1310897,
+    "seen": 1797082733.1288378,
+    "ast_hash": "f705454bfd5b4510523d5d8c943e62f0",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
-    "mtime": 1797080524.3936214,
-    "seen": 1797080558.626713,
+    "mtime": 1797080524.0,
+    "seen": 1797082733.1288438,
     "ast_hash": "7cb4cb1dc56dbd988c4919355f7cff04",
     "semantic_hash": ""
   },
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1797080325.6061537,
-    "seen": 1797080558.626736,
-    "ast_hash": "9cb3c77c97e5edfee4527e7dc75c1753",
+    "mtime": 1797082673.0487077,
+    "seen": 1797082733.1288657,
+    "ast_hash": "2afbd8dcebce41540ceaedaf69fc29f2",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -204,9 +204,9 @@
     "semantic_hash": "d7818c2d6d80f9f19f5ed1d1f38d8e63"
   },
   "core/test/cfactory-write.test.js": {
-    "mtime": 1797080407.4815352,
-    "seen": 1797080558.6267467,
-    "ast_hash": "5f6761016267ca7015612a967c1a6dc6",
+    "mtime": 1797082574.0711079,
+    "seen": 1797082733.1288757,
+    "ast_hash": "6e78cb090daa13dbeddd99e65b2a98cb",
     "semantic_hash": ""
   },
   "core/test/cfactory.test.js": {
@@ -792,8 +792,8 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797080524.3939104,
-    "seen": 1797080558.6270704,
+    "mtime": 1797080524.0,
+    "seen": 1797082733.129191,
     "ast_hash": "b7b75705a7610fd7893b9e7bda017a3c",
     "semantic_hash": ""
   },
@@ -3768,9 +3768,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-28-card-descriptions.md": {
-    "mtime": 1797080545.2903767,
-    "seen": 1797080558.6279378,
-    "ast_hash": "677493660e7174c4631413b2a8e488c1",
+    "mtime": 1797082718.9939013,
+    "seen": 1797082733.1300485,
+    "ast_hash": "c3436081533df3fe919fde896228fc35",
     "semantic_hash": ""
   },
   "spec/2026-12-12-28-card-descriptions.md": {

@@ -24,15 +24,9 @@ const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
 function previewableText(value, redactor) {
   return typeof value === 'string' && value.isWellFormed() &&
     !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
-    redactor.toModel(value) === value && redactor.logSafe(value) === value && redactor.logSafeWindow(value) === value &&
-    (!value.includes('\n') || unchangedAcrossLineBreaks(value, redactor));
-}
-
-// A dictated line break can split a configured credential even before the log wrap width.
-function unchangedAcrossLineBreaks(value, redactor) {
-  const joined = value.replace(/\n[ \t]*/g, '');
-  const withoutNewlines = value.replaceAll('\n', '');
-  return redactor.toModel(joined) === joined && redactor.toModel(withoutNewlines) === withoutNewlines;
+    redactor.toModel(value) === value && redactor.logSafe(value) === value &&
+    redactor.logSafeWindow(value) === value && !redactor.containsNormalisedSecret(value) &&
+    (!value.includes('\n') || redactor.logSafeWindow(value, { minWrapWidth: 0 }) === value);
 }
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {

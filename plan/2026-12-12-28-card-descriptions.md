@@ -78,6 +78,8 @@ The re-review extended the creation preview to resolve CFactory's work-item dest
 
 CFactory can resume an attempt using its previously pinned repository, even if the tenant default has since changed. For an unlinked update that could open an issue, an inherited default therefore needs both an explicitly absent pending attempt and a matching current default. A public read that omits the attempt cannot establish this for a default-bound card. Preview validation also checks a newline-only join so it detects configured passphrases whose spaces survive line wrapping.
 
+The whitespace review replaces the two line-join checks for configured secrets. The redactor compares preview text with each configured secret in two forms, with every whitespace run collapsed to one space and with all whitespace removed. The same comparison covers the separately registered CFactory writer key. Both prior and proposed descriptions retain their exact text for approval. The existing pattern checks also cover short dictated lines, including wrapped bearer tokens. This extends step 1 to `core/src/redact.js`.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
@@ -87,6 +89,9 @@ CFactory can resume an attempt using its previously pinned repository, even if t
 - 1 red: `node --test --test-name-pattern='^re-review:' core/test/actions.test.js core/test/cfactory.test.js core/test/cfactory-write.test.js web/test/actions.test.js` → all 7 initial re-review regressions failed on 848e33a before production edits.
 - 1 red: `node --test --test-name-pattern='an inherited default' core/test/cfactory.test.js` → 1 failed before the default-bound recovery guard. The resolver returned the current default for an unknown pending attempt.
 - 1: `node --test core/test/actions.test.js core/test/cfactory.test.js core/test/cfactory-write.test.js core/test/claude-cli.test.js core/test/redact.test.js web/test/actions.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 469 passed, 0 failed after the re-review fixes.
+- 1 red: `node --test --test-name-pattern='^normalised description:' core/test/actions.test.js core/test/cfactory-write.test.js` → 5 failed, 3 passed on 60cbbd3 before production edits.
+- 1 red: `node --test --test-name-pattern='still refuses recognisable tokens' core/test/actions.test.js` → 1 failed before restoring short-line bearer detection.
+- 1: `node --test core/test/actions.test.js core/test/redact.test.js core/test/cfactory-write.test.js core/test/cfactory.test.js core/test/claude-cli.test.js web/test/actions.test.js web/test/actions-record.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 491 passed, 0 failed.
 - O1: core/test/cfactory-write.test.js
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js

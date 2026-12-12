@@ -343,3 +343,9 @@ test('re-review: issue creation destination is checked after discovery, before s
   assert.equal(f.calls.length, 0);
   assert.equal(result.outcome, 'refused');
 });
+
+test('normalised description: the writer key registered on the shared redactor is checked too', t => {
+  const { redactor } = setup(t);
+  const { previewableText } = require('../src/actions/allowlist.js');
+  assert.equal(previewableText(KEY.split('').join(' '), redactor), false);
+});

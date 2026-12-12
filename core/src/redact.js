@@ -200,6 +200,17 @@ function makeRedactor(secrets) {
   if (secrets.some((secret) => secret.length < 8)) throw new Error('secret-too-short');
   const values = [...secrets].sort((a, b) => b.length - a.length);
 
+  const collapseWhitespace = text => text.replace(/[\s\u0085]+/gu, ' ');
+  const phrases = values.map(collapseWhitespace);
+  const compactSecrets = phrases.map(phrase => phrase.replaceAll(' ', '')).filter(Boolean);
+
+  function containsNormalisedSecret(text) {
+    const spaced = collapseWhitespace(text);
+    const compact = spaced.replaceAll(' ', '');
+    return phrases.some(phrase => spaced.includes(phrase)) ||
+      compactSecrets.some(secret => compact.includes(secret));
+  }
+
   function redactString(input) {
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
@@ -283,8 +294,9 @@ function makeRedactor(secrets) {
     for (const span of jwtSpans(value)) add(...span);
     const content = (i) => lines[i].replace(/\r$/, '');
     const indentOf = (text) => /^[ \t]*/.exec(text)[0].length;
-    // a break joins only after a wrap-length line and before a non-blank one
-    const joins = (i) => i + 1 < lines.length && content(i).length >= WRAP_MIN && content(i + 1).trim() !== '';
+    // Logs wrap at a known width. Dictated descriptions can wrap inside a token at any column.
+    const minWidth = options.minWrapWidth ?? WRAP_MIN;
+    const joins = (i) => i + 1 < lines.length && content(i).length >= minWidth && content(i + 1).trim() !== '';
 
     // every rule also runs on the window with each join closed (other breaks kept as \n), so a match can span any number of joined lines
     let joined = '';
@@ -430,7 +442,7 @@ function makeRedactor(secrets) {
     }).join('\n');
   }
 
-  return { toModel, logSafe: toModel, logSafeWindow, pemSpans };
+  return { toModel, logSafe: toModel, logSafeWindow, pemSpans, containsNormalisedSecret };
 }
 
 module.exports = { makeRedactor };
