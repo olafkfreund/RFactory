@@ -53,4 +53,4 @@ Revert the splitter change and its regression assertions together.
 
 ## Review triage
 
-Pending diff review.
+- agy (gemini-4-neon-medium), read-only diff review: no findings. A first agy run was refused by its guard (`denied_actions`, it tried to read the reviewer contract outside the worktree); the retry gave the files inline.
