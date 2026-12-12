@@ -90,7 +90,7 @@ function keepAlive(desktop_id, runner, ms) {
 
 function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
-  const restricted = source.kind === 'jira' || source.kind === 'gitlab';
+  const restricted = ['jira', 'gitlab', 'local-git'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
   const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
@@ -223,6 +223,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       summary = `Jira project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more issues than were read.';
       else if (raw.items.length === 0) summary += ' No issues matched the search for non-Done issues or issues updated in the last 14 days. If you expected matches, check that the Jira account can see the project.';
+    } else if (view.kind === 'local-git') {
+      summary = `Branches: ${tally}. No tracker data. Branch activity is inferred.`;
+      if (raw.truncated) summary += ' More branches exist than were read.';
+      else if (!raw.items.length) summary += ' Only the default branch was found.';
     } else if (view.kind === 'gitlab') {
       summary = `GitLab project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more items than were read.';
@@ -759,9 +763,14 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 
 async function composeStandalone({ scope, token, env, createSource }) {
   if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
-  if (scope.source?.kind === 'gitlab') {
+  if (['gitlab', 'local-git'].includes(scope.source?.kind)) {
     if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
         scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
+    if (scope.source.kind === 'local-git') {
+      if (scope.elevated_builds_enabled || scope.test_watch_enabled) throw new Error('unsupported-scope');
+      createSource ??= require('@rfactory/core/src/sources/local-git.js').createLocalGitSource;
+      return createSource({ scope });
+    }
     if (!token) throw new Error('gitlab-token-missing');
     createSource ??= require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
     return createSource({ scope, token });
@@ -790,7 +799,7 @@ async function main() {
   const kind = scope.source.kind;
   if (kind === 'gitlab') refuseGitlabEnv(process.env);
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
-  if (['jira', 'gitlab', 'github'].includes(kind)) {
+  if (['jira', 'gitlab', 'github', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');

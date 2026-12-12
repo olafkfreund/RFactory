@@ -2153,10 +2153,10 @@ test('GitLab standup maps failures to fixed 502 replies', async (t) => {
   }
 });
 
-test('GitLab allowlist isolates Factory dependencies and checks membership first', async (t) => {
+for (const kind of ['gitlab', 'local-git']) test(kind + ' allowlist isolates Factory dependencies and checks membership first', async (t) => {
   const forbidden = new Proxy({}, { get: (_obj, key) => assert.fail('unexpected dependency read: ' + String(key)) });
-  const source = { kind: 'gitlab', snapshot: () => assert.fail('unexpected snapshot') };
-  const server = createApp({ source, scope: gitlabScope(), roles: rolesFor(ME), call: forbidden, actions: forbidden,
+  const source = { kind, snapshot: () => assert.fail('unexpected snapshot') };
+  const server = createApp({ source, scope: { ...gitlabScope(), source: { kind } }, roles: rolesFor(ME), call: forbidden, actions: forbidden,
     shares: forbidden, investigations: forbidden, notes: forbidden, desktop: forbidden, meetings: forbidden });
   assert.equal(server.listenerCount('upgrade'), 0);
   server.listen(0, '127.0.0.1');
@@ -2307,4 +2307,97 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
     }
     assert.equal(calls, 0);
   }
+});
+
+test('local Git listener binds the operator clone and redacts responses and both log streams', async t => {
+  const cp = require('node:child_process');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'web-local-git-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const other = path.join(dir, 'other');
+  const secret = 'glpat-' + 'a'.repeat(24);
+  const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (cwd, ...args) => cp.execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  for (const cwd of [repo, other]) {
+    fs.mkdirSync(cwd);
+    git(cwd, 'init', '-q', '-b', 'main');
+    git(cwd, '-c', 'user.name=fixture', '-c', 'user.email=f@example.test', 'commit', '--allow-empty', '-qm', 'subject-' + secret + ' in ' + cwd);
+    git(cwd, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(cwd, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    git(cwd, 'branch', cwd === repo ? 'branch-' + secret + cwd : 'wrong-repository');
+  }
+  const scope = { name: 'local', source: { kind: 'local-git', repo_path: repo }, writes_enabled: false,
+    brain: { destination: 'rfactory-host' } };
+  const scopeFile = path.join(dir, 'scope.json');
+  fs.writeFileSync(scopeFile, JSON.stringify(scope));
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const child = cp.spawn(process.execPath, ['-e', `require(process.argv[1]).main().then(s => {
+    const ready = () => process.send(s.address().address);
+    if (s.listening) ready(); else s.once('listening', ready);
+  }).catch(e => { console.error(e.message); process.exitCode = 1; })`, require.resolve('../server.js')], {
+    cwd: dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: { ...env, RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port) },
+  });
+  const logs = { stdout: '', stderr: '' };
+  for (const stream of Object.keys(logs)) child[stream].on('data', data => { logs[stream] += data; });
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; });
+  const address = await Promise.race([once(child, 'message').then(([addr]) => addr), closed.then(() => logs.stderr.trim())]);
+  assert.equal(address, '127.0.0.1');
+  const base = 'http://' + address + ':' + port;
+  const headers = { 'X-Forwarded-Email': ME };
+  assert.deepEqual(await (await fetch(base + '/api/config', { headers })).json(), { source: 'local-git', projects: false, commit: '' });
+  const read = () => fetch(base + '/api/standup?repo_path=' + encodeURIComponent(other), {
+    method: 'POST', headers, body: JSON.stringify({ repo_path: other }),
+  });
+  const response = await read();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.items.length, 1);
+  const [item] = body.items;
+  for (const value of [item.title, item.id, item.evidence.join(' ')]) assert.match(value, /\[redacted\]/);
+  assert.equal(body.counts.done, 1);
+  assert.match(body.summary, /No tracker data\. Branch activity is inferred\./);
+  fs.appendFileSync(repo + '/.git/config', '[unterminated');
+  const diagnostic = 'fatal: bad config line';
+  assert.throws(() => git(repo, 'config', '--list'), error => error.stderr.includes(diagnostic));
+  const failed = await read();
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { error: 'source-error' });
+  child.kill();
+  await closed;
+  for (const text of [JSON.stringify(body), ...Object.values(logs)]) {
+    for (const privateText of [repo, secret, diagnostic, 'wrong-repository']) assert.ok(!text.includes(privateText));
+  }
+});
+
+test('local Git composition passes only scope and refuses Factory switches', async () => {
+  const { composeStandalone } = require('../server.js');
+  const scope = { source: { kind: 'local-git', repo_path: '/example' }, writes_enabled: false };
+  const options = { scope, env: {}, createSource(args) { assert.deepEqual(args, { scope }); return 'local'; } };
+  assert.equal(await composeStandalone(options), 'local');
+  for (const field of ['writes_enabled', 'lookups_enabled', 'shares_enabled', 'investigations_enabled', 'notes_enabled',
+    'elevated_builds_enabled', 'test_watch_enabled', 'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+});
+
+test('local Git standup reports empty and capped results and fixed deadline errors', async t => {
+  let result = { items: [], truncated: false };
+  const source = { kind: 'local-git', async snapshot() {
+    if (result instanceof Error) throw result;
+    return result;
+  } };
+  const get = await start(t, { source, redactor: makeRedactor([]) });
+  const read = () => get('/api/standup', { method: 'POST' });
+  assert.match((await (await read()).json()).summary, /Only the default branch/);
+  result.truncated = true;
+  assert.match((await (await read()).json()).summary, /More branches/);
+  result = new Error('source-timeout');
+  const response = await read();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'source-timeout' });
 });
