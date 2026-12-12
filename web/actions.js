@@ -7,6 +7,7 @@ const { closeEvidence } = require('@rfactory/core/src/notes.js');
 
 const LIMIT = 10;
 const PENDING_LIMIT = 5;
+const AGREED_HISTORY_LIMIT = 100;
 const LIFETIME = 10 * 60 * 1000;
 const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
 const ELEVATED_SCOPE = 'branch-write';
@@ -56,8 +57,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return entry.requiresElevation && !checkElevation(entry.grantCtx, entry.payload.grant_id).ok;
   }
 
-  async function publishDenial(item, generation) {
+  function remember(item) {
     history.push(item);
+    if (item.origin !== 'approved_note') return;
+    const agreed = history.filter(row => row.origin === 'approved_note');
+    if (agreed.length > AGREED_HISTORY_LIMIT) history.splice(history.indexOf(agreed[0]), 1);
+  }
+
+  async function publishDenial(item, generation) {
+    remember(item);
     emit('action-updated', item, generation);
     try { await record.append(item); } catch { /* A failed audit write cannot restore authority. */ }
     return item;
@@ -70,7 +78,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const item = safe({ ...entry.payload, hash: entry.hash, ...entry.decision, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
     if (entry.requiresElevation && ['expired', 'refused'].includes(state) && extra.detail === NEEDS_ELEVATION) return publishDenial(item, entry.generation);
     await record.append(item);
-    history.push(item);
+    remember(item);
     emit('action-updated', item, entry.generation);
     return item;
   }
@@ -477,7 +485,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   async function recover() {
     await recoverActions(record, row => {
       const item = safe(row);
-      history.push(item);
+      remember(item);
       emit('action-updated', item);
     });
     recovered = true;

@@ -156,8 +156,8 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797081851.0631578,
-    "seen": 1797082119.010234,
+    "mtime": 1797081851.0,
+    "seen": 1797083129.6003537,
     "ast_hash": "047d6b3845cc8e0a5d486d57b185f25e",
     "semantic_hash": ""
   },
@@ -168,8 +168,8 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1797082096.9068336,
-    "seen": 1797082119.010239,
+    "mtime": 1797082096.0,
+    "seen": 1797083129.6003606,
     "ast_hash": "99a5c0689a9a2f18461ab246557be3ce",
     "semantic_hash": ""
   },
@@ -792,14 +792,14 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797082146.538402,
-    "seen": 1797082206.9385867,
-    "ast_hash": "021d94593711cc4cce70cedfcd64cbcc",
+    "mtime": 1797083051.40267,
+    "seen": 1797083129.600819,
+    "ast_hash": "481ca01bec4002dc356213b4bebb077e",
     "semantic_hash": ""
   },
   "web/call.js": {
-    "mtime": 1797081915.6541896,
-    "seen": 1797082119.0105891,
+    "mtime": 1797081915.0,
+    "seen": 1797083129.6008253,
     "ast_hash": "6a5eb0012c5918ea64f2fe40bacc2130",
     "semantic_hash": ""
   },
@@ -828,9 +828,9 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797082049.4736147,
-    "seen": 1797082119.0106142,
-    "ast_hash": "31e8a1773693f6e53c54d5f1322c30d4",
+    "mtime": 1797083051.4036832,
+    "seen": 1797083129.6008565,
+    "ast_hash": "02094726e26cb5bf8487d039c4bdd6bb",
     "semantic_hash": ""
   },
   "web/public/desktop.js": {
@@ -846,9 +846,9 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797082146.5391185,
-    "seen": 1797082206.9388,
-    "ast_hash": "b5faa9a14492f304c58291873a717885",
+    "mtime": 1797083051.4030144,
+    "seen": 1797083129.6010392,
+    "ast_hash": "cd1710d80d2fbb80f8d0e1dec9f3c73d",
     "semantic_hash": ""
   },
   "web/share-desktop.js": {
@@ -870,15 +870,15 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1797082096.912202,
-    "seen": 1797082119.0107772,
-    "ast_hash": "aad2c36fb72cf6d6a740868b1070294a",
+    "mtime": 1797083093.7112114,
+    "seen": 1797083129.601053,
+    "ast_hash": "ede3dd524640df3a6420d27099e8db8f",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797082034.1244247,
-    "seen": 1797082119.0107858,
-    "ast_hash": "7ee371a6c273d4354e2cd963bb1e208d",
+    "mtime": 1797083051.4042118,
+    "seen": 1797083129.6010623,
+    "ast_hash": "e911633870de97b355343456c78304ad",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797082181.3512473,
-    "seen": 1797082206.9388602,
-    "ast_hash": "5e6e5d921877af92e52c286f55f9c83e",
+    "mtime": 1797083093.7105377,
+    "seen": 1797083129.6011024,
+    "ast_hash": "a5e89928b06b79a1e1ce8c9f3d9b3293",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -3078,9 +3078,9 @@
     "semantic_hash": ""
   },
   "web/notes.js": {
-    "mtime": 1797081975.505344,
-    "seen": 1797082119.0106096,
-    "ast_hash": "8699b5216574ec0879e933ab845c1d6e",
+    "mtime": 1797083051.4023519,
+    "seen": 1797083129.6008503,
+    "ast_hash": "740044af08eedd7972381f92a12e611c",
     "semantic_hash": ""
   },
   "web/test/notes.test.js": {
@@ -3504,9 +3504,9 @@
     "semantic_hash": ""
   },
   "web/test/meeting-browser.test.js": {
-    "mtime": 1797079622.5584514,
-    "seen": 1797082119.0108056,
-    "ast_hash": "35dddd2a78230430757ae936267d0890",
+    "mtime": 1797083093.7113814,
+    "seen": 1797083129.6010866,
+    "ast_hash": "bd1fc8a64a3e5149908a5b921f846a3a",
     "semantic_hash": ""
   },
   "web/test/meetings.test.js": {
@@ -3834,9 +3834,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-58-agreed-items.md": {
-    "mtime": 1797081722.501108,
-    "seen": 1797082119.011433,
-    "ast_hash": "188b3f56ff6b18f8263e4e4cbb4ff3df",
+    "mtime": 1797083093.711546,
+    "seen": 1797083129.6018429,
+    "ast_hash": "856d1b96dde8f63cddc7ff8d90c6cf11",
     "semantic_hash": ""
   },
   "spec/2026-12-12-58-agreed-items.md": {

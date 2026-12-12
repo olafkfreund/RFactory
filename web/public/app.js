@@ -1469,11 +1469,11 @@ function wireProjectCall(doc, project) {
   return refresh();
 }
 
-function loadPanels(doc) {
+function loadPanels(doc, agreedItems = false) {
   loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
-  loadActions(doc).then(() => setInterval(() => loadActions(doc, true), 30000));
+  loadActions(doc).then(() => setInterval(() => agreedItems ? loadActions(doc, true) : renderActions(doc), 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
 }
@@ -1526,7 +1526,7 @@ async function openPage(doc, location, config) {
   projectIds.set(doc, project.id);
   get('project-info').textContent = `${project.name}: ${project.repositories.map((repo) => repo.path).join(', ')}`;
   wireProjectCall(doc, project);
-  return loadPanels(doc);
+  return loadPanels(doc, project.agreed_items_enabled === true);
 }
 
 if (typeof document !== 'undefined') {

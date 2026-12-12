@@ -100,6 +100,11 @@ Remove the paired opt-in or set the scope flag false and the environment switch 
 
 - Step 4 was implemented by Codex (gpt-6.2-astra) instead of agy: agy coding is blocked on this host (version 1.5.29 fails its guard probe). agy still reviews the diff in plan mode.
 
+- Diff review, step 3. Page approval on a writable project binds each stored action ID and exact title as well as the rendered Markdown. A whitespace-only title edit invalidates the preview.
+- Diff review, step 2. The Actions panel retains the newest 100 agreed-card results across calls. The same count cap applies during restart recovery. Eviction affects in-memory display only.
+- Diff review, step 4. Project resolution advertises agreed items when the feature is enabled and the project contains its default repository. Other pages use the local countdown timer.
+- Diff review, step 5. At the lead's request, Codex added and ran the required Chromium project-page case with the real notes and actions managers and a fake writer.
+
 ## Evidence
 
 Pending implementation.

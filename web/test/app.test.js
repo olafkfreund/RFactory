@@ -471,7 +471,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
       'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
-  const page = { doc, byId, requests: [], streams: [], timers: [], assigned: [], headers: [], status };
+  const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
   const answers = { '/api/projects': [200, [ALPHA, BETA]], '/api/projects/resolve?slug=alpha': [200, ALPHA], ...routes };
   const real = { fetch: global.fetch, EventSource: global.EventSource, setInterval: global.setInterval };
   t.after(() => Object.assign(global, real));
@@ -484,7 +484,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   };
   global.EventSource = class { constructor(url) { this.url = url; page.streams.push(this); } close() { this.closed = true; }
     send(event) { this.onmessage({ data: JSON.stringify(event) }); } };
-  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); };
+  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); if (ms === 30000) page.panelTimers.push(fn); };
   await openPage(doc, { pathname: path, assign: (url) => page.assigned.push(url) }, Promise.resolve(config));
   await settle();
   page.urls = () => page.requests.map((r) => r[1]);
@@ -1634,4 +1634,18 @@ test('approved note proposes only the fixed operation and a separate action clic
   await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
   assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
   assert.equal(preview.textContent, 'None');
+});
+
+test('actions timer refreshes remotely only on an agreed-items page and renders the countdown otherwise', async t => {
+  const url = '/api/actions?project=id-a';
+  for (const enabled of [false, true]) {
+    const page = await projectPage(t, '/p/alpha', { routes: {
+      '/api/projects/resolve?slug=alpha': [200, { ...ALPHA, agreed_items_enabled: enabled }],
+      [url]: [200, { pending: [], history: [] }],
+    } });
+    page.byId['actions-count'].textContent = 'unrendered';
+    for (const tick of page.panelTimers) await tick();
+    assert.equal(page.urls().filter(u => u === url).length, enabled ? 2 : 1);
+    assert.equal(page.byId['actions-count'].textContent, '0');
+  }
 });

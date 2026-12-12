@@ -176,9 +176,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     res.on('close', () => { clearInterval(timer); off?.(); offMeeting?.(); });
     update();
   }
-  const withProviders = (project) => {
+  const projectCapabilities = (project) => {
     const providers = scope?.projects?.allow.find((entry) => entry.id === project.id)?.providers;
-    return providers ? { ...project, providers: providers.map(({ provider, model }) => ({ provider, model })) } : project;
+    const repository = actions?.agreedRepository?.();
+    return { ...project, ...(providers ? { providers: providers.map(({ provider, model }) => ({ provider, model })) } : {}),
+      ...(repository != null && project.repositories.some(r => r.id === repository) ? { agreed_items_enabled: true } : {}) };
   };
   const readView = async (query) => allowed ? viewOf(await bind(query.get('project'))) : source;
   const readFailed = (res) => (error) => error?.refusal ? json(res, error.refusal, { error: error.message })
@@ -262,7 +264,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (allowed && req.method === 'GET' && /^\/p\/[^/]+$/.test(url)) return send(res, 200, STATIC['/'][1], fs.readFileSync(path.join(PUBLIC, STATIC['/'][0])));
     if (allowed && req.method === 'GET' && (url === '/api/projects' || url === '/api/projects/resolve')) {
       (url === '/api/projects' ? reads.listProjects(source) : resolveSlug(query.get('slug')))
-        .then((body) => json(res, 200, Array.isArray(body) ? body.map(withProviders) : withProviders(body)), readFailed(res));
+        .then((body) => json(res, 200, Array.isArray(body) ? body.map(projectCapabilities) : projectCapabilities(body)), readFailed(res));
       return;
     }
     if (source.kind === 'github' && req.method === 'GET' && /^\/api\/review(\/|$)/.test(url)) return json(res, 404, { error: 'not-found' });

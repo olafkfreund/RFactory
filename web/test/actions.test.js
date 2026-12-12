@@ -734,3 +734,21 @@ test('ordinary and agreed actions have independent caps and an audit error refus
   assert.equal((await approve(f, remaining[1])).status, 409);
   assert.equal(f.calls.length, 0);
 });
+
+test('only the newest 100 approved-note results survive recovery and call rotation', async () => {
+  const unfinished = Array.from({ length: 101 }, (_, i) => ({
+    id: 'note-' + i, origin: 'approved_note', meeting_id: null, state: 'executing',
+  }));
+  const f = setup({ unfinished, agreed: true, rebind: async () => ({ ...binding, writable: true }) });
+  await f.manager.recover();
+  const expected = unfinished.slice(1).map(item => item.id);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  await f.manager.startCall(1);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  assert.equal(f.entries.length, 101);
+  const { action } = await f.manager.submitAgreedCard({ id: 'fresh', kind: 'action', text: 'Fresh title' }, 'owner@example.com', {
+    projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+  });
+  await f.manager.reject(action.id, 'owner@example.com', action.hash);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), [...expected.slice(1), action.id]);
+});

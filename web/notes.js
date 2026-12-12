@@ -1,5 +1,6 @@
 'use strict';
 
+const { hashPayload } = require('@rfactory/core/src/actions/allowlist.js');
 const { randomUUID } = require('node:crypto');
 const { checkNote, sentence, headline, toMarkdown, notesHash } = require('@rfactory/core/src/notes.js');
 const { createPublications, repositoriesOf } = require('./notes-publication.js');
@@ -137,6 +138,14 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       p.action === 'create_card' && !['expired', 'rejected', 'refused'].includes(p.state));
   }
 
+  function approvalHash(set, text) {
+    const page = notesHash({ text, setId: set.id, projectId: set.project?.id });
+    if (!set.project || !set.writable) return page;
+    // Markdown folds whitespace. A backlog card uses the exact stored action title.
+    const actions = set.notes.filter(note => note.kind === 'action').map(({ id, text }) => ({ id, text }));
+    return actions.length ? hashPayload({ page, actions }) : page;
+  }
+
   function list(email, projectId) {
     const approver = isApprover(email);
     const sets = [running, ...ended.values()].filter(Boolean)
@@ -148,7 +157,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
         if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && ['open', 'save-failed'].includes(set.state) && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
-          out.hash = notesHash({ text: out.markdown, setId: set.id, projectId: set.project?.id });
+          out.hash = approvalHash(set, out.markdown);
           if (set.state === 'save-failed') {
             if (set.hash === out.hash) out.state = 'open';
             else delete out.hash;
@@ -264,7 +273,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     if (busy(set)) return reply(409, 'A card proposal is still waiting.');
     const approver = lower(email);
     const text = toMarkdown(set, { approver, redactor });
-    if (hash !== notesHash({ text, setId: set.id, projectId: set.project?.id })) return reply(409, 'The notes changed; review them again.');
+    if (hash !== approvalHash(set, text)) return reply(409, 'The notes changed; review them again.');
     set.state = 'approving'; // no await between the checks and this claim
     try {
       if (set.meetingId) {
