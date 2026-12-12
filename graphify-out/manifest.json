@@ -156,9 +156,9 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797057646.014834,
-    "seen": 1797057660.5271094,
-    "ast_hash": "088777574a229185e1960e05599b9987",
+    "mtime": 1797057883.6758623,
+    "seen": 1797057901.832584,
+    "ast_hash": "7e0668fc531befd6f56bba21388bd41e",
     "semantic_hash": ""
   },
   "core/src/share/board.js": {
@@ -306,9 +306,9 @@
     "semantic_hash": "f4d3808ed1f9824f4674abe3a2c5a141"
   },
   "core/test/scope.test.js": {
-    "mtime": 1797057646.0146034,
-    "seen": 1797057660.5272176,
-    "ast_hash": "16fdc0ce9e8450703227ff1fb82a100a",
+    "mtime": 1797057863.0699658,
+    "seen": 1797057901.8327,
+    "ast_hash": "946cd397137a92aa1899deb823cb2795",
     "semantic_hash": ""
   },
   "core/test/speech.test.js": {

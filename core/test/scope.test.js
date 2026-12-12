@@ -841,12 +841,16 @@ test('Jira writes start with the notes publication mount absent when publication
   const { f, env, token, write } = jiraWriteFixture(t);
   const file = write.token_file + '-publication';
   f.scope.source.notes_publication_key_file = file;
-  assert.doesNotThrow(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: 'off' }));
+  const off = { ...env, RFACTORY_NOTES_PUBLICATION: 'off' };
+  assert.doesNotThrow(() => f.load([], off));
   fs.writeFileSync(file, token, { mode: 0o600 });
-  assert.doesNotThrow(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: 'off' }));
+  assert.throws(() => f.load([], off), { message: 'jira-write-credential-reuse' });
   for (const mode of ['on', 'drain']) {
     assert.throws(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: mode }), /jira-write-credential-reuse/);
   }
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], off), { message: 'jira-token-file' });
 });
 
 test('Jira writes start with a sibling read-only mount absent when lookups are off', t => {
@@ -856,7 +860,11 @@ test('Jira writes start with a sibling read-only mount absent when lookups are o
   f.scope.lookups_enabled = false;
   assert.doesNotThrow(() => f.load([], env));
   fs.writeFileSync(file, token, { mode: 0o600 });
-  assert.doesNotThrow(() => f.load([], env));
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
   f.scope.lookups_enabled = true;
   assert.throws(() => f.load([], env), /jira-write-credential-reuse/);
+  f.scope.lookups_enabled = false;
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file' });
 });

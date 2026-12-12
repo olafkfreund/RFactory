@@ -74,8 +74,8 @@ function readPrivateFile(token_file, otherFiles = [], { optional = false } = {})
   return contents;
 }
 
-function readJiraToken(token_file) {
-  const jiraToken = readPrivateFile(token_file).text.trim();
+function parseJiraToken(text) {
+  const jiraToken = text.trim();
   if (!/^\S{8,}$/.test(jiraToken)) throw new Error('invalid-jira-token');
   return jiraToken;
 }
@@ -83,24 +83,29 @@ function readJiraToken(token_file) {
 function loadJiraWriteBindings(scope, env, key, githubToken, projectTokens, extras) {
   const { source, projects: { allow: projects } } = scope;
   const readers = projects.filter((p) => p.jira_read);
-  const activeReaders = readers.filter(p => scope.lookups_enabled || p.jira_write);
-  const otherFiles = [source.key_file, source.write_key_file, ...activeReaders.map((p) => p.jira_read.token_file)];
-  const otherTokens = new Set([key, githubToken, ...projectTokens, readPrivateFile(source.write_key_file).text.trim()]);
-  if (source.notes_publication_key_file && ['on', 'drain'].includes(env.RFACTORY_NOTES_PUBLICATION)) {
-    otherFiles.push(source.notes_publication_key_file);
-    otherTokens.add(readPrivateFile(source.notes_publication_key_file).text.trim());
+  const identities = [fs.statSync(source.key_file)];
+  const otherTokens = new Set([key, githubToken, ...projectTokens]);
+  function registerCredential(tokenFile, optional = false) {
+    const credential = readPrivateFile(tokenFile, [], { optional });
+    if (credential) {
+      identities.push(credential.file);
+      otherTokens.add(credential.text.trim());
+    }
+    return credential;
   }
-  for (const p of activeReaders) {
-    otherTokens.add(extras.jiraTokens?.[p.id] ?? readJiraToken(p.jira_read.token_file));
+
+  registerCredential(source.write_key_file);
+  if (source.notes_publication_key_file) {
+    registerCredential(source.notes_publication_key_file, !['on', 'drain'].includes(env.RFACTORY_NOTES_PUBLICATION));
   }
-  const identities = otherFiles.map((file) => fs.statSync(file));
+  for (const p of readers) {
+    const active = scope.lookups_enabled || !!p.jira_write;
+    const credential = registerCredential(p.jira_read.token_file, !active);
+    if (active) parseJiraToken(credential.text);
+  }
   const githubReads = [source.github_read, ...projects.flatMap(p => p.github_read ?? [])];
   for (const read of githubReads) {
-    if (typeof read?.token_file !== 'string' || !path.isAbsolute(read.token_file)) continue;
-    const credential = readPrivateFile(read.token_file, [], { optional: true });
-    if (!credential) continue;
-    identities.push(credential.file);
-    otherTokens.add(credential.text.trim());
+    if (typeof read?.token_file === 'string' && path.isAbsolute(read.token_file)) registerCredential(read.token_file, true);
   }
   const writers = [];
   const bindings = {};
@@ -299,7 +304,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (scope.lookups_enabled) {
       for (const p of scope.projects?.allow ?? []) {
         if (!p.jira_read) continue;
-        const token = readJiraToken(p.jira_read.token_file);
+        const token = parseJiraToken(readPrivateFile(p.jira_read.token_file).text);
         (extras.jiraTokens ??= {})[p.id] = token;
         projectTokens.push(token, Buffer.from(p.jira_read.email + ':' + token).toString('base64'));
       }
@@ -317,7 +322,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     }
   } else if (scope.source?.kind === 'jira') {
     validateJira(scope.source, [scope.source.project], scope.mapping);
-    jiraToken = readJiraToken(scope.source.token_file);
+    jiraToken = parseJiraToken(readPrivateFile(scope.source.token_file).text);
   } else {
     if (scope.source?.kind !== 'github' || scope.writes_enabled || (scope.lookups_enabled && Object.hasOwn(scope.source, 'github_read'))) throw new Error('invalid-scope');
     if (Object.hasOwn(scope.source, 'token_file')) {
