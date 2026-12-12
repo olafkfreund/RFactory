@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 51
 intent: intent/2026-12-12-51-spoken-split.md
 ---
