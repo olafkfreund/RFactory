@@ -1,7 +1,7 @@
 # Graph Report - 2-local-git  (2026-12-12)
 
 ## Corpus Check
-- 458 files · ~781,838 words
+- 458 files · ~782,079 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `044d79b8`
+- Built from commit: `e70d04e9`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1673,11 +1673,11 @@ _Questions this graph is uniquely positioned to answer:_
   _41 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.07080200501253132 - nodes in this community are weakly interconnected._
-- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `Steps`, `destination.js`, `Steps`, `rfactory-standup.js`, `gateway.test.js`, `claude-cli.test.js`, `lookups.test.js`, `cfactory-write.test.js`, `rfactory.test.js`, `ollama-standup.js`, `cfactory.js`, `desktop.test.js`, `e2e-inventory.js`, `spike hello-call.test.js`, `hashLink`, `scope.test.js`, `Intent: Standalone mode, without the Factories`, `e2e-remove.js`, `test cfactory.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `gateway`, `openai-responses.test.js`, `bot run()`, `createApp`, `current`, `core/test/actions.test.js`, `loadScope`?**
-  _High betweenness centrality (0.044) - this node is a cross-community bridge._
+- **Why does `Display` connect `Display` to `failed`, `rfb.js`?**
+  _High betweenness centrality (0.043) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08870967741935484 - nodes in this community are weakly interconnected._
-- **Why does `Display` connect `Display` to `failed`, `rfb.js`?**
+- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `Steps`, `destination.js`, `Steps`, `rfactory-standup.js`, `gateway.test.js`, `claude-cli.test.js`, `lookups.test.js`, `cfactory-write.test.js`, `rfactory.test.js`, `ollama-standup.js`, `cfactory.js`, `desktop.test.js`, `e2e-inventory.js`, `spike hello-call.test.js`, `hashLink`, `scope.test.js`, `Intent: Standalone mode, without the Factories`, `e2e-remove.js`, `test cfactory.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `gateway`, `openai-responses.test.js`, `bot run()`, `createApp`, `current`, `core/test/actions.test.js`, `loadScope`?**
   _High betweenness centrality (0.043) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
   _Cohesion score 0.052600818234950324 - nodes in this community are weakly interconnected._

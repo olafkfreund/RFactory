@@ -210,7 +210,8 @@ test('clean environment and fixed settings preserve the clone and prefer local b
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
       GIT_CEILING_DIRECTORIES: path.dirname(repo) });
     assert.equal(options.stdio[0], args.includes('cat-file') ? 'pipe' : 'ignore');
-    for (const flag of ['safe.directory=', 'core.hooksPath=/dev/null', 'core.fsmonitor=false', 'credential.helper=']) assert.ok(args.includes(flag));
+    for (const flag of ['safe.directory=', 'core.hooksPath=/dev/null', 'core.fsmonitor=false', 'credential.helper=',
+      'core.packedGitWindowSize=8m', 'core.packedGitLimit=32m', 'core.deltaBaseCacheLimit=8m', 'core.bigFileThreshold=8m']) assert.ok(args.includes(flag));
   }
 });
 
@@ -334,4 +335,33 @@ test('short canonical clone paths are scrubbed from branch IDs, titles and subje
   assert.equal(item.title, 'work[redacted]');
   assert.equal(item.id, 'branch:work[redacted]');
   assert.ok(item.evidence.includes('at [redacted], again [redacted]'));
+});
+
+test('reads a clone with one pack larger than the Git address-space limit', async t => {
+  const { root, repo, git, commit, scope } = fixture(t);
+  const mib = 1024 * 1024;
+  const { bavail, bsize } = fs.statfsSync(root);
+  if (bavail * bsize < 512 * mib) return t.skip('large-pack fixture needs 512 MiB free on the temporary filesystem');
+
+  git('checkout', '-qb', 'feature');
+  const block = Buffer.alloc(8 * mib);
+  for (let i = 0; i < 17; i++) {
+    require('node:crypto').randomFillSync(block);
+    fs.writeFileSync(path.join(repo, 'blob-' + i), block);
+  }
+  git('-c', 'core.compression=0', 'add', '.');
+  commit('packed feature', 1);
+  git('checkout', '-q', 'main');
+  git('-c', 'pack.compression=0', 'repack', '-ad', '--window=0', '--threads=1');
+  const clone = path.join(root, 'packed-clone');
+  git('clone', '-q', '--local', '--no-checkout', repo, clone);
+  const dir = path.join(clone, '.git/objects/pack');
+  const packs = fs.readdirSync(dir).filter(name => name.endsWith('.pack'));
+  assert.equal(packs.length, 1);
+  assert.ok(fs.statSync(path.join(dir, packs[0])).size > 128 * mib);
+  const source = createLocalGitSource({ scope: { ...scope, source: { ...scope.source, repo_path: clone } },
+    now: () => new Date('2026-01-10T00:00:00Z') });
+  const { items } = await source.snapshot();
+  assert.deepEqual(items.map(item => [item.title, item.state]), [['feature', 'in_progress']]);
+  assert.ok(items[0].evidence.includes('packed feature'));
 });

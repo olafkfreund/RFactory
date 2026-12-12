@@ -3762,15 +3762,15 @@
     "semantic_hash": ""
   },
   "core/src/sources/local-git.js": {
-    "mtime": 1797079547.9595318,
-    "seen": 1797079595.4708989,
-    "ast_hash": "97cccda5f4242df1e002efa41b924f77",
+    "mtime": 1797080193.8990345,
+    "seen": 1797080225.8104799,
+    "ast_hash": "52f11c97f7b73016dd929c5be89adb5e",
     "semantic_hash": ""
   },
   "core/test/local-git.test.js": {
-    "mtime": 1797079547.9597294,
-    "seen": 1797079595.470971,
-    "ast_hash": "691f74f25f778fe5f1169faa0f7e1e86",
+    "mtime": 1797080193.8992333,
+    "seen": 1797080225.8105538,
+    "ast_hash": "37ff3ecfafce39e77923a78b6ad09154",
     "semantic_hash": ""
   },
   "intent/2026-12-12-2-local-git.md": {
@@ -3780,9 +3780,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-2-local-git.md": {
-    "mtime": 1797079547.960095,
-    "seen": 1797079595.4720993,
-    "ast_hash": "1af832dddcc30ab7b779b4c5f175420e",
+    "mtime": 1797080212.9584954,
+    "seen": 1797080225.8115902,
+    "ast_hash": "6773b65bd9105d80d4fd79da84e31efb",
     "semantic_hash": ""
   },
   "spec/2026-12-12-2-local-git.md": {

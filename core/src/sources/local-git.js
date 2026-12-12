@@ -11,7 +11,9 @@ const ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const forbidden = /^(?:(?:include|includeif|filter|alias)\.|core\.(?:fsmonitor|hookspath|sshcommand|worktree)$|diff\.[\s\S]*\.textconv$|remote\.[\s\S]*\.promisor$|extensions\.(?:partialclone|worktreeconfig)$)/i;
 const fixed = ['--no-pager', '--no-optional-locks', '--no-replace-objects', '-c', 'safe.directory=',
-  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.helper='];
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.helper=',
+  '-c', 'core.packedGitWindowSize=8m', '-c', 'core.packedGitLimit=32m',
+  '-c', 'core.deltaBaseCacheLimit=8m', '-c', 'core.bigFileThreshold=8m'];
 function check(value) { if (!value) throw new Error('source-error'); }
 
 function timeLeft(deadline) {
