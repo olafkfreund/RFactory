@@ -564,13 +564,13 @@ function refuseGitlabEnv(env) {
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, meetings = null, notesPublication = null,
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, record = null, grants = null, meetings = null, notesPublication = null,
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
   if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
     throw new Error('notes-publication-mode');
   let actions = null, shares = null, investigations = null, notes = null;
   if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
-  const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
+  record ??= require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
   record.prune();
   setInterval(() => record.prune(), 86400000).unref();
   if (scope.shares_enabled) {
@@ -580,7 +580,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   if (scope.writes_enabled) {
     const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
     const writer = createCfactoryWriter({ mcpUrl: scope.source.mcp_url, writeKeyFile: scope.source.write_key_file, redactor });
-    actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind });
+    actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind, grants });
     await actions.recover();
     if (scope.investigations_enabled) {
       investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
@@ -732,8 +732,12 @@ async function main() {
   const dir = process.env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR;
   const meetingsDir = path.join(dir, 'meetings');
   const meetings = scope.meeting_workspaces || fs.existsSync(meetingsDir) ? createMeetings({ dir: meetingsDir }) : null;
+  const callsEnabled = process.env.RFACTORY_CALLS === '1';
+  const callRecord = callsEnabled ? require('./actions-record.js').createRecord({ dir, redactor }) : null;
+  const schedule = callsEnabled ? require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed }) : null;
+  const grants = callsEnabled ? require('./grants.js').createGrantManager({ record: callRecord, roles, schedule }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
-    rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
+    callsEnabled, record: callRecord, grants, rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
   if (meetings) {
     await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)
       .catch(() => console.error('rfactory-web: meeting-recovery-error'));
@@ -753,7 +757,6 @@ async function main() {
   }
   let desktop = null;
   let call = null;
-  let schedule = null;
   if (runner) {
     const guest = async (route, body) => { const r = await runner.call(route, body); if (r.status !== 200) throw new Error('runner-refused'); return r.body; };
     desktop = require('./desktop-routes.js').createDesktop({ roles, scopeName: scope.name, runner, writesEnabled: scope.writes_enabled === true,
@@ -767,9 +770,7 @@ async function main() {
       startShare: (b) => guest('share-start', b), stopShare: (b) => guest('share-stop', b),
       destroy: (id) => runner.destroy(id), openVnc: (id) => runner.openVnc(id) });
   }
-  if (process.env.RFACTORY_CALLS === '1') {
-    schedule = require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed });
-    const grants = require('./grants.js').createGrantManager({ record, redactor, roles, schedule });
+  if (callsEnabled) {
     const { createTts } = require('./tts.js');
     const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
     const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)

@@ -41,21 +41,24 @@ investigations=${investigations:-off}
 # #58: an absent RFACTORY_NOTES is off too
 notes=$(env_of RFACTORY_NOTES) || notes=
 notes=${notes:-off}
+# #22: an absent RFACTORY_ELEVATED_BUILDS is off too
+elevated_builds=$(env_of RFACTORY_ELEVATED_BUILDS) || { echo "cannot read deploy/rfactory's elevated builds switch" >&2; exit 2; }
+elevated_builds=${elevated_builds:-off}
 agents=$(env_of RFACTORY_AGENTS) || agents=
 agents=${agents:-off}
-if [[ ! $writes =~ ^(on|off)$ || ! $shares =~ ^(on|off)$ || ! $investigations =~ ^(on|off)$ || ! $notes =~ ^(on|off)$ || ! $agents =~ ^(on|off)$ ]]; then
-  echo "deploy/rfactory's RFACTORY_WRITES, RFACTORY_SHARES, RFACTORY_INVESTIGATIONS, RFACTORY_NOTES and RFACTORY_AGENTS must be on or off" >&2; exit 2
+if [[ ! $writes =~ ^(on|off)$ || ! $shares =~ ^(on|off)$ || ! $investigations =~ ^(on|off)$ || ! $notes =~ ^(on|off)$ || ! $elevated_builds =~ ^(on|off)$ || ! $agents =~ ^(on|off)$ ]]; then
+  echo "deploy/rfactory's RFACTORY_WRITES, RFACTORY_SHARES, RFACTORY_INVESTIGATIONS, RFACTORY_NOTES, RFACTORY_ELEVATED_BUILDS and RFACTORY_AGENTS must be on or off" >&2; exit 2
 fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-python3 - "$cfg" "$writes" "$shares" "$investigations" "$notes" "$agents" "$tmp" <<'PY'
+python3 - "$cfg" "$writes" "$shares" "$investigations" "$notes" "$elevated_builds" "$agents" "$tmp" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-cfg, writes, shares, investigations, notes, agents, tmp = sys.argv[1:]
+cfg, writes, shares, investigations, notes, elevated_builds, agents, tmp = sys.argv[1:]
 try:
     scope = json.loads((pathlib.Path(cfg) / 'scope.cluster.json').read_text())
     if scope['writes_enabled'] is not (writes == 'on') or scope['shares_enabled'] is not (shares == 'on'):
@@ -64,6 +67,10 @@ try:
         raise ValueError("scope's investigations_enabled disagrees with deploy/rfactory")
     if scope.get('notes_enabled', False) is not (notes == 'on'):
         raise ValueError("scope's notes_enabled disagrees with deploy/rfactory")
+    if scope.get('elevated_builds_enabled', False) is not (elevated_builds == 'on'):
+        raise ValueError("scope's elevated_builds_enabled disagrees with deploy/rfactory")
+    if elevated_builds == 'on' and writes != 'on':
+        raise ValueError("elevated builds require writes")
     scope_agents = scope.get('agents')
     if agents == 'on':
         if not isinstance(scope_agents, list) or not 1 <= len(scope_agents) <= 10:

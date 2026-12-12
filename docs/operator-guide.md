@@ -35,6 +35,8 @@ Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetin
 
 Use the scope examples for the three standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
+To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
+
 ## Roles
 
 Configure the three comma-separated lists in `roles.env` with file mode `0600`. Apply membership changes using the bootstrap script. [Cluster role setup](../README.md#roles)

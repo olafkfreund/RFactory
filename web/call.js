@@ -905,7 +905,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // startCall sets its generation synchronously; the returned promise only expires old pending items
       const generation = ++callCount;
       bound = !!binding;
-      if (actions) Promise.resolve(actions.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `actions start failed: ${error.message}`));
+      if (actions) Promise.resolve(actions.startCall(generation, { ...target,
+        grantCtx: { sessionId: c.sessionId, linkHash: c.linkHash, projectId: c.projectId, isLive: () => isLive(c) } })).catch((error) => logFor(c, `actions start failed: ${error.message}`));
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop
