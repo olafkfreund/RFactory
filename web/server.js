@@ -750,7 +750,8 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
   const source = createSource({ mcpUrl: scope.source.mcp_url, key, repositoryId: scope.source.repository_id, redactor, bounded: true });
   await source.start();
   const reads = createReads({ scope });
-  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, slot, actions, shares, investigations, record, commit });
+  const readGrant = call?.grantStatus ? () => call.grantStatus() : undefined;
+  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit });
   const endpoint = require('@rfactory/core/src/agent-endpoint.js').createAgentEndpoint({ agents, tools, port });
   const url = await endpoint.start();
   return { endpoint, url, source, close: async () => { await endpoint.close(); await source.close?.(); } };

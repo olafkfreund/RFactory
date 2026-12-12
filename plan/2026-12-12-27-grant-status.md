@@ -69,7 +69,13 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `node --test --test-name-pattern='grant status.*(expired|revoked|cross-project|other-user)' web/test/agent-tools.test.js` → 0 passed, 4 failed before implementation because grant_status was unknown.
+- 1: `node --test web/test/agent-tools.test.js web/test/agents.test.js web/test/grants.test.js` → 31 passed, 0 failed.
+- 1: `node --test core/test/agent-endpoint.test.js` → 5 passed, 0 failed.
+- O1: web/test/agents.test.js
+- O2: web/test/agent-tools.test.js
+- O2: web/test/agents.test.js
+- O3: web/test/agents.test.js
 
 ## Review triage
 
