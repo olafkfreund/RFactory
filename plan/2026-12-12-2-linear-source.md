@@ -1,0 +1,106 @@
+---
+status: draft
+issue: 2
+spec: spec/2026-12-12-2-linear-source.md
+coders:
+  1: codex # Scope and credential validation can pass its tests independently.
+  2: codex # The query boundary is testable with isolated fixture replay.
+  3: codex # Web composition and route guards have isolated server and page checks.
+  4: codex # Operator docs have an independent example-load check.
+tiers:
+  1: "heavy — credential handling and scope isolation"
+  2: "heavy — upstream read-only and single-binding boundary"
+  3: "heavy — route, role and credential exposure boundaries"
+  4: "standard — operator instructions and an example-load regression test"
+  5: "light — lead runs existing offline regression checks and refreshes the graph"
+reviewers: [codex, agy] # Codex checks the scope and query contract. agy checks route, credential and fixture coverage.
+files:
+  - core/src/scope.js
+  - core/src/redact.js
+  - core/src/sources/linear.js
+  - core/test/scope.test.js
+  - core/test/redact.test.js
+  - core/test/linear.test.js
+  - core/test/fixtures/linear-graphql.json
+  - web/server.js
+  - web/public/app.js
+  - web/test/server.test.js
+  - web/test/app.test.js
+  - README.md
+  - docs/operator-guide.md
+  - graphify-out/**
+  - plan/2026-12-12-2-linear-source.md
+dependencies: []
+---
+
+# Plan: Read-only standalone Linear standup
+
+Add an opt-in Linear adapter for one team or one project by UUID. Use fixed Cloud GraphQL reads and the Jira/GitLab standalone web path. Take a fresh snapshot on standup and tally issue workflow state types on the server. The operator supplies a Read-only personal API key by file. The offline fixtures contain schema-derived test data. The first request with real credentials belongs to the lead.
+
+Context7 and the Linear SDK schema confirm the raw personal-key header, nested team/project issue queries and workflow types. Official docs confirm cursor pagination and the possibility of partial data with GraphQL errors. Live access, error extensions and actual workspace data remain unverified. [Context7 Linear SDK](https://context7.com/linear/linear), [Linear GraphQL guide](https://linear.app/developers/graphql), [published Linear SDK schema](https://raw.githubusercontent.com/linear/linear/master/packages/sdk/src/schema.graphql), [Linear pagination](https://linear.app/developers/pagination), [Linear API key permissions](https://linear.app/docs/api-and-webhooks).
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 One binding and a private key reference are accepted, with unsupported configuration refused | Scope, redactor and web environment-guard tests | pre-merge |
+| O2 The standalone page shows the bound Linear workflow counts, age and truncation | Source fixture replay and web/page tests | pre-merge |
+| O3 The adapter reads one scope with bounded queries, and the web result excludes foreign items, secrets and raw errors | Transport, membership, redaction and allowlist tests | pre-merge |
+| O4 Linear is opt-in and documented, and existing modes pass regression checks | Example-load and full offline suites | pre-merge |
+| O5 The lead verifies the first authenticated standup with Factory services unreachable | Sanitized live results recorded on #2 | post-merge |
+
+## Steps
+
+1. `core/src/scope.js:41-73,151-177,208-232,295-325,371-403`, `core/src/redact.js:3-33` and `makeRedactor`, `core/test/scope.test.js`, `core/test/redact.test.js` — add a Linear scope requiring exactly one lowercase UUID in `team_id` or `project_id`, `kind`, and an absolute `token_file`. Reject additional source keys and any `mapping`. Retain common `name`, `brain.destination` and `writes_enabled: false` validation. Reuse `readTokenFile(file, 'linear')` for nonblocking open, same-fd regular `0600` validation, trimmed single-token content and fixed errors. Register the key in `secrets` and `extras.linearToken` only. Apply existing checks for writes, lookups, shares, investigations, notes, elevated builds, test watch, projects, agents and meeting workspaces. Add `lin_api_` PAT pattern coverage for inline and wrapped strings in model and log redaction, using the existing GitLab pattern paths as reference. Test both valid bindings, both/neither IDs, bad UUIDs, unknown keys, mapping, inline secrets, disallowed features, invalid paths, missing files, FIFO or directory, permissive modes, malformed file contents and exact-key redaction.
+   Red test: `node --test core/test/scope.test.js core/test/redact.test.js` fails before the change when loading a valid Linear scope and detecting a synthetic wrapped Linear key.
+   Verify by: `node --test core/test/scope.test.js core/test/redact.test.js`
+   Deps: none
+   Traps: Use fake credentials in tests. Preserve existing source validation and the CFactory position in `secrets`. Keep file contents out of errors and the returned scope.
+
+2. `core/src/sources/linear.js` (new), `core/test/linear.test.js` (new), `core/test/fixtures/linear-graphql.json` (new) — implement `createLinearSource({ scope, token, fetch = globalThis.fetch, timeoutMs = 55000, now = () => new Date() })` returning `{ kind: 'linear', snapshot }`. Validate the one UUID binding before sending any request. Send only two fixed named query documents, selected by the configured binding, to `POST https://api.linear.app/graphql` with `redirect: 'error'`, JSON content type and raw personal-key `Authorization`. Use `$id: String!` and `$after: String`. Query `team(id: $id)` or `project(id: $id)` for `id` and `issues(first: 100, after: $after, orderBy: updatedAt, includeArchived: false)`, adding `includeSubTeams: false` for team only. Select `pageInfo { hasNextPage endCursor }` and `nodes { id identifier title updatedAt state { type name } team { id } }` for team, with `project { id }` in place of `team { id }` for project. Recheck the parent UUID every page, keep only rows with a usable ID and identifier and the exact membership UUID, and deduplicate by issue UUID. Reuse `boundedJson` (2 MiB) and a single abort/deadline across all pages. Cap at five pages and 500 raw rows, marking truncation for omitted rows or an outstanding page. Reject malformed connections and missing, empty or repeated continuation cursors when another page is claimed. Fail the snapshot on a missing or mismatched parent, malformed response or nonempty GraphQL errors, including partial data. Use fixed error codes for transport, parsing, bounds and GraphQL failures. Preserve fixed HTTP status and timeout codes for the web mapper.
+   Map qualifying rows to the standard issue shape inside the adapter. Count `completed` as done, `started` as in progress, `triage`, `backlog` and `unstarted` as left, and `canceled`, `duplicate`, missing or unfamiliar types as unknown. Leave blocked at zero. Use the issue identifier, plain title, status name with a type fallback, `basis: 'observed'`, a fixed Linear rule, empty URL/assignees/evidence, and normalized timestamps with null for invalid dates. Return `items`, `fetched_at`, `newest_update` and `truncated`. Use checked-in synthetic GraphQL request/response recordings for both bindings, pagination, state types, empty results and partial-data errors. Test exact endpoint, query documents and variables, membership filtering, duplicate rows, bad parents and cursors, caps, timeout, redirect policy, response-size limits, malformed replies, fresh snapshots and errors without secret content.
+   Red test: `node --test core/test/linear.test.js` fails against the original tree because the fixture replay cannot instantiate the Linear source.
+   Verify by: `node --test core/test/linear.test.js`
+   Deps: 1
+   Traps: HTTP POST transports a fixed GraphQL read. Never interpolate variables into the document or forward arbitrary queries. Never follow redirects or use server-provided URLs. Mark fixture provenance and use neither real credentials nor workspace data.
+
+3. `web/server.js:38-42,91-96,215-255,278-283,555-576,760-797` and exports, `web/public/app.js:47-63,1469-1483`, `web/test/server.test.js`, `web/test/app.test.js` — add Linear to the restricted server and standalone page branch. Reject Linear credential environment names (`linear` plus `token`, `key`, `secret` or `password`, case-insensitive) and require `extras.linearToken` on the normal startup path. Refuse Factory feature flags and `RFACTORY_CALLS=1` / `RFACTORY_DESKTOP=1` at composition. Build only the Linear source on that path. Restrict routes to existing standalone static files, `GET /api/config` with `source: 'linear'` and `projects: false`, and member `POST /api/standup`. Ignore caller-supplied scope. Compute counts with `summarise` and show the team/project summary with empty and truncation messages. Pass the whole standup through the existing redactor. Translate HTTP 401/403 to `source-auth`, the deadline to `source-timeout`, and other failures to `source-error`. Keep the browser title plain text, omit links and hide the call controls using the existing standalone branch. Verify composition has no upstream startup call, including a local startup/config smoke using a dummy `0600` file. Test environment and feature refusals, 401/403 and 404 route gates, ignored scope inputs, redaction, safe error codes, visible summary/counts/age/truncation and standalone page fetches.
+   Red test: `node --test web/test/server.test.js web/test/app.test.js` fails before wiring when the Linear config, limited route matrix and standalone page are exercised.
+   Verify by: `node --test web/test/server.test.js web/test/app.test.js`
+   Deps: 1, 2
+   Traps: Do not attach desktop, live-view or Factory dependencies. Default to generic errors for undocumented GraphQL auth extensions. Use the existing safe DOM construction.
+
+4. `README.md:25,143+`, `docs/operator-guide.md:42`, `core/test/scope.test.js` — document file-only personal API keys with Read permission, access to the chosen team or participating project teams, one example UUID binding and its alternate key, supported counts and empty/truncated behavior. In the example use the existing standalone boilerplate (`name`, `brain.destination`, `writes_enabled: false`). Check that the README example loads after substituting a temporary `0600` test key file.
+   Verify by: `node --test core/test/scope.test.js core/test/readme.test.js`
+   Deps: 1, 3
+   Traps: Use placeholder IDs and a path, with no inline credentials. Live status remains pending.
+
+5. **Lead** — run the offline suite, record both requested reviews and their triage, and refresh `graphify-out/` with `graphify update .` after code edits.
+   Verify by: `node --test core/test/*.test.js web/test/*.test.js`
+   Deps: 1, 2, 3, 4
+   Traps: Supply existing workspace dependencies as needed. Keep tests offline and record any unavailable check.
+
+## Post-merge
+
+1. **Lead, first live read.** On a local instance of the merged app with Factory services unreachable, use a Read-only Linear personal key in an absolute `0600` file for a known test team or project. Compare the scoped issue tally with Linear, verify record age and the standalone page, and record only sanitized results on #2. Record which binding was checked and any areas still unverified. Run only read queries. Track this outcome under `Refs #2`.
+2. **Lead, production opt-in if authorized.** Treat enabling the Linear scope and allowing egress to `api.linear.app:443` as a separate operator rollout.
+
+## Tests
+
+Run the per-step `node --test` commands above, then `node --test core/test/*.test.js web/test/*.test.js` with the existing workspace dependencies available. The replay must pass without reaching Linear. Existing GitHub, GitLab, Jira and Factory coverage must pass. Live authentication and workspace behavior are checked in the lead's post-merge step.
+
+## Rollback
+
+Restore the previous operator scope and remove the Linear key mount if enabled. Revert the implementation change through the normal release process if code rollback is needed. The slice adds no persistent state or upstream mutations.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+Pending implementation.
+
+## Review triage
+
+Pending review.
