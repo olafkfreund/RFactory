@@ -44,11 +44,12 @@ Revert the splitter change and its regression assertions together.
 
 ## Deviations
 
-None yet.
+- Step 1: Codex (light tier, gpt-6-luna) wrote the tests correctly but left `web/call.js:33` unparseable (the regex lost its slashes). The lead fixed that one line instead of a standard-tier retry: a one-line correction costs less than a fresh run.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `node --test web/test/call.test.js` with the old `web/call.js` and the new assertions → 107 passed, 1 failed (the quoted-title case).
+- 1: `node --test web/test/call.test.js` → 108 passed, 0 failed.
 
 ## Review triage
 
