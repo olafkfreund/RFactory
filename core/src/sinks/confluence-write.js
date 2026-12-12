@@ -32,13 +32,15 @@ function createConfluenceWriter({ binding, token, permission, fetch = globalThis
       return body;
     }
     async function run() {
-      if (!permission?.operation || !permission.targetType) return failure();
+      if (!expectedHash && (!permission?.operation || !permission.targetType)) return failure();
       const parent = await get('pages/' + parent_page_id);
       if (parent.id !== parent_page_id || parent.spaceId !== space_id || parent.status !== 'current' ||
           new URL(parent._links.base).origin !== site) return failure();
-      const allowed = await get('spaces/' + space_id + '/operations');
-      if (!Array.isArray(allowed.operations) ||
-          !allowed.operations.some(op => op?.operation === permission.operation && op.targetType === permission.targetType)) return failure();
+      if (!expectedHash) {
+        const allowed = await get('spaces/' + space_id + '/operations');
+        if (!Array.isArray(allowed.operations) ||
+            !allowed.operations.some(op => op?.operation === permission.operation && op.targetType === permission.targetType)) return failure();
+      }
       const params = new URLSearchParams({'space-id':space_id, title, status:'current','body-format':'storage'});
       const {results} = await get('pages?' + params);
       if (!Array.isArray(results)) return failure();

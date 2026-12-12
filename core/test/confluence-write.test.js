@@ -60,7 +60,7 @@ test('reconciliation requires one current matching page with the exact storage b
   const current = {...f.created,body:{storage:{value:'<pre>approved</pre>'}}};
   for (const results of [[],[current,current],...[{id:'-1'},{spaceId:'999'},{parentId:'999'},{title:'other'},
     {status:'draft'},{body:{storage:{value:'changed'}}}].map(change => [{...current,...change}]),[current]]) {
-    const replies = [f.parent,f.allow,{results}];
+    const replies = [f.parent,{results}];
     const writer = createConfluenceWriter({binding:f.binding,permission:f.allow.operations[0],token:'synthetic-token',
       fetch:async (url,opts) => { assert.equal(opts.method,'GET'); return Response.json(replies.shift()); }});
     const expected = results.length === 1 && results[0] === current ? 'succeeded' : 'uncertain';

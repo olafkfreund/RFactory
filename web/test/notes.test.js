@@ -723,7 +723,7 @@ function confluenceHarness() {
         throw Error('lost response');
       }
       if (url.endsWith('/10')) return Response.json(f.parent);
-      if (url.endsWith('/operations')) return Response.json(f.allow);
+      if (url.endsWith('/operations')) return Response.json(h.withdrawn ? f.deny : f.allow);
       await h.lookup?.();
       return Response.json({results:h.existing ? [{...f.created,title:new URL(url).searchParams.get('title'),body:{storage:{value:value ?? h.storage}}}] : []});
     }});
@@ -767,6 +767,7 @@ test('Confluence approval-only restart cannot adopt a matching page; lost POST r
 test('Confluence retry in the same process reconciles a lost create response', async () => {
   const h = confluenceHarness(), {manager,request} = await h.open();
   assert.equal((await manager.confirm(request)).outcome,'uncertain');
+  h.withdrawn = true;
   assert.equal((await manager.confirm(request)).page_id,'30');
   assert.equal(h.calls.filter(x=>x==='POST').length,1);
 });

@@ -317,11 +317,12 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (cf) {
       const [,setId,verb] = cf, projectId = query.get('project');
       const context = {setId,projectId,email,resolveProject:bind};
-      const bad = () => json(res,400,{error:'bad-request'});
+      const bad = () => { req.resume(); return json(res,400,{error:'bad-request'}); };
       if (!meetingAccess(email, projectId) || !notes.confluence?.access(context)) {
         req.resume(); return json(res,403,{error:'forbidden'});
       }
       const status = verb === 'status';
+      if (status && (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) !== 0)) return bad();
       if (req.method !== (status ? 'GET' : 'POST') || query.size !== (status ? 2 : 1) ||
           query.getAll('project').length !== 1 || (status && !query.has('operation_id'))) return bad();
       if (!status && !sameOrigin(req)) { req.resume(); return json(res,403,{error:'forbidden'}); }
@@ -377,7 +378,14 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       if (allowed && !allowed.has(projectId)) { req.resume(); return json(res, 403, { error: 'project-not-allowed' }); }
       const done = ({ status, ...rest }) => json(res, status, rest);
       const fail = () => json(res, 500, { error: 'internal' });
-      if (req.method === 'GET' && !setId) return Promise.resolve(notes.list(email, projectId)).then((r) => json(res, 200, r), fail);
+      if (req.method === 'GET' && !setId) {
+        const recovery = notes.confluence && meetingAccess(email, projectId)
+          ? notes.confluence.recovery({projectId, email, resolveProject:bind}) : [];
+        return Promise.resolve(recovery).then(async entries => {
+          const result = await notes.list(email, projectId);
+          json(res, 200, entries.length ? {...result, confluence_recovery:entries} : result);
+        }).catch(fail);
+      }
       if (setId && notes.allowedOnLegacyRoute?.(setId, projectId, email) === false) return unavailable(res);
       if (req.method === 'GET' && verb === 'download') {
         return notes.download(setId, projectId).then(({ status, body, filename }) => {

@@ -149,3 +149,19 @@ test('reopened journal distinguishes Confluence approval from dispatch and repos
   assert.equal(reopened().confluencePublications()[0].state,'dispatch');
   assert.deepEqual(reopened().notePublications(),[]);
 });
+
+test('Confluence dispatch after midnight syncs the journal directory before append resolves', async t => {
+  const {dir, clock} = setup(t);
+  const synced = [];
+  const io = {...fs.promises, open: async (file, ...args) => {
+    const handle = await fs.promises.open(file, ...args);
+    const sync = handle.sync.bind(handle);
+    handle.sync = async () => { await sync(); synced.push(file); };
+    return handle;
+  }};
+  const record = createRecord({dir, clock, redactor:makeRedactor([]), io});
+  await record.append({id:'op', state:'approved'});
+  clock.t += 86400000;
+  await record.append({id:'op', state:'dispatch'});
+  assert.deepEqual(synced, [path.join(dir,'2026-11-17.jsonl'),dir,path.join(dir,'2026-11-18.jsonl'),dir]);
+});

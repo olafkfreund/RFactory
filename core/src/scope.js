@@ -342,7 +342,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
         !path.isAbsolute(source.key_file)) throw new Error('invalid-scope');
     const url = new URL(source.mcp_url);
     if (url.protocol !== 'https:' && (url.protocol !== 'http:' || url.hostname !== '127.0.0.1')) throw new Error('invalid-scope');
-    if (fs.statSync(source.key_file).mode & 0o077) throw new Error('key-file-mode');
+    const sourceKeyFile = fs.statSync(source.key_file);
+    if (sourceKeyFile.mode & 0o077) throw new Error('key-file-mode');
     key = fs.readFileSync(source.key_file, 'utf8').trim();
     if (!/^(acw|cfk)_[A-Za-z0-9]{16,}$/.test(key)) throw new Error('invalid-key');
     if (scope.writes_enabled) {
@@ -382,13 +383,14 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const projects = scope.projects?.allow ?? [];
     const binding = projects.find(p => p.confluence_notes)?.confluence_notes;
     if (binding && scope.notes_enabled && env.RFACTORY_CONFLUENCE_NOTES === 'on') {
-      const { file, text } = readPrivateFile(binding.token_file);
+      const { file, text } = readPrivateFile(binding.token_file, [sourceKeyFile]);
       const token = text.replace(/\r?\n$/, '');
       if (!/^[!-~]{8,}$/.test(token) || token.includes(':')) throw new Error('invalid-confluence-token');
       const peers = [source.write_key_file, source.notes_publication_key_file, source.github_read?.token_file,
         ...projects.flatMap(p => [p.jira_read?.token_file, p.jira_write?.token_file, ...(p.github_read ?? []).map(r => r.token_file)]),
         ...(scope.agents ?? []).map(a => a.key_file), ...providerKeys.keys()];
-      if (key === token) throw new Error('confluence-credential-reuse');
+      const loaded = [key, githubToken, ...projectTokens, ...providerKeys.values(), ...(agents ?? []).map(a => a.key), ...secrets];
+      if (loaded.includes(token)) throw new Error('confluence-credential-reuse');
       for (const peer of new Set(peers.filter(Boolean))) {
         const other = readPrivateFile(peer, [file], { optional: true });
         if (other && [other.text.trim(), other.text.trim().split(':')[1]].includes(token))

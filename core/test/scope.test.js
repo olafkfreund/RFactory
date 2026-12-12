@@ -1071,3 +1071,31 @@ test('Confluence loads one isolated token, independently of repository publicati
   binding.token = token;
   assert.throws(() => f.load([], {RFACTORY_NOTES:'on'}));
 });
+
+for (const scenario of ['rotated GitHub value','source key hard link']) {
+  test('Confluence token isolation rejects ' + scenario, t => {
+    const f = fixture(); t.after(f.cleanup);
+    const file = f.keyFile + '-confluence';
+    f.scope.notes_enabled = true;
+    f.scope.projects = {allow:[{id:'repo:2', confluence_notes:{
+      ...require('./fixtures/confluence-notes-rest.json').binding, token_file:file}}]};
+    const read = fs.readFileSync;
+    if (scenario === 'rotated GitHub value') {
+      const github = f.keyFile + '-github';
+      fs.writeFileSync(github,'synthetic-old-token',{mode:0o600});
+      fs.writeFileSync(file,'synthetic-old-token',{mode:0o600});
+      f.scope.lookups_enabled = true;
+      f.scope.source.github_read = {owner:'org',repo:'repo',token_file:github};
+      t.mock.method(fs,'readFileSync',(...args) => {
+        const value = read(...args);
+        if (args[0] === github) fs.writeFileSync(github,'synthetic-new-token');
+        return value;
+      });
+    } else {
+      // The source reader trims whitespace; file identity must reject the alias before token parsing.
+      fs.writeFileSync(f.keyFile, ' ' + key + '\r\n');
+      fs.linkSync(f.keyFile,file);
+    }
+    assert.throws(() => f.load([], {RFACTORY_NOTES:'on',RFACTORY_CONFLUENCE_NOTES:'on'}), /credential-reuse|jira-token-file/);
+  });
+}

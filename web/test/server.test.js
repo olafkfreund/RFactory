@@ -2371,14 +2371,51 @@ test('Confluence routes bind all verbs to owner and reject extra fields before p
   scope.meeting_workspaces.members[BETA].push(ME);
   assert.equal((await get(url('preview'),{body:{'':''}})).status,400);
   assert.equal(calls.length,0);
+  let uncertainId;
   for (const body of [{operation_id,hash},null]) {
     if (!body) failGet = false;
     const p = body ?? await preview();
+    if (!body) uncertainId = p.operation_id;
     const response = await get(url('confirm'),{body:{operation_id:p.operation_id,hash:p.hash}});
     const raw = await response.text();
     assert.equal(JSON.parse(raw).text,'Confluence publication could not be confirmed.');
     const journal = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => fs.readFileSync(path.join(dir,f),'utf8')).join('');
     for (const secret of [token,pair,encoded]) assert.ok(!(raw+journal+logs.join('')).includes(secret));
   }
+  const reopened = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const read = await startActions(t,{source:world.source,scope,roles,notes:reopened});
+  const list = email => read('/api/notes?project='+BETA,{method:'GET',email}).then(r=>r.json());
+  const before = calls.length;
+  const restored = await list(ME);
+  assert.deepEqual(restored.sets,[]);
+  const [entry] = restored.confluence_recovery;
+  assert.deepEqual(entry,{set_id:set.id,project_id:BETA,operation_id:uncertainId,site:f.binding.site,
+    title:'Standup '+set.started_at.slice(0,10)+' '+set.id});
+  assert.equal(calls.length,before);
+  const status = await read(url('status')+'&operation_id='+entry.operation_id,{method:'GET'});
+  assert.equal((await status.json()).outcome,'uncertain');
+  assert.deepEqual(calls.slice(before),['GET','GET']);
+  const afterStatus = calls.length;
+  assert.deepEqual((await list('other@example.com')).confluence_recovery ?? [],[]);
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes.parent_page_id = '999';
+  const changed = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const changedGet = await startActions(t,{source:world.source,scope,roles,notes:changed});
+  const hidden = await (await changedGet('/api/notes?project='+BETA,{method:'GET'})).json();
+  assert.deepEqual(hidden.confluence_recovery ?? [],[]);
+  assert.equal(calls.length,afterStatus);
   assert.equal(calls.filter(x=>x==='POST').length,1);
 });
+
+for (const [method,framing] of [['GET',{'content-length':'2'}],['GET',{'transfer-encoding':'chunked'}],['POST',{}]]) {
+  test('Confluence rejects and drains '+method+' '+JSON.stringify(framing)+' before status lookup', async () => {
+    const scope = {...scope52,meeting_workspaces:{members:{[BETA]:[ME]}}};
+    let lookups = 0, drained = false, code;
+    const notes = {confluence:{access:() => true,status:async () => {lookups++; return {status:200};}}};
+    const app = createApp({roles:rolesFor(ME,ME),source:projectWorld().source,scope,notes});
+    const operation = '00000000-0000-4000-8000-000000000001';
+    const req = {method,url:'/api/notes/s/confluence/status?project='+BETA+'&operation_id='+operation,
+      headers:{'x-forwarded-email':ME,...framing},resume() {drained=true;}};
+    await app.listeners('request')[0](req,{writeHead(status) {code=status;},end() {}});
+    assert.deepEqual([code,drained,lookups],[400,true,0]);
+  });
+}

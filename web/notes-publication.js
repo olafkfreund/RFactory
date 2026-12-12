@@ -287,6 +287,20 @@ function createConfluencePublications({confluenceFor, record, find, isApprover, 
   async function save(row,state,page_id) {
     await record.append({...row,state,...(page_id ? {page_id} : {})});
   }
+  async function recovery(r) {
+    const target = confluenceFor(r.projectId);
+    if (!target || !isApprover(r.email) || target.binding.approver_email !== r.email?.toLowerCase()) return [];
+    const bindingHash = digest(target.binding);
+    const candidates = rows().filter(row => row.project_id === r.projectId && row.by === target.binding.approver_email &&
+      row.binding_hash === bindingHash && ['dispatch','uncertain'].includes(row.state) && find(row.set_id,r.projectId)?.state !== 'approved');
+    if (!candidates.length) return [];
+    try { if ((await r.resolveProject(r.projectId))?.projectId !== r.projectId) return []; } catch { return []; }
+    return candidates.flatMap(row => {
+      const live = access({...r, setId:row.set_id});
+      return live && digest(live.binding) === bindingHash ? [{set_id:row.set_id, project_id:r.projectId,
+        operation_id:row.id, title:row.title, site:live.binding.site}] : [];
+    });
+  }
   async function status(r) {
     if (!await current(r)) return confluenceFailure(403);
     const target = access(r);
@@ -341,6 +355,6 @@ function createConfluencePublications({confluenceFor, record, find, isApprover, 
     } catch { return confluenceFailure(500,'uncertain'); }
     finally { claims.delete(entry.claim); }
   }
-  return {preview,confirm,status,access};
+  return {preview,confirm,status,access,recovery};
 }
 module.exports = { createPublications, createConfluencePublications, repositoriesOf };

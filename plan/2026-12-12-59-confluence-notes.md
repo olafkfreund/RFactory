@@ -117,6 +117,12 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 - Owner directed steps 2–5 to run offline while the step 1 tenant check is blocked. The test permission tuple is synthetic. Production supplies no permission tuple, so setting the switch cannot activate a writer.
 - The notes manager snapshots the non-secret binding in its existing `startCall` entry point. The existing caller in `web/call.js` already passes the bound project ID.
 
+- Step 2 review: check the loaded credential values as well as current peer files. Reject a Confluence mount sharing the source key's device and inode before parsing its contents.
+- Steps 3–4 review: dispatch still requires create permission. A marked attempt can reconcile with read access to the bound parent and an exact title, destination and payload match.
+- Step 4 review: a daily journal file must be synced along with its directory before its first append is acknowledged. Recheck after a failed sync or when a new file is opened.
+- Steps 4–5 review: use the project notes list to expose outstanding dispatch and uncertain rows after restart. Only the current bound owner with project membership and the approver role sees the operation ID, set ID, project ID, title and bound site. The recovery control only requests status.
+- Steps 4–5 review: reject body framing on status and drain rejected requests. Clear stale operation IDs after a definite refusal or missing status. Verify the destination fields, audience notice, uncertain message and approver gate on the notes panel.
+
 ## Evidence
 
 - Context7 returned the v2 page contract from its Confluence Cloud documentation and Atlassian OpenAPI indexes. Atlassian's scoped-token guidance confirmed the Basic authentication gateway. Exact tenant permission tuple and allow/deny recordings are blocked on owner-authorized read-only access. Live create recording remains pending the owner's separate OK.

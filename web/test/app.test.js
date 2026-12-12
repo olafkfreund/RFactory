@@ -1124,7 +1124,7 @@ test('notes repository publication: capability gate, explicit selection, preview
   let confirmResult = { ok: true, status: 200, body: { outcome: 'unconfirmed', text: `Pending check ${hostile}` } };
   let statusResult = { ok: true, status: 200, body: { outcome: 'succeeded', pull_request_url: 'https://github.com/org/repo/pull/42', text: 'PR #42 opened.' } };
   let activeSlug = 'alpha';
-  let existingPublication;
+  let existingPublication, cfConfirm, cfStatus;
 
   const realFetch = global.fetch;
   const realInterval = global.setInterval;
@@ -1148,8 +1148,8 @@ test('notes repository publication: capability gate, explicit selection, preview
     if (url.includes('/set-pub/confluence/preview')) return Response.json({operation_id:'op',hash:'hash',
       title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net',space_id:'20',parent_page_id:'10',
       markdown:hostile,audience:'Readers follow Confluence permissions. RFactory has not verified the audience.'});
-    if (url.includes('/set-pub/confluence/confirm')) return Response.json({outcome:'uncertain'});
-    if (url.includes('/set-pub/confluence/status')) return Response.json({outcome:'succeeded',page_id:'30',
+    if (url.includes('/set-pub/confluence/confirm')) return cfConfirm || Response.json({outcome:'uncertain'});
+    if (url.includes('/set-pub/confluence/status')) return cfStatus || Response.json({outcome:'succeeded',page_id:'30',
       link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'});
     if (url.startsWith('/api/notes/set-pub/publication?')) {
       return { ok: true, status: 200, json: async () => ({ repositories: [{ id: 'r1', name: 'org/repo' }, { id: 'r2', name: `org/second ${hostile}` }] }) };
@@ -1195,15 +1195,44 @@ test('notes repository publication: capability gate, explicit selection, preview
   assert.ok(!cfButton('Publish to Confluence'));
   notesResponse.sets = [{...approvedBase,can_confluence:true}];
   await loadNotes(doc);
+  notesResponse.can_approve = false;
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.can_approve = true;
+  await loadNotes(doc);
+  for (const [status,body] of [[403,{error:'forbidden'}],[409,{outcome:'refused'}]]) {
+    await cfButton('Publish to Confluence').listeners.click();
+    cfConfirm = Response.json(body,{status});
+    await cfButton('Confirm Confluence publication').listeners.click();
+    assert.ok(cfButton('Publish to Confluence'));
+    assert.ok(!cfButton('Check Confluence status'));
+  }
+  cfConfirm = null;
+  await cfButton('Publish to Confluence').listeners.click();
+  await cfButton('Confirm Confluence publication').listeners.click();
+  cfStatus = Response.json({error:'not-found'},{status:404});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.ok(cfButton('Publish to Confluence'));
+  cfStatus = null;
   await cfButton('Publish to Confluence').listeners.click();
   assert.ok(list.all().some(n => n.tag === 'pre' && n.textContent === hostile));
+  for (const text of ['Standup 2026-11-29 set-pub','https://example.atlassian.net','Space ID 20','Parent page ID 10',
+    'Readers follow Confluence permissions. RFactory has not verified the audience.']) assert.ok(list.textContent.includes(text));
   assert.deepEqual(calls.at(-1).body,{});
   await cfButton('Confirm Confluence publication').listeners.click();
+  assert.ok(list.textContent.includes('Confluence publication could not be confirmed.'));
   assert.deepEqual(calls.at(-1).body,{operation_id:'op',hash:'hash'});
   await cfButton('Check Confluence status').listeners.click();
   assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=op&project=proj-a');
   assert.ok(list.all().some(n => n.tag === 'a' && n.attrs.href === 'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'));
 
+  notesResponse = {sets:[],can_approve:true,confluence_recovery:[{set_id:'set-pub',project_id:'proj-a',operation_id:'restored',
+    title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net'}]};
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence') && !cfButton('Confirm Confluence publication'));
+  await cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).method,'GET');
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=restored&project=proj-a');
   // With can_publish:true, Repository publication appears and loads repositories on click
   notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };
   await loadNotes(doc);
