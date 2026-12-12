@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 26
 spec: spec/2026-12-12-26-cli-approvals.md
 coders:
