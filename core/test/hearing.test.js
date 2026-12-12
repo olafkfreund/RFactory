@@ -597,3 +597,20 @@ test('test watch recognizes only the enabled whole addressed request', () => {
       testWatch ? ['watch', 'FCT-34'] : ['question', undefined], ['question', undefined], ['action', undefined]]);
   }
 });
+
+test('a partial question can complete one watch in the same caption slot', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ testWatch: true, clock, onAddressed: ({ kind, key }) => out.push([kind, key]) });
+  const edit = (text) => {
+    hearing.heard({ id: 'caption', text, speaker: 'Owner' });
+    clock.tick(1500);
+  };
+  const partial = 'Factory, tell me when the tests on FCT-12';
+  edit(partial);
+  assert.deepEqual(out, [['question', undefined]]);
+  edit(partial + ' finish.');
+  edit(partial + ' finish!');
+  edit(partial.replace('12', '13') + ' finish.');
+  assert.deepEqual(out, [['question', undefined], ['watch', 'FCT-12']]);
+});

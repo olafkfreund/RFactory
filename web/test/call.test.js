@@ -2498,8 +2498,39 @@ test('test watch closes intake before scanning the rest of the leave caption', a
 test('test watch rejects a caption from the previous presence', async (t) => {
   const f = watchCall(t), c = await f.start();
   c.child.output({ type: 'heard', id: 1, text: watchRequest, speaker: 'Owner' });
+  c.child.output({ type: 'heard', id: 'self', text: watchRequest, speaker: 'Factory (AI)' });
   c.state('lobby'); c.state('in-call'); await f.tick(1500);
-  assert.equal(c.reads.length, 0); await c.request(); assert.equal(c.reads.length, 1);
+  assert.equal(c.reads.length, 0);
+  await f.heard(1, watchRequest);
+  await f.heard(1, watchRequest.replace('12', '13'));
+  await f.heard('self', watchRequest, 'Owner');
+  assert.equal(c.reads.length, 0);
+  await f.heard(2, watchRequest);
+  assert.deepEqual(c.reads.map(read => read.key), ['FCT-12']);
+});
+
+test('replayed leave caption preserves the farewell already playing', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('leave', 'Factory, leave.');
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  const writes = c.writes.slice();
+  await f.heard('leave', 'Factory, leave!');
+  assert.deepEqual(c.writes, writes);
+  c.ack();
+});
+
+test('test watch binding mismatch cancels playback before acknowledgement', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request();
+  c.reads[0].resolve(watchResult('passed')); await flush();
+  assert.deepEqual(c.speech(), [verdict]);
+  c.binding.projectId = 'other';
+  await c.request();
+  assert.deepEqual(c.writes.map(msg => msg.type), ['speak', 'cancel']);
+  assert.equal(c.reads.length, 1);
+  c.ack();
+  c.binding.projectId = 'alpha';
+  await c.request(); assert.equal(c.reads.length, 2);
 });
 
 test('test watch rejects audio transcribed after re-entry', async (t) => {

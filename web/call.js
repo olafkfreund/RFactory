@@ -677,7 +677,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   }
 
   function requestWatch(c, { origin, key }) {
-    if (c.watch && c.watch.origin !== watchOrigin(c)) retireWatch(c, c.watch);
+    if (c.watch && c.watch.origin !== watchOrigin(c)) cancelWatch(c);
     if (!origin || watchOrigin(c) !== origin) return;
     if (c.watch) {
       if (c.watch.key !== key) c.watch.speak('Already watching another card.');
@@ -687,7 +687,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const cancelled = () => {
       if (c.watch !== watch) return true;
       if (watchOrigin(c) === origin) return false;
-      retireWatch(c, watch);
+      cancelWatch(c);
       return true;
     };
     watch.speak = (text) => queueSpeech(c, text, origin.generation, cancelled, watch);

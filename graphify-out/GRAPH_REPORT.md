@@ -1,7 +1,7 @@
 # Graph Report - 113-test-watch  (2026-12-12)
 
 ## Corpus Check
-- 422 files · ~699,338 words
+- 422 files · ~699,564 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `e4d64c94`
+- Built from commit: `dfcff10a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -282,7 +282,7 @@
 - RTCRtpReceiver
 - createApi
 - Steps
-- Steps
+- Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant
 - createCfactorySource
 - Plan: Recover complete commands and dismiss the captions dialog in Meet
 - Desktop VMs on the k3d factory cluster
@@ -379,7 +379,7 @@ Nodes (16): approveFor(), assert, { createHash }, { createNotesManager }, KEYS, 
 
 ### Community 5 - "createCallManager"
 Cohesion: 0.13
-Nodes (41): projectProviders(), Deviations from the spec (for approval with this plan), Steps, createCallManager(), addressed(), announceProvider(), answer(), armQuiet() (+33 more)
+Nodes (38): Deviations from the spec (for approval with this plan), Steps, Steps, createCallManager(), addressed(), answer(), armQuiet(), askMeeting() (+30 more)
 
 ### Community 6 - "claude-cli.js"
 Cohesion: 0.12
@@ -699,7 +699,7 @@ Nodes (19): createShareManager(), approve(), cleanup(), close(), emit(), endCall
 
 ### Community 86 - "web/call.js"
 Cohesion: 0.08
-Nodes (26): toWhisperLanguage(), WHISPER_LANGUAGES, assert, test, { WHISPER_LANGUAGES, toWhisperLanguage }, BOT_CMD, { buildStandup, speakStandupHeadline }, { checkClaudeModel } (+18 more)
+Nodes (35): projectProviders(), toWhisperLanguage(), WHISPER_LANGUAGES, assert, test, { WHISPER_LANGUAGES, toWhisperLanguage }, BOT_CMD, { buildStandup, speakStandupHeadline } (+27 more)
 
 ### Community 87 - "core/package.json"
 Cohesion: 0.13
@@ -1293,9 +1293,9 @@ Nodes (6): handleNotes(), loadNotes(), notesStoreOf(), postNote(), renderNote(),
 Cohesion: 0.13
 Nodes (22): pageLeft(), failureReport(), leftConfirmed(), watchLeft(), resolveListen(), Decisions (2026-11-28), Deviations, Open questions (+14 more)
 
-### Community 270 - "Steps"
-Cohesion: 0.20
-Nodes (11): Decisions (2026-11-28), Open questions, Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant, Rollback, Steps, Tests, grantStatus(), pairingContext() (+3 more)
+### Community 270 - "Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant"
+Cohesion: 0.33
+Nodes (5): Decisions (2026-11-28), Open questions, Plan: Elevated calls, slice 1 — portal-verified pairing, schedule, and grant, Rollback, Tests
 
 ### Community 273 - "createCfactorySource"
 Cohesion: 0.36
@@ -1487,7 +1487,7 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.063) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08817204301075268 - nodes in this community are weakly interconnected._
-- **Why does `Steps` connect `server.js` to `loadScope`, `createCallManager`, `review.js`, `Plan: project-aware calls, slice A (project-aware reads)`, `Steps`, `checkFacts`, `failure`, `current`, `makeRedactor`, `core/test/actions.test.js`, `createActionManager`, `RFB`, `createShareManager`, `Plan: an MCP server for agents, slice A: read RFactory with a read key`, `createInvestigationManager`, `core/test/notes.test.js`, `blocked`, `running`?**
+- **Why does `Steps` connect `server.js` to `loadScope`, `review.js`, `Plan: project-aware calls, slice A (project-aware reads)`, `Steps`, `checkFacts`, `failure`, `current`, `makeRedactor`, `core/test/actions.test.js`, `createActionManager`, `RFB`, `createShareManager`, `Plan: an MCP server for agents, slice A: read RFactory with a read key`, `web/call.js`, `createInvestigationManager`, `core/test/notes.test.js`, `blocked`, `running`?**
   _High betweenness centrality (0.062) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
   _Cohesion score 0.062040816326530614 - nodes in this community are weakly interconnected._

@@ -38,27 +38,25 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
 
   function heard({ id, speaker, text, settled = false, source, origin }) {
+    let block = blocks.get(id);
+    if (block && block.origin !== origin) return;
+    if (!block) {
+      block = { text: '', slots: [], timer: null, origin };
+      blocks.set(id, block);
+    }
     if (typeof speaker === 'string') {
       let label = speaker.trim().toLowerCase();
       while (true) {
         if (ownNames.includes(label)) {
-          const block = blocks.get(id);
-          clock.clearTimeout(block?.timer);
-          if (block) {
-            block.text = '';
-            block.timer = null;
-          }
+          clock.clearTimeout(block.timer);
+          block.text = '';
+          block.timer = null;
           return;
         }
         const stripped = label.replace(/\s*\([^)]*\)$/, '');
         if (stripped === label) break;
         label = stripped;
       }
-    }
-    let block = blocks.get(id);
-    if (!block || block.origin !== origin) {
-      clock.clearTimeout(block?.timer);
-      block = { text: '', slots: [], timer: null, origin };
     }
     if (text === block.text && !settled) return;
 
@@ -81,13 +79,16 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
             .replace(/^[\s,.:;!?…–—-]+/, '').trim();
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
-          const slot = block.slots[i] ??= { history: [], moved: false };
+          const slot = block.slots[i] ??= { history: [], moved: false, watched: false };
           const watch = testWatch && TEST_WATCH.exec(addressed);
           const kind = watch ? 'watch' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : 'question';
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
-          if (accepted && n && canDispatchMove && !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n))) {
+          // A question fragment can grow into a watch. Only the first complete watch owns this slot.
+          const alreadyDispatched = watch ? slot.watched : slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+          if (accepted && n && canDispatchMove && !alreadyDispatched) {
+            if (watch) slot.watched = true;
             slot.history.push(n);
             if (move) slot.moved = true;
             const ask = ASK_PROVIDER.exec(addressed);
@@ -106,7 +107,6 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
       if (settled) dispatch();
       else block.timer = clock.setTimeout(dispatch, quietMs);
     }
-    blocks.set(id, block);
   }
 
   return { heard };
