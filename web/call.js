@@ -12,7 +12,7 @@ const { toSpeech } = require('@rfactory/core/src/call/speech.js');
 const { checkFacts, checkFactsDetailed } = require('@rfactory/core/src/facts.js');
 const { FACTORY, GITHUB, JIRA } = require('@rfactory/core/src/lookups.js');
 const { summarise } = require('@rfactory/core/src/items.js');
-const { buildStandup, speakStandupHeadline } = require('@rfactory/core/src/standup.js');
+const { buildStandup, speakStandupHeadline, speakNextCards } = require('@rfactory/core/src/standup.js');
 const { createShareDesktop } = require('./share-desktop.js');
 const { createStt } = require('./stt.js');
 const { hashLink } = require('./schedule.js');
@@ -540,8 +540,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       }
     }
     const timer = clock.setTimeout(() => { queueSpeech(c, 'One moment.', generation); }, 3000);
+    const standup = question.kind === 'standup' || question.kind === 'next';
     let snap;
-    try { snap = await (question.kind === 'standup' ? standupView(c) : snapshot(c)); }
+    try { snap = await (standup ? standupView(c) : snapshot(c)); }
     catch (error) {
       clock.clearTimeout(timer);
       if (c.generation !== generation || c.stopping) return;
@@ -550,9 +551,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       return;
     }
     if (c.generation !== generation || c.stopping) { clock.clearTimeout(timer); return; }
-    if (question.kind === 'standup') {
+    if (standup) {
       clock.clearTimeout(timer);
-      const text = speakStandupHeadline(snap, redactor);
+      const text = question.kind === 'next' ? speakNextCards(snap, redactor) : speakStandupHeadline(snap, redactor);
       emit({ type: 'answer', text, counts: snap.counts });
       await queueSpeech(c, text, generation);
       return;
@@ -653,7 +654,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   function addressed(c, item) {
     if (c.stopping) return;
     const question = { ...item, id: redactor.toModel(item.id), text: redactor.toModel(item.text), speaker: redactor.toModel(item.speaker) };
-    question.desktop = !!desktop && !['share', 'investigate', 'note', 'notes'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
+    question.desktop = !!desktop && !['share', 'investigate', 'note', 'notes', 'next'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
     if (question.desktop) question.kind = 'action';
     // no write path here: 1b behaviour
     if (question.kind === 'action' && !actions && !question.desktop) question.kind = 'question';
@@ -681,7 +682,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     else if (!question.batch.queued && c.working && c.queue.length >= 2) log('dropped question: queue full');
     else {
       // a newer question replaces the lookup that is still running (it records 'aborted' and says nothing), unless both came in one batch
-      if (['question', 'standup'].includes(question.kind) && c.runningBatch !== question.batch) c.lookupTurn?.controller.abort();
+      if (['question', 'standup', 'next'].includes(question.kind) && c.runningBatch !== question.batch) c.lookupTurn?.controller.abort();
       question.batch.queued++;
       c.queue.push(question); drain(c);
     }
