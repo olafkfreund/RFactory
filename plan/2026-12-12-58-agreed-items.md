@@ -1,0 +1,101 @@
+---
+status: draft
+issue: 58
+spec: spec/2026-12-12-58-agreed-items.md
+coders:
+  1: codex # Independent switch validation with existing scope fixtures.
+  2: codex # The action lifetime and write boundary are security- and concurrency-sensitive.
+  3: codex # The source binding and project routes require security-sensitive integration tests.
+  4: agy # Independent page work using the agreed response shape.
+tiers:
+  1: "standard — scope validation and local runner passthrough with configuration checks"
+  2: "heavy — execution authority, concurrent claims and the dispatch boundary"
+  3: "heavy — approved source validation, duplicate prevention and project and meeting access"
+  4: "standard — project page controls and refresh behavior with UI regression checks"
+  5: "standard — lead browser integration check and graph refresh"
+reviewers:
+  - codex # Independently review lifetimes, authorization and recovery.
+  - agy # Independently review page behavior and the boundary with Confluence.
+files:
+  - plan/2026-12-12-58-agreed-items.md
+  - core/src/scope.js
+  - core/test/scope.test.js
+  - deploy/pod.sh
+  - web/actions.js
+  - web/call.js
+  - web/test/actions.test.js
+  - web/test/call.test.js
+  - web/notes.js
+  - web/server.js
+  - web/test/notes.test.js
+  - web/test/server.test.js
+  - web/public/app.js
+  - web/test/app.test.js
+  - web/test/meeting-browser.test.js
+  - graphify-out/** # Graph refresh after code changes.
+dependencies: []
+---
+
+# Plan: Propose a backlog card from an approved standup action item
+
+Ship one manual post-call create operation for a retained, page-approved action item in a writable CFactory project. A separate action approval is the sole dispatch path. Use the existing default card repository, writer and journal. The first #58 slice implemented in-call create, owner and close. Its spec section 11 explicitly deferred post-call proposals. The approved parent intent decision 5 reserved that exception for a new decision. The available #57 thread contains no live result on proposal timing. Approval of this plan authorizes the narrow exception directly. Post-call closing and moving need their own completion-evidence decision.
+
+The parallel #59 Confluence slice may edit the same `web/notes.js`, `web/server.js`, `web/public/app.js` and test files. This slice edits action handling, proposal eligibility and routing, and the per-note controls. Coordinate adjacent changes in the approved-set list and rendering. Preserve existing approval and download behavior, frozen Markdown and recap bytes, publication routes and bindings, and publication adapters. Run the publication regressions after integration.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 Stage an exact backlog card from an approved note with zero writes before action approval | Real notes route, fake writer and project page preview | pre-merge |
+| O2 One separate valid decision writes at most once and records the result under the source project | Action and server checks for authorization, expiry, duplicates, outcomes and audit failures | pre-merge |
+| O3 Off by default with existing notes, publication and in-call behavior preserved | Scope, notes, server and UI regressions, including byte-exact download | pre-merge |
+
+## Steps
+
+1. At `core/src/scope.js:185–206`, `core/test/scope.test.js` and `deploy/pod.sh:97–105`, add the optional boolean `agreed_items_enabled` paired with `RFACTORY_AGREED_ITEMS=on`. Follow the notes convention for absent/off and invalid types or mismatches. On requires a CFactory source, projects, notes and writes. Forward the environment switch in the local pod runner with the existing notes pattern. Verify with `node --test core/test/scope.test.js` and `bash -n deploy/pod.sh`.
+   Deps: none.
+   Traps: scope validation owns enablement. Ship the feature off and reuse current credentials and mounts.
+
+2. At `web/actions.js:25–41,78–87,118–182,235–435` and `web/call.js:83–93`, add a typed `submitAgreedCard(note, email, { projectId, setId, meetingId, sourceHash, sourceExpiresAt, current })`. Get a fresh writable project binding and use the existing validator and effects to build `create_card` with the exact stored title, `backlog` and the configured default repository. Freeze and hash the payload with origin `approved_note`, project, repository ID/path, note/set/meeting IDs and page approval hash. Set expiry to the earlier of ten minutes and source expiry. Return the normal action reply. The trusted `current(email)` callback checks the retained approved source, exact hash, caller access and frozen call repository. Check the proposer while staging and the actual approver on decision.
+
+   Reuse enqueue, journal, reject, execution and recovery. Apply separate caps of five recording or pending entries for post-call and ordinary call proposals. Keep pending post-call entries through call start/end. Keep their source-note results and exclude their events from call streams, replay and speech. Apply the existing meeting visibility policy to these rows and recovered history. Approve only against a freshly resolved writable binding with matching project, repository ID and displayed path. Recheck current approver, source and expiry after waits. Pass the existing CFactory writer's `checkBeforeSend` callback to enforce the last synchronous checks after its connection wait. Journal a pre-send refusal as such and retain existing uncertain behavior after possible dispatch. Verify with `node --test web/test/actions.test.js web/test/call.test.js core/test/cfactory-write.test.js`. Red test before the fix: stage an approved item with no call, rotate the active call, then pause before send and revoke source access. Today the stage fails due to the missing live call. After the fix the proposal survives rotation and the approval makes zero provider sends after revocation.
+   Deps: none. Use an enabled fixture and a fake source callback.
+   Traps: claim approval before awaiting the audit and preserve the ordinary call's work budget and elevated grant requirements. Audit failure before dispatch produces zero writes. Generic provider failure is insufficient proof for a repeat create.
+
+3. At `web/notes.js:12–39,60–68,91–96,128–157,182–217,291–305` and `web/server.js:91–105,187–204,301–314,348–385,644–678`, connect the source contract under the existing project-scoped, same-origin notes proposal route. Accept exactly `{ "what": "agreed_card" }` with no caller-supplied title or destination. Require an ended, approved, unexpired and originally writable set, an action note, an exact nonblank title within the 200 UTF-16 code unit card limit, and current validation. Use the frozen call repository IDs and current meeting visibility. Offer `can_propose_agreed_card: true` only on eligible note rows for the approver. The server still checks live authority when a project binding changes after rendering. Claim once per note before awaiting the action manager. Block duplicate creates if a prior create for the note is in flight, successful or has an unresolved outcome, including an in-call create. Allow another proposal after a confirmed no-write refusal, rejection or expiry. Keep the note status current even if a decision result arrives just as staging returns.
+
+   Enforce the originating project ID on the action decision route even if the action is hidden from that caller. Check meeting access on list and decision as appropriate. Verify with `node --test web/test/notes.test.js web/test/server.test.js` using the real managers and route in the integration fixture. Red test before the fix: real HTTP staging from a retained approved action item should return pending with zero writes, and the same request in another project should fail. Today the valid post is rejected. Also cover concurrent proposals, in-call success or uncertainty, membership loss, source discard, expiry, feature off and unchanged download bytes.
+   Deps: 1, 2.
+   Traps: use retained structured notes, rather than parsing the Markdown or persisted recap. Keep in-call, Jira and publication code paths intact. Recheck scope after asynchronous work.
+
+4. At `web/public/app.js:472–552,578–607,659–671,1459–1464` and `web/test/app.test.js`, add **Propose backlog card** only when the approved action item has the server eligibility flag and the viewer can approve. Post the fixed operation and refresh notes and actions. Show the exact title, destination and effects in the existing Actions preview with its separate hash-only Approve and Reject buttons. Refresh post-call rows after decisions and on the existing page polling cadence, reconciling stale rows from the scoped response independently of the live call stream. Verify with `node --test web/test/app.test.js`. Assert Propose sends no approval, the existing Actions button sends the hash, and unapproved/off/member views have no control.
+   Deps: none. Use the step 2 and 3 response contracts in fixtures.
+   Traps: render note text as text and preserve ordinary call stream updates. Keep the publication renderers outside this change.
+
+5. In `web/test/meeting-browser.test.js`, the lead adds a project-page check with a fake writer. From an approved action note between calls, verify only the separate action approval invokes the writer. Run `node --test web/test/actions.test.js web/test/notes.test.js web/test/server.test.js web/test/app.test.js web/test/meeting-browser.test.js` with the existing Chromium fixture. Refresh `graphify-out/` with `graphify update .`, review the diff and link all three artifacts in the PR with `Refs #58`.
+   Deps: 1, 2, 3, 4.
+   Traps: verify the normal project page. Shared deployment and credential-backed checks stay with the lead after owner authorization.
+
+## Post-merge
+
+1. The lead can enable the paired switch in an isolated writable project after owner approval. Use a disposable action item and confirm note approval and staging each write zero cards. Approve the proposal and verify one backlog card, its journal entry and unchanged download. Record the outcome on #58 before enabling shared use.
+
+## Tests
+
+Run the targeted commands above, then the core and web suites with the existing Chromium setup. Check disabled behavior, exact and separate approvals, zero dispatch in refusal cases, one successful write and unchanged approved Markdown. Include existing in-call, Jira follow-up and GitHub publication regressions.
+
+## Rollback
+
+Remove the paired opt-in or set the scope flag false and the environment switch off through the normal release process. Pending proposals are in memory and are never resumed on startup. Retain existing action records and reconcile any uncertain result against the board before repeating it.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+Pending implementation.
+
+## Review triage
+
+Pending review.
