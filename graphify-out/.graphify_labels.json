@@ -1,6 +1,5 @@
 {
   "0": "verify lib.sh",
-  "11": "test desktop-ui.test.js",
   "14": "runner runner.test.js",
   "18": "runner runner.js",
   "20": "test server.test.js",
@@ -11,7 +10,6 @@
   "65": "reaper reaper.test.js",
   "69": "test cfactory.test.js",
   "73": "bot bot/package.json",
-  "76": "runner k8s-lifecycle.test.js",
   "82": "spike spike/package.json",
   "84": "test run.test.js",
   "89": "bot run()",

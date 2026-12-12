@@ -37,7 +37,7 @@ const HEADERS = {
 };
 function sourceCode(error) {
   if (error?.message === 'source-timeout') return 'source-timeout';
-  if (error?.message === 'jira-http-401' || error?.message === 'jira-http-403') return 'source-auth';
+  if (['jira-http-401', 'jira-http-403', 'gitlab-http-401', 'gitlab-http-403'].includes(error?.message)) return 'source-auth';
   return 'source-error';
 }
 
@@ -90,9 +90,9 @@ function keepAlive(desktop_id, runner, ms) {
 
 function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
-  const jira = source.kind === 'jira';
-  const files = jira ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
-  const reads = createReads({ scope: jira ? null : scope });
+  const restricted = source.kind === 'jira' || source.kind === 'gitlab';
+  const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
+  const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
   const send = (res, status, type, body) => { res.writeHead(status, { ...HEADERS, 'Content-Type': type }); res.end(body); };
   const json = (res, status, value) => send(res, status, 'application/json', JSON.stringify(value));
@@ -192,12 +192,12 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
 
   // #52: approve, reject and stop act on an entry of the requested project only. The running call's frozen binding
   // answers for its own project, so a Stop does not depend on CFactory; any other is resolved afresh.
-  function decide(res, query, manager, entryId, act) {
+  function decide(res, query, manager, entryId, email, act) {
     if (!allowed) return act();
     const id = query.get('project');
     const running = call?.project?.id === id ? call.projectCall?.binding : null;
     return Promise.resolve(running || bind(id)).then((binding) => {
-      const list = manager.list(true);
+      const list = manager.list(true, email);
       const entry = [...list.pending, ...(list.active || []), ...(list.running ? [list.running] : [])].find((e) => e.id === entryId);
       return entry && !belongs(entry, binding) ? json(res, 409, { error: 'not-this-project' }) : act();
     }).catch(readFailed(res));
@@ -223,6 +223,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       summary = `Jira project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more issues than were read.';
       else if (raw.items.length === 0) summary += ' No issues matched the search for non-Done issues or issues updated in the last 14 days. If you expected matches, check that the Jira account can see the project.';
+    } else if (view.kind === 'gitlab') {
+      summary = `GitLab project ${scope.source.project}: ${tally}.`;
+      if (raw.truncated) summary += ' The project has more items than were read.';
+      else if (raw.items.length === 0) summary += ' No issues or merge requests were returned. If you expected items, check that the GitLab token has read_api access to the project.';
     } else {
       summary = `Repository: ${tally}.${raw.truncated ? ' The repository has more items than were read.' : ''}`;
     }
@@ -232,7 +236,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
   }
 
   async function standup(view) {
-    if (view.kind === 'github' || view.kind === 'jira') return standaloneStandup(view);
+    if (restricted || view.kind === 'github') return standaloneStandup(view);
     let data;
     try { data = await view.standupData(); }
     catch (error) { return [502, { error: sourceCode(error) }]; }
@@ -244,7 +248,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (!email) return json(res, 401, { error: 'unauthenticated' });
     if (!roles.has(email, 'member')) return json(res, 403, { error: 'forbidden' });
     const [url, ...search] = req.url.split('?');
-    if (jira && !((req.method === 'GET' && (Object.hasOwn(STATIC, url) || url === '/api/config')) ||
+    if (restricted && !((req.method === 'GET' && (Object.hasOwn(STATIC, url) || url === '/api/config')) ||
         (req.method === 'POST' && url === '/api/standup'))) return json(res, 404, { error: 'not-found' });
     const query = new URLSearchParams(search.join('?'));
     if (meetings && /^\/(?:api\/)?meetings(?:\/|$)/.test(url)) {
@@ -274,8 +278,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
         .catch(readFailed(res));
       return;
     }
-    if (req.method === 'GET' && url === '/api/config') return json(res, 200, { commit, ...(jira ? {} : call?.config || {}), projects: !!allowed,
-      ...(jira || source.kind === 'github' ? { source: source.kind } : {}) });
+    if (req.method === 'GET' && url === '/api/config') return json(res, 200, { commit, ...(restricted ? {} : call?.config || {}), projects: !!allowed,
+      ...(restricted || source.kind === 'github' ? { source: source.kind } : {}) });
     if (req.method === 'GET' && Object.hasOwn(files, url)) {
       const [file, type] = files[url];
       return send(res, 200, type, fs.readFileSync(path.join(PUBLIC, file)));
@@ -290,8 +294,9 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     }
     const sendList = (manager) => {
       const reply = (list) => json(res, 200, { ...list, can_approve: roles.has(email, 'approver') });
-      if (!allowed) return reply(manager.list());
-      bind(query.get('project')).then((binding) => reply(mine(manager.list(), binding))).catch(readFailed(res));
+      const list = () => manager === actions ? manager.list(false, email) : manager.list();
+      if (!allowed) return reply(list());
+      bind(query.get('project')).then((binding) => reply(mine(list(), binding))).catch(readFailed(res));
     };
     if (actions && req.method === 'GET' && url === '/api/actions') return sendList(actions);
     const act = actions && req.method === 'POST' && /^\/api\/actions\/([\w-]{1,64})\/(approve|reject)$/.exec(url);
@@ -300,8 +305,9 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       let origin;
       try { origin = new URL(req.headers.origin).host; } catch { origin = null; }
       if (!origin || origin !== req.headers.host) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
-      readJson(req).then((body) => decide(res, query, actions, act[1], () => {
+      readJson(req).then((body) => decide(res, query, actions, act[1], email, () => {
         if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
+        if (Object.keys(body).length !== 1 && actions.isJira?.(act[1])) return json(res, 400, { error: 'bad-request' });
         return actions[act[2]](act[1], email, body.hash).then(({ status, text, action }) => json(res, status, { text, ...(action ? { action } : {}) }),
           () => json(res, 500, { error: 'internal' }));
       }));
@@ -367,7 +373,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
             return object ? notes.edit(setId, noteId, email, { kind: body.kind, text: body.text, owner: body.owner, due: body.due }, projectId).then(done, fail) : bad();
           }
           if (change === 'propose') {
-            return object && ['card', 'owner', 'close'].includes(body.what)
+            if (object && body.what === 'jira') {
+              return Object.keys(body).length === 2 && ['create', 'transition'].includes(body.operation)
+                ? notes.propose(setId, noteId, email, body, projectId).then(done, fail) : bad();
+            }
+            return object && !Object.hasOwn(body, 'operation') && ['card', 'owner', 'close'].includes(body.what)
               ? notes.propose(setId, noteId, email, { what: body.what, confirm: body.confirm }, projectId).then(done, fail) : bad();
           }
           return json(res, 404, { error: 'not-found' });
@@ -385,7 +395,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       const manager = approvals[kind];
       if (!sameOrigin(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       const reply = ({ status, text, share }) => json(res, status, { text, ...(share ? { share } : {}) });
-      readJson(req).then((body) => decide(res, query, manager, stop ? String(body?.id ?? '') : id, () => {
+      readJson(req).then((body) => decide(res, query, manager, stop ? String(body?.id ?? '') : id, email, () => {
         // Stop carries the id it was shown for; a share needs it only with projects, so no id there matches nothing
         if (stop) {
           return manager.stop(email, decision[1] === 'shares' ? (allowed ? String(body?.id ?? '') : undefined) : body?.id)
@@ -513,6 +523,12 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       res.write(': open\n\n');
       const write = (event) => {
         if (event.type === 'notes' && event.set?.meeting_id && !meetingAccess(email, event.set.project?.id)) return;
+        if (event.action?.operation && !actions.visible(event.action, email)) return;
+        if (event.type === 'action-pending' && event.action?.operation) {
+          const action = actions.list(false, email).pending.find(p => p.id === event.action.id);
+          if (!action) return;
+          event = { ...event, action };
+        }
         res.write(`data: ${JSON.stringify(event)}\n\n`);
       };
       // #52: a project's stream carries only that project's running call, and closes when it ends
@@ -536,8 +552,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     }
     json(res, 404, { error: 'not-found' });
   });
-  if (desktop && !live) live = { isMember: desktop.isMember, openVnc: desktop.openVnc };
-  if (!jira && live) require('./live-view.js').attachLiveView(server, { roles, ...live }); // live: { isMember, openVnc }
+  if (!restricted && desktop && !live) live = { isMember: desktop.isMember, openVnc: desktop.openVnc };
+  if (!restricted && live) require('./live-view.js').attachLiveView(server, { roles, ...live }); // live: { isMember, openVnc }
   return server;
 }
 
@@ -551,26 +567,94 @@ function refuseJiraEnv(env) {
   }
 }
 
+function refuseGitlabEnv(env) {
+  if (Object.keys(env).some((k) => /^gl_token$/i.test(k) || (/gitlab/i.test(k) && /token|key|secret|password/i.test(k)))) {
+    throw new Error('key-in-environment');
+  }
+}
+
 // The record exists when calls, writes, shares, investigations, lookups, notes or agents are on; only writes build a writer and its managers
 // (loadScope refuses investigations without writes).
 const ACTIONS_DIR = '/var/lib/rfactory/actions';
-async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, meetings = null, notesPublication = null,
+// The read account resolves the note's exact issue. Only the writer holds mutation credentials.
+function jiraFollowups(scope, bindings, tokens, fetch, gatesOpen) {
+  const clients = new Map();
+  for (const [id, privateBinding] of Object.entries(bindings)) {
+    const { email, token, cloud_id, project, issue_type_id, transition_id, destination_status_id } = privateBinding;
+    const destination = { cloud_id, project, issue_type_id, transition_id, destination_status_id };
+    const config = scope.projects.allow.find(p => p.id === id);
+    const read = config.jira_read;
+    const writer = require('../core/src/sinks/jira-write.js').createJiraWriter({
+      binding: destination, credentials: { email, token }, fetch });
+    const readToken = tokens[id];
+    if (typeof readToken !== 'string' || !/^\S{8,}$/.test(readToken) || readToken === token) throw new Error('invalid-jira-read-token');
+    const encoded = Buffer.from(read.email + ':' + readToken).toString('base64');
+    async function resolve(key) {
+      if (!new RegExp('^' + destination.project + '-[1-9]\\d*$').test(key)) return null;
+      const root = 'https://api.atlassian.com/ex/jira/' + destination.cloud_id + '/rest/api/3/issue/';
+      const signal = AbortSignal.timeout(10000);
+      async function get(path, auth) {
+        const response = await fetch(new URL(root + path), { method: 'GET', redirect: 'error', signal,
+          headers: { Authorization: 'Basic ' + auth, Accept: 'application/json' } });
+        if (response.redirected || response.status !== 200) return null;
+        return require('@rfactory/core/src/sources/github-read.js').boundedJson(response, 'jira');
+      }
+      const issue = await get(key + '?fields=status,project,updated', encoded);
+      const fields = issue?.fields;
+      const numeric = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
+      if (issue?.key !== key || fields?.project?.key !== destination.project || !numeric(issue.id) ||
+          !numeric(fields.status?.id) || typeof fields.updated !== 'string' || !Number.isFinite(Date.parse(fields.updated))) return null;
+      const workflow = await get(issue.id + '/transitions', Buffer.from(email + ':' + token).toString('base64'));
+      if (!Array.isArray(workflow?.transitions)) return null;
+      const matches = workflow.transitions.filter(t => t?.id === destination.transition_id);
+      if (matches.length !== 1 || matches[0].isAvailable === false || matches[0].to?.id !== destination.destination_status_id) return null;
+      return { key, issue_id: issue.id, updated: fields.updated, status_id: fields.status.id, status: fields.status.name,
+        transition: matches[0].name, destination_status: matches[0].to.name };
+    }
+    clients.set(id, { destination: Object.freeze(destination), apply: writer.apply, resolve });
+  }
+  return id => {
+    if (!gatesOpen()) return null;
+    const client = clients.get(id);
+    const project = scope.projects?.allow.find(p => p.id === id);
+    const write = project?.jira_write;
+    const dest = client?.destination;
+    return dest && write && project.jira_read?.cloud_id === dest.cloud_id && project.jira_read.projects.includes(dest.project) &&
+      write.project === dest.project && ['issue_type_id', 'transition_id', 'destination_status_id'].every(k => String(write[k]) === dest[k])
+      ? client : null;
+  };
+}
+
+async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, record = null, grants = null, meetings = null, notesPublication = null,
+  jiraWriteBindings = {}, jiraTokens = {}, fetch = globalThis.fetch, approverNames,
+  jiraGatesOpen = () => process.env.RFACTORY_WRITES === 'on' && process.env.RFACTORY_NOTES === 'on',
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
   if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
     throw new Error('notes-publication-mode');
   let actions = null, shares = null, investigations = null, notes = null;
+  record ??= require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
+  if (!scope.writes_enabled) await require('./actions.js').recoverActions(record);
   if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
-  const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
   record.prune();
   setInterval(() => record.prune(), 86400000).unref();
   if (scope.shares_enabled) {
     shares = require('./shares.js').createShareManager({ board: () => source.boardView(), record, redactor, scope, approvers: roles, enabled: true });
     await shares.recover();
   }
+  const mayUseMeeting = (id, email) => roles.has(email, 'member') && scope.projects?.allow.some(p => p.id === id) && meetingMember(scope, id, email);
   if (scope.writes_enabled) {
     const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
     const writer = createCfactoryWriter({ mcpUrl: scope.source.mcp_url, writeKeyFile: scope.source.write_key_file, redactor });
-    actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind });
+    const jiraFor = jiraFollowups(scope, jiraWriteBindings, jiraTokens, fetch, jiraGatesOpen);
+    const names = approverNames ?? (Object.keys(jiraWriteBindings).length
+      ? JSON.parse(process.env.RFACTORY_APPROVER_DISPLAY_NAMES || '{}') : {});
+    actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind, grants,
+      jiraFor, mayViewJira(item, email) {
+        try {
+          const meetingId = item.meeting_id ?? record.meetingForNote(item.set_id);
+          return !!meetingId && !!email && meetings?.get(meetingId)?.projectId === item.project_id && mayUseMeeting(item.project_id, email);
+        } catch { return false; }
+      }, displayName: email => names?.[email] });
     await actions.recover();
     if (scope.investigations_enabled) {
       investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
@@ -590,7 +674,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
         redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
     }
     notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, meetings,
-      mayUseMeeting: (id, email) => roles.has(email, 'member') && scope.projects?.allow.some((p) => p.id === id) && meetingMember(scope, id, email) });
+      mayUseMeeting });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
   return { actions, shares, investigations, notes, record };
@@ -672,15 +756,22 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
   return { endpoint, url, source, close: async () => { await endpoint.close(); await source.close?.(); } };
 }
 
-async function composeStandalone({ scope, token, env, createSource = scope.source?.kind === 'jira'
-  ? require('@rfactory/core/src/sources/jira.js').createJiraSource
-  : require('@rfactory/core/src/sources/github-web.js').createGithubSource }) {
+async function composeStandalone({ scope, token, env, createSource }) {
   if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
+  if (scope.source?.kind === 'gitlab') {
+    if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
+        scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
+    if (!token) throw new Error('gitlab-token-missing');
+    createSource ??= require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
+    return createSource({ scope, token });
+  }
   if (scope.source?.kind === 'jira') {
+    createSource ??= require('@rfactory/core/src/sources/jira.js').createJiraSource;
     if (!token) throw new Error('jira-token-missing');
     return createSource({ scope, token });
   }
   if (!token) throw new Error('github-token-missing');
+  createSource ??= require('@rfactory/core/src/sources/github-web.js').createGithubSource;
   const source = createSource({ scope, bin: env.GITHUB_MCP_SERVER_BIN, token });
   await source.start();
   return source;
@@ -691,20 +782,38 @@ async function main() {
   const roles = require('@rfactory/core/src/roles.js').loadRoles(process.env);
   const { loadScope } = require('@rfactory/core/src/scope.js');
   const { makeRedactor } = require('@rfactory/core/src/redact.js');
-  const { createCfactorySource } = require('@rfactory/core/src/sources/cfactory.js');
-  const { createClaudeBrain } = require('@rfactory/core/src/brains/claude-cli.js');
   const secrets = [];
   const extras = {};
   const slot = { starting: false }; // one call slot, shared by the page and the agents' status
   const scope = loadScope(process.env.RFACTORY_SCOPE_FILE, process.env, secrets, extras);
-  const jira = scope.source.kind === 'jira';
-  if (jira || extras.jiraTokens) refuseJiraEnv(process.env);
-  if (jira || scope.source.kind === 'github') {
-    const source = await composeStandalone({ scope, token: jira ? extras.jiraToken : extras.githubToken, env: process.env });
+  const kind = scope.source.kind;
+  if (kind === 'gitlab') refuseGitlabEnv(process.env);
+  if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
+  if (['jira', 'gitlab', 'github'].includes(kind)) {
+    const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
+  // With call lookups off, loadScope validates the read mount but retains only the write binding.
+  // Register the read credential before constructing any redactor, including the call brain's.
+  for (const id of Object.keys(extras.jiraWriteBindings ?? {})) {
+    if (extras.jiraTokens?.[id]) continue;
+    const read = scope.projects.allow.find(p => p.id === id).jira_read;
+    const fd = fs.openSync(read.token_file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o7777) !== 0o600) throw new Error('jira-token-file-mode');
+      const token = fs.readFileSync(fd, 'utf8').trim();
+      if (!/^\S{8,}$/.test(token) || Object.values(extras.jiraWriteBindings).some(w => w.token === token)) {
+        throw new Error('invalid-jira-read-token');
+      }
+      (extras.jiraTokens ??= {})[id] = token;
+      secrets.push(token, Buffer.from(read.email + ':' + token).toString('base64'));
+    } finally { fs.closeSync(fd); }
+  }
+  const { createCfactorySource } = require('@rfactory/core/src/sources/cfactory.js');
+  const { createClaudeBrain } = require('@rfactory/core/src/brains/claude-cli.js');
   const redactor = makeRedactor(secrets);
   const source = createCfactorySource({ mcpUrl: scope.source.mcp_url, key: secrets[0], repositoryId: scope.source.repository_id, redactor });
   await source.start();
@@ -714,8 +823,13 @@ async function main() {
   const dir = process.env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR;
   const meetingsDir = path.join(dir, 'meetings');
   const meetings = scope.meeting_workspaces || fs.existsSync(meetingsDir) ? createMeetings({ dir: meetingsDir }) : null;
+  const callsEnabled = process.env.RFACTORY_CALLS === '1';
+  const callRecord = callsEnabled ? require('./actions-record.js').createRecord({ dir, redactor }) : null;
+  const schedule = callsEnabled ? require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed }) : null;
+  const grants = callsEnabled ? require('./grants.js').createGrantManager({ record: callRecord, roles, schedule }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
-    rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
+    jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
+    callsEnabled, record: callRecord, grants, rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
   if (meetings) {
     await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)
       .catch(() => console.error('rfactory-web: meeting-recovery-error'));
@@ -735,7 +849,6 @@ async function main() {
   }
   let desktop = null;
   let call = null;
-  let schedule = null;
   if (runner) {
     const guest = async (route, body) => { const r = await runner.call(route, body); if (r.status !== 200) throw new Error('runner-refused'); return r.body; };
     desktop = require('./desktop-routes.js').createDesktop({ roles, scopeName: scope.name, runner, writesEnabled: scope.writes_enabled === true,
@@ -749,9 +862,7 @@ async function main() {
       startShare: (b) => guest('share-start', b), stopShare: (b) => guest('share-stop', b),
       destroy: (id) => runner.destroy(id), openVnc: (id) => runner.openVnc(id) });
   }
-  if (process.env.RFACTORY_CALLS === '1') {
-    schedule = require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed });
-    const grants = require('./grants.js').createGrantManager({ record, redactor, roles, schedule });
+  if (callsEnabled) {
     const { createTts } = require('./tts.js');
     const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
     const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
@@ -776,4 +887,4 @@ if (require.main === module) {
   main().catch((error) => { console.error(`rfactory-web: ${String(error.message).split(':')[0]}`); process.exit(1); });
 }
 
-module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, main, recordBrain };
+module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, main, recordBrain };

@@ -1,4 +1,5 @@
 'use strict';
+const { actionVisible } = require('./actions.js');
 const { CARD_KEY } = require('./reads.js');
 const { PROVENANCE_NOTE } = require('@rfactory/core/src/review.js');
 
@@ -104,7 +105,7 @@ function createAgentTools({ reads, source, redactor, call, slot, actions, shares
         const day = args.day ?? new Date(clock.now()).toISOString().slice(0, 10);
         const pairs = record ? await record.readDay(day, args.after ?? 0) : [];
         const filtered = pairs.filter(({ entry }) => plain(entry) && entry.project_id === project &&
-          (!Object.hasOwn(entry, 'kind') || ['lookup', 'share', 'investigation', 'investigate'].includes(entry.kind)));
+          (Object.hasOwn(entry, 'kind') ? ['lookup', 'share', 'investigation', 'investigate'].includes(entry.kind) : actionVisible(entry)));
         const page = filtered.slice(0, 500);
         answer = { day, lines: page.map(({ entry }) => pick(entry, entry.kind === 'lookup' ? lookup : entry.kind === 'share' ? share : ['investigation', 'investigate'].includes(entry.kind) ? investigation : action)) };
         if (filtered.length > 500) answer.next = page.at(-1).line;

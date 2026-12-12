@@ -125,3 +125,17 @@ test('publication lookup fails closed when the record path cannot be read', (t) 
   const rec = createRecord({ dir: file, redactor: makeRedactor([KEY]) });
   assert.throws(() => rec.notePublications(), { code: 'ENOTDIR' });
 });
+
+test('restart records interrupted Jira and historical card actions as uncertain exactly once', async t => {
+  const { rec } = setup(t);
+  const { createActionManager } = require('../actions.js');
+  const jira = { id: 'jira', action: 'jira_transition', project_id: 'repo:1', issue_key: 'RFT-7',
+    approved_by: 'sam@example.test', decision_hash: 'decision', hash: 'proposal' };
+  const card = { id: 'card', action: 'move_card', card_key: 'FCT-3', hash: 'old' };
+  for (const row of [jira, card]) await rec.append({ ...row, state: 'executing' });
+  const restart = () => createActionManager({ record: rec, redactor: makeRedactor([]) }).recover();
+  await restart();
+  await restart();
+  const recovered = (await rec.readDay('2026-11-17')).map(r => r.entry).filter(r => r.state === 'uncertain');
+  assert.deepEqual(recovered.map(({ at, state, detail, ...payload }) => payload), [jira, card]);
+});
