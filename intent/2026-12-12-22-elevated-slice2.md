@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 22
 author: olafkfreund
 parent: intent/2026-11-26-22-elevated-call-pairing.md
