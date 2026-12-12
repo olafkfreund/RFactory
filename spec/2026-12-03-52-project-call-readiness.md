@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 52
 intent: intent/2026-12-03-52-project-call-readiness.md
 ---
