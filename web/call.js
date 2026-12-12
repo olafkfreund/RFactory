@@ -280,7 +280,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const sentences = toSpeech(text);
     if (!sentences.length) return;
     const synthesise = (sentence) => Promise.resolve().then(() => c.tts.say(sentence))
-      .then((wav) => ({ wav, voice: c.tts.voice }), (error) => ({ error }));
+      .catch((error) => ({ error }));
     let next = synthesise(sentences[0]);
     for (let i = 0; i < sentences.length; i++) {
       const { wav, voice, error } = await (aborted ? Promise.race([next, aborted]) : next);

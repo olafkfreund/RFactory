@@ -49,7 +49,7 @@ Revert the cue cancellation change and its regression assertions together.
 
 ## Deviations
 
-None yet.
+The Codex diff review found that a cancelled cue could switch the shared TTS adapter to eSpeak while a replacement answer was still rendering in Piper. Step 1 now also changes `web/tts.js` to return the producing voice with each WAV. The call manager publishes that voice after checking cancellation. Updated the TTS and call tests and the boundary, meeting-browser and server fixtures for the new result shape.
 
 ## Evidence
 
@@ -58,6 +58,10 @@ None yet.
 - 1: `node --test web/test/call.test.js` → 154 passed, 0 failed.
 - O1: `node --test web/test/call.test.js` → Deferred cue resolution and rejection both allowed the replacement answer through without late playback.
 - O2: `node --test web/test/call.test.js` → Playback acknowledgement, spoken-length and provider comparison tests passed.
+
+- 1 red: `node --test --test-name-pattern='a replacement answer keeps its Piper voice' web/test/call.test.js` → 1 failed on f0a74a1. The replacement answer reported espeak-ng instead of piper:test.
+- 1: `node --test web/test/call.test.js` → 155 passed, including the overlapping fallback regression.
+- 1: `RF_TEST_CHROME=/run/current-system/sw/bin/chromium node --test web/test/{tts,boundary,meeting-browser,server}.test.js` → 97 passed, 0 skipped.
 
 ## Review triage
 

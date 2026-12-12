@@ -798,9 +798,9 @@
     "semantic_hash": ""
   },
   "web/call.js": {
-    "mtime": 1797081617.321281,
-    "seen": 1797081641.3715515,
-    "ast_hash": "fb17e2907fe59d82fc97a196074c2ebb",
+    "mtime": 1797081896.6626759,
+    "seen": 1797081949.7827947,
+    "ast_hash": "dd39b6188f584ab47749d27b1b69422e",
     "semantic_hash": ""
   },
   "web/desktop-routes.js": {
@@ -882,9 +882,9 @@
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
-    "mtime": 1797081579.1819143,
-    "seen": 1797081641.371752,
-    "ast_hash": "7a63c925e5fbb8f13f1957ac8396b27f",
+    "mtime": 1797081896.6721926,
+    "seen": 1797081949.7830067,
+    "ast_hash": "fe17160967b587e1f545e27b193a9119",
     "semantic_hash": ""
   },
   "web/test/containerfile.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797079614.30135,
-    "seen": 1797081641.3717806,
-    "ast_hash": "16c33ac1ae74fa2c51dc0be5f83daa06",
+    "mtime": 1797081896.6746066,
+    "seen": 1797081949.7830353,
+    "ast_hash": "71202b56ab7bf0f95bd2e80aa3070594",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -936,10 +936,10 @@
     "semantic_hash": "1c3ac0fbb89264cd2e12a3d18104c703"
   },
   "web/test/tts.test.js": {
-    "mtime": 1797079614.30135,
-    "seen": 1797081641.3717954,
-    "ast_hash": "b7cce24b9ac00d653a96a56d15b657a1",
-    "semantic_hash": "b7cce24b9ac00d653a96a56d15b657a1"
+    "mtime": 1797081896.6683822,
+    "seen": 1797081949.783051,
+    "ast_hash": "42f6da71af0c1b816b645489023dee11",
+    "semantic_hash": ""
   },
   "web/test/vm-call.test.js": {
     "mtime": 1797079614.30135,
@@ -948,10 +948,10 @@
     "semantic_hash": ""
   },
   "web/tts.js": {
-    "mtime": 1797079614.30135,
-    "seen": 1797081641.3718,
-    "ast_hash": "8e843b587e1dd67de5ba96c127880da8",
-    "semantic_hash": "8e843b587e1dd67de5ba96c127880da8"
+    "mtime": 1797081896.6620295,
+    "seen": 1797081949.7830558,
+    "ast_hash": "b7331e099758bcca0bb8cd761ccd5764",
+    "semantic_hash": ""
   },
   "web/vm-call.js": {
     "mtime": 1797079614.30135,
@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "web/test/boundary.test.js": {
-    "mtime": 1797079614.2998722,
-    "seen": 1797081641.3717496,
-    "ast_hash": "5f9bfa5e95984138164824a27ae654c0",
+    "mtime": 1797081896.6752253,
+    "seen": 1797081949.7830045,
+    "ast_hash": "37b8f1e9ef18443a73e515aa7531ea22",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -3504,9 +3504,9 @@
     "semantic_hash": ""
   },
   "web/test/meeting-browser.test.js": {
-    "mtime": 1797079614.30035,
-    "seen": 1797081641.371767,
-    "ast_hash": "35dddd2a78230430757ae936267d0890",
+    "mtime": 1797081896.6726806,
+    "seen": 1797081949.7830222,
+    "ast_hash": "873a79dce17364d3581ff64de291ae46",
     "semantic_hash": ""
   },
   "web/test/meetings.test.js": {
@@ -3834,9 +3834,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-51-spoken-split.md": {
-    "mtime": 1797081627.9556336,
-    "seen": 1797081641.3723686,
-    "ast_hash": "83bead739f908aca7b64d544e916242c",
+    "mtime": 1797081935.9587073,
+    "seen": 1797081949.7837,
+    "ast_hash": "e1189f79565c35e962ad9f53e6f7c9ca",
     "semantic_hash": ""
   },
   "spec/2026-12-12-51-spoken-split.md": {

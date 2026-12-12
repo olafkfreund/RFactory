@@ -62,7 +62,7 @@ function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, 
   process.kill = (pid, signal) => { kills.push([pid, signal]); };
   const manager = create({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), standupData: sourceStandup || (async () => standup) },
     brain: { turn: brainTurn || (async () => ({ text: 'FCT-1 is blocked.' })) },
-    tts: tts || { voice: 'espeak-ng', say: ttsSay || (async (s) => Buffer.from(s)) },
+    tts: tts || { voice: 'espeak-ng', say: async (s) => ({ wav: ttsSay ? await ttsSay(s) : Buffer.from(s), voice: 'espeak-ng' }) },
     maleTts, avatar, random, redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'], desktop, stt, listen, language, sttUrl, sttSecretFile, ...extra });
   manager.subscribe((event) => events.push(event));
   const restore = () => { process.kill = originalKill; };
@@ -296,8 +296,8 @@ test('avatar resolves once per call and the child receives its id only when set'
 });
 
 test('male faces use the male voice; female, absent and missing male voice use default', async () => {
-  const female = { voice: 'female', say: async (s) => Buffer.from(s) };
-  const male = { voice: 'male', say: async (s) => Buffer.from(s) };
+  const female = { voice: 'female', say: async (s) => ({ wav: Buffer.from(s), voice: 'female' }) };
+  const male = { voice: 'male', say: async (s) => ({ wav: Buffer.from(s), voice: 'male' }) };
   for (const [avatar, maleTts, voice] of [
     ['m04', male, 'male'], ['f01', male, 'female'], [undefined, male, 'female'], ['m04', undefined, 'female'],
   ]) {
@@ -734,7 +734,7 @@ test('STT configuration requires exactly 32 hex characters', async (t) => {
 });
 
 test('Piper fallback reports the new voice to current and live subscribers', async () => {
-  const tts = { voice: 'piper:test', say: async (s) => { tts.voice = 'espeak-ng'; return Buffer.from(s); } };
+  const tts = { voice: 'piper:test', say: async (s) => { tts.voice = 'espeak-ng'; return { wav: Buffer.from(s), voice: 'espeak-ng' }; } };
   const f = setup({ tts });
   try {
     await f.manager.start('link');
@@ -1064,7 +1064,7 @@ test('action utterances go to actions.request and the server sentence is spoken;
   try {
     const manager = createCallManager({ actions, desktop: { request: async () => { throw new Error('desktop must not be asked'); } },
       source: { snapshot: async () => ({ items: [] }) },
-      brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => Buffer.from(s) },
+      brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) },
       redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'],
       spawn: () => {
         const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter(); c.stdin.write = (l) => { spoken.push(l); return true; };
@@ -1106,7 +1106,7 @@ test('build status question with writes on falls back to the spoken question ans
     const children = [], spoken = [];
     const manager = createCallManager({ actions, source: { snapshot: async () => ({ items: [{ id: 'FCT-3', title: 'Build', state: 'building' }] }) },
       brain: { turn: async (_snap, opts) => { assert.equal(opts.question, 'build status of FCT-3?'); return { text: 'FCT-3 is building.' }; } },
-      tts: { voice: 'v', say: async (s) => Buffer.from(s) }, redactor: makeRedactor([]), clock, quietMs: 1500,
+      tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) }, redactor: makeRedactor([]), clock, quietMs: 1500,
       spawn: () => { const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter(); c.stdin.write = (line) => { spoken.push(line); return true; };
         c.stdout = new EventEmitter(); c.stdout.setEncoding = () => {}; c.stderr = new EventEmitter(); children.push(c); return c; } });
     await manager.start('link');
@@ -1149,7 +1149,7 @@ async function shareCall({ create = createCallManager, ...opts }) {
   const clock = fakeClock();
   const children = [], spoken = [];
   const manager = create({ ...opts, source: { snapshot: async () => ({ items: [] }) },
-    brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => Buffer.from(s) },
+    brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) },
     redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'],
     spawn: () => {
       const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter();
@@ -1826,7 +1826,7 @@ function lookupCueCall({ playback = false } = {}) {
         tts.voice = 'discarded';
       }
     }
-    return Buffer.from(text);
+    return { wav: Buffer.from(text), voice: tts.voice };
   } };
   const f = lookupCall({ tts, brainTurn: (ctx, options) => ctx === f.contexts.get('token-1')
     ? untilAborted(ctx, options) : { text: 'Unknown.', cost: 0 } });
@@ -1906,6 +1906,44 @@ test('a discarded cue cannot publish a voice change', async () => {
     assert.deepEqual(voices(), before);
     assert.equal(f.manager.current().find((e) => e.type === 'voice').voice, 'initial');
     assert.deepEqual(beforeSettlement, ['Unknown.']);
+  } finally { await f.end(); }
+});
+
+test('a replacement answer keeps its Piper voice when a discarded cue falls back during synthesis', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-call-voice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const voicePath = path.join(dir, 'test.onnx');
+  fs.writeFileSync(voicePath, '');
+  fs.writeFileSync(voicePath + '.json', JSON.stringify({ audio: { sample_rate: 16000 } }));
+  const jobs = new Map();
+  const tts = require('../tts.js').createTts({ voicePath, spawn(bin) {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.stdin.end = (text) => jobs.set(bin + ' ' + text.trim(), child);
+    return child;
+  } });
+  const f = lookupCall({ tts, brainTurn: (ctx, options) => ctx === f.contexts.get('token-1')
+    ? untilAborted(ctx, options) : { text: 'Unknown.', cost: 0 } });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', 'Factory, why is FCT-1 blocked?');
+    f.clock.tick(3000); await settle();
+    await f.heard('2', 'Factory, what is in progress?');
+    const answer = jobs.get('piper Unknown.');
+    assert.ok(answer, 'the replacement is rendering in Piper');
+    jobs.get('piper One moment.').emit('close', 1);
+    await settle();
+    jobs.get('espeak-ng One moment.').emit('close', 0);
+    await settle();
+    assert.equal(tts.voice, 'espeak-ng');
+    assert.deepEqual(f.said(), []);
+    answer.stdout.emit('data', Buffer.from([1, 0]));
+    answer.emit('close', 0);
+    await settle();
+    assert.equal(f.manager.current().find((e) => e.type === 'voice').voice, 'piper:test');
+    assert.equal(f.said().length, 1);
+    assert.ok(f.said()[0].startsWith('RIFF'));
   } finally { await f.end(); }
 });
 
