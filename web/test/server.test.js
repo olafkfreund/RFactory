@@ -615,7 +615,7 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
     w.children.push(c);
     return c;
   };
-  w.call = createCallManager({ spawn, source: w.source, brain: fakeBrain, tts: { voice: 'v', say: async (s) => Buffer.from(s) }, redactor: makeRedactor([]), botCmd: ['bot'], ...callOptions });
+  w.call = createCallManager({ spawn, source: w.source, brain: fakeBrain, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) }, redactor: makeRedactor([]), botCmd: ['bot'], ...callOptions });
   const get = await start(t, { source: w.source, scope: scope52, call: w.call, ...opts });
   const reply = async (url, init) => { const r = await get(url, init); return [r.status, await r.json()]; };
   const begin = (id = ALPHA) => reply('/api/call', posting({ link: LINK, project_id: id }));
