@@ -181,3 +181,27 @@ test('the real shared reads pass through the field lists, without stage detail o
   const text = JSON.stringify([standup, one, await result(tools, 'review', args)]);
   for (const hidden of ['DETAILTEXT', 'REFTEXT', '_by', 'person@example.test']) assert.ok(!text.includes(hidden), hidden);
 });
+
+test('agent record excludes workspace Jira rows before pagination with writes on or off', async () => {
+  const project_id = 'repo:1';
+  const jira = { operation: 'transition', action: 'jira_transition', project_id, effects: { text: 'Transition RFT-42 to Done.' } };
+  const entries = [
+    { ...jira, meeting_id: 'workspace' },
+    { ...jira, set_id: 'legacy-set' }, // no explicit non-workspace origin
+    ...Array.from({ length: 499 }, (_, n) => ({ id: String(n), project_id })),
+    { ...jira, effects: { text: 'Public transition' }, meeting_id: null, id: 'public' },
+    { id: 'last', project_id },
+  ].map((entry, n) => ({ entry, line: n + 1 }));
+  const record = { readDay: async (_day, after) => entries.filter(row => row.line > after) };
+  for (const actions of [null, { list: () => ({ pending: [], history: [] }) }]) {
+    const { tools } = setup({ actions, record });
+    const first = await result(tools, 'record', { project: project_id });
+    assert.equal(first.lines.some(row => row.effects?.text === jira.effects.text), false);
+    assert.equal(first.lines.length, 500);
+    assert.equal(first.lines.at(-1).id, 'public');
+    assert.equal(first.next, 502);
+    const next = await result(tools, 'record', { project: project_id, after: first.next });
+    assert.deepEqual(next.lines, [{ id: 'last', project_id }]);
+    assert.equal(next.next, undefined);
+  }
+});

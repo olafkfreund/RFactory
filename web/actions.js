@@ -19,7 +19,11 @@ async function recoverActions(record, onRecovered) {
   }
 }
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, jiraFor = () => null, mayViewJira = item => !item.meeting_id, displayName = () => null }) {
+function actionVisible(item, email, mayViewJira) {
+  return !item.operation || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
+}
+
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, jiraFor = () => null, mayViewJira, displayName = () => null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
@@ -155,13 +159,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       attribution_placement: operation === 'create' ? 'description' : 'comment', proposed_by: email,
       proposed_at: new Date(now()).toISOString(), expires_at: new Date(now() + LIFETIME).toISOString() });
     const stillBound = () => current() && canonical(jiraProject(projectId)?.destination) === reviewedDestination;
-    if (!mayViewJira(payload, email)) return refused();
+    if (!visible(payload, email)) return refused();
     return enqueue(payload, callGeneration, { current: stillBound });
   }
 
   function preview(entry, email) {
     if (!entry.payload.operation) return { hash: entry.hash };
-    if (!email || !mayViewJira(entry.payload, email) || !roles.has(email, 'approver')) return { hash: null };
+    if (!email || !visible(entry.payload, email) || !roles.has(email, 'approver')) return { hash: null };
     const name = displayName(email.toLowerCase());
     if (!cleanText(name)) return { hash: null };
     const attribution = entry.payload.attribution_prefix + name;
@@ -310,7 +314,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return reply(200, 'Action rejected.');
   }
 
-  const visible = (item, email) => !item.operation || mayViewJira(item, email);
+  const visible = (item, email) => actionVisible(item, email, mayViewJira);
 
   function list(includeExpired = false, email) {
     return { pending: [...pending.values()].filter((entry) => entry.state === 'pending' && visible(entry.payload, email) && (includeExpired || live(entry))).map((entry) => safe({ ...entry.payload, ...preview(entry, email), state: entry.state,
@@ -349,4 +353,4 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     startCall, endCall, recover };
 }
 
-module.exports = { createActionManager, recoverActions };
+module.exports = { createActionManager, recoverActions, actionVisible };

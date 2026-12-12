@@ -811,3 +811,52 @@ for (const reuse of ['account', 'file', 'token']) test('two Jira projects cannot
   f.scope.projects.allow.push({ id: 'repo:3', jira_read: read, jira_write: { ...write, project: 'XYZ', token_file: file } });
   assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
 });
+
+for (const form of ['source', 'project']) {
+  for (const reuse of ['alias', 'copied token']) test('dormant ' + form + ' GitHub credential rejects ' + reuse, t => {
+    const { f, project, write, token, env } = jiraWriteFixture(t);
+    const file = write.token_file + '-github';
+    const read = { owner: 'org', repo: 'repo', token_file: file };
+    if (form === 'source') f.scope.source.github_read = read;
+    else project.github_read = [{ ...read, repository_id: 2 }];
+    f.scope.lookups_enabled = false;
+    assert.doesNotThrow(() => f.load([], env)); // absent dormant mount
+    if (reuse === 'alias') fs.linkSync(write.token_file, file);
+    else fs.writeFileSync(file, token, { mode: 0o600 });
+    assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+  });
+}
+
+for (const reuse of ['account', 'file', 'token']) test('different Jira sites with the same key reject shared ' + reuse, t => {
+  const { f, read, write, email, token, env } = jiraWriteFixture(t);
+  const file = reuse === 'file' ? write.token_file : write.token_file + '-second';
+  if (reuse !== 'file') fs.writeFileSync(file, (reuse === 'account' ? email : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, cloud_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+    jira_write: { ...write, token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});
+
+test('Jira writes start with the notes publication mount absent when publication is off', t => {
+  const { f, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-publication';
+  f.scope.source.notes_publication_key_file = file;
+  assert.doesNotThrow(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: 'off' }));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.doesNotThrow(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: 'off' }));
+  for (const mode of ['on', 'drain']) {
+    assert.throws(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: mode }), /jira-write-credential-reuse/);
+  }
+});
+
+test('Jira writes start with a sibling read-only mount absent when lookups are off', t => {
+  const { f, read, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-sibling';
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, token_file: file } });
+  f.scope.lookups_enabled = false;
+  assert.doesNotThrow(() => f.load([], env));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.doesNotThrow(() => f.load([], env));
+  f.scope.lookups_enabled = true;
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse/);
+});

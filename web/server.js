@@ -641,7 +641,6 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
     actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind,
       jiraFor, mayViewJira(item, email) {
         try {
-          if (item.meeting_id === null) return true; // explicitly created outside a workspace
           const meetingId = item.meeting_id ?? record.meetingForNote(item.set_id);
           return !!meetingId && !!email && meetings?.get(meetingId)?.projectId === item.project_id && mayUseMeeting(item.project_id, email);
         } catch { return false; }

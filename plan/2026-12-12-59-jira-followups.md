@@ -89,6 +89,10 @@ Remove the Jira write binding and revoke the write account’s API token. Restor
 
 ## Deviations
 
+- Step 3 reads the action journal in `ACTIONS_DIR` at startup even when all feature switches are off. Recovery appends an `uncertain` row for each interrupted execution before the all-switches-off early return, without dispatching a write to Jira.
+
+- Step 3 also changes `web/agent-tools.js` and `web/test/agent-tools.test.js`. The MCP record tool reads the journal directly, so it must check action visibility before pagination even when the write manager is disabled.
+
 - Step 2 uses a one-shot Node stream for the Jira POST body with Fetch duplex mode. Undici cannot replay this body on HTTP 421. A loopback HTTP test counts POSTs received by the server.
 
 - Step 3 (Codex): the proxy gives only a trusted email, so approver display names for the Jira line come from a server-owned `RFACTORY_APPROVER_DISPLAY_NAMES` JSON map keyed by lowercase email. A missing or unsafe name blocks the Jira approval (fail closed). Step 4/5 docs must cover the variable.

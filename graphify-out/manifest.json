@@ -156,9 +156,9 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797055704.2651317,
-    "seen": 1797056715.559163,
-    "ast_hash": "2195b36bd4c76dc49296eaa4543a59b6",
+    "mtime": 1797057646.014834,
+    "seen": 1797057660.5271094,
+    "ast_hash": "088777574a229185e1960e05599b9987",
     "semantic_hash": ""
   },
   "core/src/share/board.js": {
@@ -306,9 +306,9 @@
     "semantic_hash": "f4d3808ed1f9824f4674abe3a2c5a141"
   },
   "core/test/scope.test.js": {
-    "mtime": 1797055704.2651317,
-    "seen": 1797056715.5592637,
-    "ast_hash": "76ae9a7a795a64a9e143c5e60edf98b5",
+    "mtime": 1797057646.0146034,
+    "seen": 1797057660.5272176,
+    "ast_hash": "16fdc0ce9e8450703227ff1fb82a100a",
     "semantic_hash": ""
   },
   "core/test/speech.test.js": {
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797056158.9910438,
-    "seen": 1797056715.5594566,
-    "ast_hash": "4d4c295363e62d073fc0e11d16793caf",
+    "mtime": 1797057569.0025487,
+    "seen": 1797057594.8101423,
+    "ast_hash": "1250e1afc1f9d4a9dd3b9a1b0a846752",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -846,9 +846,9 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797056125.3831184,
-    "seen": 1797056715.55961,
-    "ast_hash": "d7c32f8bba170a475151ca30fe055d57",
+    "mtime": 1797057569.002813,
+    "seen": 1797057594.8103101,
+    "ast_hash": "822daeaf04e8031692ebc406c6b12803",
     "semantic_hash": ""
   },
   "web/share-desktop.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797056158.9930553,
-    "seen": 1797056715.5596623,
-    "ast_hash": "8d3ac9ca95c73b374cdbebd063b0bdb0",
+    "mtime": 1797057173.9275448,
+    "seen": 1797057594.8103583,
+    "ast_hash": "3dd63a1f0242d909c2a52ec383c277a9",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -3024,9 +3024,9 @@
     "semantic_hash": ""
   },
   "web/agent-tools.js": {
-    "mtime": 1797054955.753203,
-    "seen": 1797056715.5594585,
-    "ast_hash": "88e97d4cf7d9fff6e892a8dc1a91ca5f",
+    "mtime": 1797057569.002989,
+    "seen": 1797057594.8101447,
+    "ast_hash": "3e2cc38efd04f342270984cdc7e1abb9",
     "semantic_hash": ""
   },
   "web/reads.js": {
@@ -3036,9 +3036,9 @@
     "semantic_hash": ""
   },
   "web/test/agent-tools.test.js": {
-    "mtime": 1797054955.7589998,
-    "seen": 1797056715.559622,
-    "ast_hash": "2a0ed376ed6dab558edbe9bab609b66e",
+    "mtime": 1797057526.4788485,
+    "seen": 1797057594.8103237,
+    "ast_hash": "b133ef1134eb4703c2f0f9e4a36828c8",
     "semantic_hash": ""
   },
   "web/test/agents.test.js": {
@@ -3078,9 +3078,9 @@
     "semantic_hash": ""
   },
   "web/notes.js": {
-    "mtime": 1797055898.6325383,
-    "seen": 1797056715.5594797,
-    "ast_hash": "ae7be1a3304c35bd038ce2bea7a846cc",
+    "mtime": 1797057111.927168,
+    "seen": 1797057594.8101654,
+    "ast_hash": "8783c3244f261219980ee78bb3414089",
     "semantic_hash": ""
   },
   "web/test/notes.test.js": {
@@ -3558,15 +3558,15 @@
     "semantic_hash": ""
   },
   "core/src/sinks/jira-write.js": {
-    "mtime": 1797055704.283132,
-    "seen": 1797056715.5591698,
-    "ast_hash": "f9a04cf3c81624d59bd6dd687953dbdf",
+    "mtime": 1797057173.9260006,
+    "seen": 1797057594.809828,
+    "ast_hash": "4b618d0132b96d23c5697b7dea54199d",
     "semantic_hash": ""
   },
   "core/test/jira-write.test.js": {
-    "mtime": 1797055704.283132,
-    "seen": 1797056715.5592365,
-    "ast_hash": "800be7babed812d05f5fb1ac2736a94a",
+    "mtime": 1797057173.9261947,
+    "seen": 1797057594.8098993,
+    "ast_hash": "be1fffa0492ef6ab6039ef59a0654d80",
     "semantic_hash": ""
   },
   "intent/2026-12-12-59-jira-followups.md": {
@@ -3576,9 +3576,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-59-jira-followups.md": {
-    "mtime": 1797056277.5521982,
-    "seen": 1797056715.5601404,
-    "ast_hash": "28109b8db74424ab5fbdf495b7b3ade7",
+    "mtime": 1797057646.0149777,
+    "seen": 1797057660.5281541,
+    "ast_hash": "3b62172147eefbeb7a1ae75907378fb5",
     "semantic_hash": ""
   },
   "spec/2026-12-12-59-jira-followups.md": {
