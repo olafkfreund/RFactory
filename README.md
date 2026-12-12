@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub web standup without Factory. | partly shipped (standalone S1, roles, and web-github) | `web-github` has yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub and GitLab web standups without Factory. | partly shipped (standalone S1, roles, web-github, and web-gitlab) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -127,6 +127,39 @@ Status rules (first match wins):
 
 In this mode calls, the desktop, shares, lookups, changes, the review panel and links to Jira are off.
 
+### GitLab
+
+RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+
+```json
+{
+  "name": "my-gitlab-project",
+  "source": {
+    "kind": "gitlab",
+    "project": "group/project",
+    "token_file": "/run/rfactory/gitlab-token",
+    "status_label_prefix": "status::"
+  },
+  "mapping": {
+    "labels": {
+      "status::in-progress": "in_progress",
+      "status::blocked": "blocked",
+      "status::done": "done"
+    }
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Start `node web/server.js` with `RFACTORY_SCOPE_FILE` (that file), `RFACTORY_ALLOWED_EMAILS` and `PORT`. The server listens on `127.0.0.1` and trusts the `X-Forwarded-Email` header, so it must sit behind the identity proxy (`deploy/oauth2-proxy.yaml`).
+
+Use a project-scoped `read_api` token (or a dedicated read-only account token) in a file with mode `0600` and never in the environment; renewing it means replacing the file and restarting the server.
+
+State rules (first match wins): mapped labels under `mapping.labels` (unmapped labels starting with `status_label_prefix` or conflicting mapped labels become `unknown`), closed-unmerged merge requests (`unknown`), closed issues or merged merge requests (`done`), exact `blocked` label (`blocked`), failing `head_pipeline` (`failed` or `canceled`) on an open merge request or linked open merge request (`blocked`), open merge request or linked open merge request via `Closes` (`in_progress`), open issue (`left`), and anything else (`unknown`).
+
+In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
+
 ## How the bot hears
 
 During a call, Factory hears either through the meeting platform's live captions (`platform`) or through RFactory's own speech-to-text service (`audio`), selected by `listen` (`auto`, `platform`, or `audio`) and `language`. See [`docs/hearing.md`](docs/hearing.md) for the `auto` rule, fallback when own transcription is not configured, privacy guarantees, environment and scope settings, and rollback.
@@ -149,9 +182,9 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - To change membership, edit `roles.env` and run the bootstrap script. The deployment restarts.
 - Edit the deployment's scope in `scope.cluster.json` in the same configuration directory.
-- To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). Use `--baseline` before a policy change.
+- To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). It also probes the Keycloak JWKS endpoint used by CLI decision verification. Set `RFACTORY_JWKS_URL` to override the default URL. Use `--baseline` before a policy change.
 - To re-seed the shared Claude login, follow `docs/secrets-management.md` in the `factory-gitops` repository, then restart RFactory.
-- `deploy/pod.sh` is for development only.
+- `deploy/pod.sh` is for development only. The old local pod's images and its `rfactory-actions` volume were gone by the 2026-12-12 cleanup day (#37), so no proof build was run. To start the local pod again, rebuild its images first, and expect an empty records volume. The local pod has not been started since the cleanup.
 
 ## Agents (MCP)
 
@@ -162,6 +195,12 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 - For Claude Code, point the HTTP MCP client at `http://127.0.0.1:8090/mcp` with the key in an `Authorization: Bearer` header. Keep the key out of command lines, shell history, the environment, and Git.
 - To revoke a key, remove the `agents` entry and `~/.config/rfactory/agent-keys/<name>`. Set `RFACTORY_AGENTS=off` if it was the last key. Run the bootstrap script and wait for the deployment rollout to finish.
 - The agent's model provider receives the data returned by its tools.
+
+## Elevated builds
+
+- By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
+- When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card` and `run_card` require an active `branch-write` grant (amending slice 1 decision 6 for those two actions). `plan_card`, `test_card`, and card edits (`create_card`, `update_card`, `move_card`, `reprioritise_card`) remain unchanged.
+- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`, but cannot stop a build already accepted by CFactory.
 
 ## Updating the feature list
 

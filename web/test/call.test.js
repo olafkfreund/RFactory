@@ -90,11 +90,12 @@ function pairingCall(t, config = {}) {
   const link = 'https://teams.microsoft.com/meet/123?p=not-for-the-log';
   const clock = fakeClock();
   const rows = [], speech = [], questions = [], transcriptions = [];
-  const slot = { id: 'slot', ends_at: 500000 };
+  const slot = config.slot ?? { id: 'slot', ends_at: 500000 };
   const record = { append: async (row) => { rows.push(row); await config.append?.(row); } };
   const grants = createGrantManager({ clock, record, roles: { has: () => true },
     schedule: { match: ({ linkHash, projectId }) => linkHash === hashLink(link) && projectId === (config.projectId ?? null) ? slot : null } });
-  const f = setup({ extra: { clock, grants }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
+  const actions = config.actions?.(grants);
+  const f = setup({ extra: { clock, grants, actions }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
     transcriptions.push(pcm); return { text: '' };
   } }, brainTurn: async (...args) => { questions.push(args); return { text: '' }; },
   ttsSay: async (text) => { speech.push(text); return Buffer.from(text); } });
@@ -109,7 +110,7 @@ function pairingCall(t, config = {}) {
     child.output({ type: 'pairing-result', code_id, displayed });
     return requested;
   }
-  return { ...f, request, grants, clock, link, rows, speech, questions, transcriptions };
+  return { ...f, request, grants, actions, clock, link, rows, speech, questions, transcriptions };
 }
 
 test('pairing follows in-call state, clears the bot tile and speaks activation and revoke once', async (t) => {
@@ -1536,6 +1537,9 @@ test('a lookup answer is spoken as at most 3 sentences without markdown; the pag
     assert.equal(spoken(long), 'One is done. Two is open. Three is left.');
     assert.equal(spoken('Only one.'), 'Only one.');
     assert.equal(spoken('A. B? C! D.'), 'A. B? C!');
+    assert.equal(spoken('The title is "Why jobs fail." Two? Three! Four.'), 'The title is "Why jobs fail." Two? Three!');
+    assert.equal(spoken('One.”) Two? Three! Four.'), 'One.”) Two? Three!');
+    assert.equal(spoken('One (queued) today. Two? Three! Four.'), 'One (queued) today. Two? Three!');
   } finally { await f.end(); }
 });
 
@@ -1940,7 +1944,8 @@ test('writes: a project without the default repository takes an action like any 
     await f.heard('a', 'Factory, create a card called Login');
     await speakAll(f);
     assert.equal(actions.requests.length, 1);
-    assert.deepEqual(actions.started, [[1, options]]);
+    assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+    assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
     assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
     await endCall(f);
   } finally { f.restore(); }
@@ -1958,7 +1963,8 @@ test('writes: every project proposes actions, shares, investigations and desktop
         await speakAll(f);
       }
       assert.deepEqual([actions, shares, investigations, desktop].map((m) => m.requests.length), [1, 1, 1, 1]);
-      assert.deepEqual(actions.started, [[1, options]]);
+      assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+      assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
       assert.deepEqual(investigations.started, [[1, options]]);
       assert.equal(shares.started[0][1].binding, options.binding);
       assert.equal(shares.started[0][1].view, options.view);
@@ -2375,6 +2381,81 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   await stopping;
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });
+
+for (const action of ['code_card', 'run_card']) {
+  test('spoken ' + action + ' follows the live call grant', async (t) => {
+    const email = 'approve@example.com';
+    const rows = [], writes = [];
+    const slot = { id: 'slot', ends_at: 500000 };
+    const f = pairingCall(t, { slot, listen: 'platform', actions: (grants) => createActionManager({
+      enabled: true, grants, scope: { writes_enabled: true, elevated_builds_enabled: true },
+      roles: { has: () => true }, redactor: makeRedactor([]),
+      record: { append: async (row) => rows.push(row), unfinished: () => [] },
+      brain: { propose: async () => ({ action, args: { card_key: 'FCT-1' } }) },
+      writer: { apply: async (...args) => { writes.push(args); return { outcome: 'done (started)' }; } },
+      readSource: { snapshot: async () => ({ items: [{ id: 'FCT-1' }] }),
+        getCard: async () => ({ inRepository: true, card: { updated_at: 'today' } }) },
+    }) });
+    await f.actions.recover();
+    await f.manager.start(f.link);
+    const child = f.children[0];
+    t.after(() => child.close());
+    const state = (state) => child.output({ type: 'state', state });
+    state('in-call');
+    child.output({ type: 'pairing-display', ready: true });
+    let turn = 0;
+    const ask = async () => {
+      child.output({ type: 'heard', id: String(++turn), speaker: 'Caller', final: true,
+        text: 'Factory, ' + (action === 'run_card' ? 'run' : 'build') + ' FCT-1' });
+      f.clock.tick(1500);
+      await speakAll(f);
+    };
+    const refused = async () => {
+      const start = f.speech.length;
+      await ask();
+      assert.equal(rows.at(-1).state, 'refused');
+      assert.match(f.speech.slice(start).join(' '), /Needs elevation/);
+      assert.deepEqual(f.actions.list().pending, []);
+    };
+    const pair = async (scope) => {
+      await f.request(email, scope);
+      const { code } = f.messages().findLast(({ type }) => type === 'pairing-code');
+      const result = await f.manager.verifyPairing(email, code);
+      assert.equal(result.status, 200);
+      return result.grant;
+    };
+    await refused();
+    const tests = await pair('tests');
+    await refused();
+    await f.manager.revokeGrant(email, tests.grant_id);
+    const grant = await pair('branch-write');
+    await ask();
+    const [item] = f.actions.list().pending;
+    assert.equal(item?.grant_id, grant.grant_id);
+    assert.equal(Object.hasOwn(item, 'project_id'), false);
+    assert.equal((await f.actions.approve(item.id, email, item.hash)).status, 200);
+    await f.manager.revokeGrant(email, grant.grant_id);
+    await refused();
+    const expiring = await pair('branch-write');
+    f.clock.tick(expiring.expires_at - f.clock.now());
+    await refused();
+    slot.ends_at = f.clock.now() + 500000;
+    await pair('branch-write');
+    state('lobby');
+    state('in-call');
+    await refused();
+    await pair('branch-write');
+    await ask();
+    const [last] = f.actions.list().pending;
+    await endCall(f);
+    assert.equal((await f.actions.approve(last.id, email, last.hash)).status, 403);
+    assert.equal(writes.length, 1);
+    assert.equal(JSON.stringify(rows).includes(f.link), false);
+    for (const { code } of f.messages().filter(({ type }) => type === 'pairing-code')) {
+      assert.equal(JSON.stringify(rows).includes(code), false);
+    }
+  });
+}
 
 const watchRequest = 'Factory, tell me when the tests on FCT-12 finish.';
 const watchResult = (status, card_key = 'FCT-12') => ({ card_key, stage_runs: { test: { status, log: 'private details' } } });

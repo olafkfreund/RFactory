@@ -450,3 +450,12 @@ test('an rfk_ agent key that is not in secrets is redacted, also wrapped over tw
   const out = r.logSafeWindow(['context '.repeat(5) + k.slice(0, 20), k.slice(20) + ' tail'.repeat(10)]).join('\n');
   assert.ok(!out.includes(k.slice(5, 20)) && !out.includes(k.slice(20)), out);
 });
+
+test('GitLab tokens are redacted in model text, logs and wrapped log windows', () => {
+  const r = makeRedactor([]);
+  const token = 'glpat-' + 'a.B_-'.repeat(4);
+  for (const redact of [r.toModel, r.logSafe]) assert.equal(redact(token), '[redacted]');
+  const lead = 'context '.repeat(5);
+  assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 15), token.slice(15) + ' end']),
+    [lead + '[redacted]', '[redacted] end']);
+});
