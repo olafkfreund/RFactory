@@ -99,7 +99,9 @@ Remove the Jira write binding and revoke the write account’s API token. Restor
 
 ## Evidence
 
-Pending implementation and lead verification.
+- Steps 1–4: both full suites 899 passed, 0 failed (lead rerun before review).
+- Review round 1 (7 Codex findings): 908 passed, 0 failed. Round 2 (3 Codex, 2 agy): 918 passed. Round 3 (mounted dormant credentials): 918 passed, 0 failed. Each finding had a red test first; lead reran both full suites after each round with real npm ci installs.
+- Step 5 live check (a Jira write account restricted to one project, create and transition on RFT/RFX): not run. It is a post-merge lead step that needs the owner's OK.
 
 ## Review triage
 
