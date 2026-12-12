@@ -18,8 +18,10 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
 need_cmds curl jq date
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_FIXTURE_CTL VERIFY_OTHER_SCOPE
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_FIXTURE_CTL VERIFY_OTHER_SCOPE
 
 SCOPE=${VERIFY_SCOPE:-verify-scope} CALL=handover-call
 new_desktop "$CALL" "$SCOPE" || die "create: $DERR"; D=$DID
@@ -60,7 +62,7 @@ h=$(hits)
 if jq -e '(.text | type) == "string" and .text != "Done."' <<<"$r" >/dev/null 2>&1 && [ "$(jq -r '.a // 1' <<<"$h" 2>/dev/null)" = 0 ] && [ "$(session_of "$D2")" = none ] && [ "$(state_of "$D2" | jq -r '.running // "none"')" = none ]; then
   pass handover-wrong-desktop
 else fail handover-wrong-desktop "reply: $r; fixture hits: $h"; fi
-r=$(grant "$D3" 5 "$ALL")
+r=$(grant "$D3" 5 "$ALL") || true
 if [ "$(jq -r '.error // empty' <<<"$r")" = not-found ]; then pass handover-wrong-scope; else fail handover-wrong-scope "handover on another scope's desktop: $r"; fi
 
 sleep 65 # the one-minute grant ends
