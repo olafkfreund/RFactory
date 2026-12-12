@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 27
 intent: intent/2026-12-12-27-grant-status.md
 ---
