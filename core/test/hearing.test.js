@@ -580,3 +580,35 @@ test('K and Kay wake only at sentence boundaries in platform captions', () => {
     assert.deepEqual(addressed, expected, text);
   }
 });
+
+test('card share parsing covers full addressed requests and prefix corrections per caption slot', () => {
+  const { heard, clock, addressed } = setup(20);
+  const say = (id, text) => { heard(id, text); clock.tick(20); };
+  say('a', 'Factory, show FCT-1. Factory, please, could you display card abc2-3?');
+  say('a', 'Factory, show FCT-12. Factory, please, could you display card ABC2-3!');
+  say('a', 'Factory, show FCT-12!');
+  assert.deepEqual(addressed.map((a) => [a.kind, a.target?.card_key]), [['share','FCT-1'], ['share','ABC2-3'], ['share','FCT-12']]);
+  assert.equal(addressed[0].target.slot, addressed[2].target.slot);
+  assert.notEqual(addressed[0].target.slot, addressed[1].target.slot);
+  for (const bad of ['show FCT-', 'show card', 'share FCT-1 and FCT-2', 'show board and FCT-3', 'show FCT-2 then click', 'show ABCDEFGHIJKLM-123']) {
+    say(bad, 'Factory, ' + bad);
+    assert.equal(addressed.at(-1).kind, 'share-clarify', bad);
+  }
+  say('question', 'Factory, what happened to FCT-12?');
+  assert.equal(addressed.at(-1).kind, 'question');
+});
+
+test('card corrections invalidate removed caption slots without disturbing ordinary display questions', () => {
+  const requests = [], invalidated = [];
+  const { heard } = createHearing({ onAddressed: (item) => requests.push(item),
+    onCardCorrection: (slot) => invalidated.push(slot) });
+  const say = (text) => heard({ id: 'one', text, speaker: 'Person', settled: true });
+  say('Factory, show FCT-12. Factory, show FCT-13');
+  const slots = requests.map((r) => r.target.slot);
+  say('Factory, show FCT-12');
+  assert.deepEqual(invalidated, [slots[1]]);
+  say('Someone said that in passing.');
+  assert.deepEqual(invalidated, [slots[1], slots[0]]);
+  say('Factory, show follow-up tasks');
+  assert.equal(requests.at(-1).kind, 'question');
+});

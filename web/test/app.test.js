@@ -1248,3 +1248,10 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
 });
+
+test('card share panel names the approved key, project and repository while running', () => {
+  const { doc, byId } = shareShim();
+  handleCall(doc, { type: 'share-updated', share: { id: 's', view: 'card', state: 'running',
+    project: 'Alpha', repository_id: 2, card_key: 'FCT-12' } });
+  assert.match(byId['share-list'].textContent, /CFactory card FCT-12 in Alpha \(repository #2\)/);
+});

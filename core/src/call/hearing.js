@@ -21,6 +21,15 @@ const SHARE = /^(?=[\s\S]*\b(?:board|screen)\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:
 const INVESTIGATE = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:investigate|find out|look into|open an? terminal\b.*\band\b)/i;
 const STANDUP = /\bstand[ -]?up\b/i;
 const ASK = '^[\\s,.:;-]*(?:please[,\\s]+)?(?:(?:can|could|would|will) you\\s+(?:please\\s+)?)?';
+const DISPLAY = new RegExp(ASK + String.raw`(?:show|display|share|bring\s+up|pull\s+up|put\s+up)\s+`, 'i');
+function cardTarget(text) {
+  const verb = DISPLAY.exec(text);
+  if (!verb && !SHARE.test(text)) return;
+  const rest = text.slice(verb?.[0].length ?? 0);
+  const exact = /^(?:card\s+)?([a-z][a-z0-9]+-\d+)[.!?…]*$/i.exec(rest);
+  if (exact && exact[1].length <= 16) return exact[1].toUpperCase();
+  if (/\bcard\b|\b[a-z][a-z0-9]*-(?:\d|(?=[\s.!?…]|$))|^fct\b|^-\d/i.test(rest)) return null;
+}
 // a note request names what to record; a noun use ("a note-taking card", "blocker count") is not one
 const NOTE = new RegExp(`${ASK}(?:(?:take|make|add)\\s+a\\s+note(?![-\\w])(?:\\s*[:,]|\\s+(?:that|to|of|about)\\b|\\s*$)|note(?![-\\w])|decision(?:\\s*[:,]|\\s+(?:is|was)\\b)|we(?:\\s+have|['’]ve)?\\s+decided\\b|action(?:\\s+item)?\\s+for\\s+\\w|blocker(?:\\s*[:,]|\\s+(?:is|on)\\b))`, 'i');
 // the headline request is the whole utterance
@@ -31,10 +40,16 @@ const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)
 // keep old caption labels for rollback; the bot's own speech never wakes it (#62)
 const SELF_NAMES = Object.freeze(['You', 'Factory (AI)', 'RFactory Bot (AI)', 'RFactory Bot']);
 
-function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNames = SELF_NAMES, notes = false,
+function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCardCorrection, selfNames = SELF_NAMES, notes = false,
   captionsMode = false, recoverCaptionMoves = false }) {
   const blocks = new Map();
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
+
+  function invalidate(slot) {
+    if (!slot.cardKey) return;
+    onCardCorrection?.(slot.identity);
+    delete slot.cardKey;
+  }
 
   function heard({ id, speaker, text, settled = false, source }) {
     if (typeof speaker === 'string') {
@@ -63,8 +78,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
 
     const pattern = captionsMode && source !== 'audio' ? CAPTION_WAKE : WAKE;
     if (new RegExp(pattern).test(text)) {
-      const dispatch = () => {
-        block.timer = null;
+      const dispatch = (correctionsOnly = false) => {
         const wake = new RegExp(pattern);
         let match = wake.exec(block.text);
         let i = 0;
@@ -77,29 +91,39 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
           const slot = block.slots[i] ??= { history: [], moved: false };
-          const kind = LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : 'question';
+          const key = cardTarget(addressed);
+          if (!accepted || slot.cardKey !== key) invalidate(slot);
+          const kind = key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : 'question';
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
-          if (accepted && n && canDispatchMove && !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n))) {
-            slot.history.push(n);
+          const repeated = key ? slot.cardKey === key : slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+          if (!correctionsOnly && accepted && n && canDispatchMove && !repeated) {
+            if (key) {
+              slot.cardKey = key;
+              slot.identity ??= {};
+            } else slot.history.push(n);
             if (move) slot.moved = true;
             const ask = ASK_PROVIDER.exec(addressed);
             const second = SECOND_OPINION.exec(addressed);
             const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : 'openai', text: ask[2] }
               : second ? { secondOpinion: true, text: second[1] } : null;
             onAddressed({
-              kind,
+              kind, ...(key ? { target: { view: 'card', card_key: key, slot: slot.identity } } : {}),
               text: addressed, speaker: block.speaker, id, ...(providerRequest ? { providerRequest } : {}),
             });
           }
           i++;
           match = next;
         }
+        block.slots.slice(i).forEach(invalidate);
       };
       if (settled) dispatch();
-      else block.timer = clock.setTimeout(dispatch, quietMs);
-    }
+      else {
+        if (block.slots.some((slot) => slot.cardKey)) dispatch(true);
+        block.timer = clock.setTimeout(dispatch, quietMs);
+      }
+    } else block.slots.forEach(invalidate);
     blocks.set(id, block);
   }
 

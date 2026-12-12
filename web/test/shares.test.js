@@ -28,9 +28,9 @@ function setup(options = {}) {
     closeView: async (...args) => { calls.push(['closeView', ...args]); return options.closeView ? options.closeView(...args) : 'closed'; },
     destroy: async (...args) => { calls.push(['destroy', ...args]); } };
   const redactor = makeRedactor([KEY]);
-  const record = { append: async (item) => { entries.push(redactor.logSafe(item)); }, unfinishedShares: () => options.unfinishedShares || [] };
+  const record = { append: async (item) => { await options.append?.(item); entries.push(redactor.logSafe(item)); }, unfinishedShares: () => options.unfinishedShares || [] };
   const board = options.board || (async () => ({ project: 'Factory', at: new Date(clock.now()).toISOString(), cards: [{ title: BOARD_MARKER }] }));
-  const manager = createShareManager({ board, record, redactor, clock, scope: { shares_enabled: true, name: 'Factory' },
+  const manager = createShareManager({ board, record, redactor, clock, scope: { shares_enabled: true, name: 'Factory', ...options.scope }, source: options.source, rebind: options.rebind,
     approvers: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,member@example.com', RFACTORY_APPROVERS: 'owner@example.com' }), enabled: true });
   manager.subscribe((value) => events.push(value));
   return { manager, clock, desktop, calls, entries, events, emit: (...args) => event?.(...args) };
@@ -391,4 +391,220 @@ test('a project share interrupted by a restart is recorded stopped with its targ
 test('without a binding the share payload has no target keys', async () => {
   const f = setup(); const p = await ready(f);
   assert.equal(Object.hasOwn(p, 'project_id') || Object.hasOwn(p, 'repository_ids'), false);
+});
+
+async function cardCall(options = {}) {
+  const live = { binding, ids: [] };
+  const view = {
+    resolveShareCard: async (key) => ({ card_key: key, repository_id: 2 }),
+    cardView: async (key, repository_id, project) => ({ project, repository_id, at: '2026-11-17T12:00:00.000Z',
+      card: { key, title: 'only-on-screen', column: 'ready', priority: null, tier: null, stages: { plan: 'none', code: 'none', test: 'none' } } }),
+    ...options.view,
+  };
+  const f = setup({ scope: { card_shares_enabled: true, source: { repository_id: 2 } }, source: view,
+    rebind: async (id) => { live.ids.push(id); return live.binding; }, ...options });
+  await f.manager.recover();
+  await f.manager.startCall(1, { desktop: f.desktop, ...(options.legacy ? {} : { binding, view }) });
+  const request = (card_key, slot) => f.manager.request({ view: 'card', card_key, slot }, 'Caller');
+  const propose = async (key) => { const r = await request(key); assert.equal(r.share?.view, 'card'); return r.share; };
+  const run = async (key) => {
+    const p = await propose(key); assert.equal((await approve(f, p)).status, 200);
+    await until(() => f.manager.list().running?.id === p.id && f.manager.list().running?.state === 'running');
+    return p;
+  };
+  return { ...f, request, propose, run, live, view };
+}
+
+test('card proposal and reload bind exactly one repository and key; only approval opens the card', async () => {
+  for (const legacy of [false, true]) {
+    const f = await cardCall({ legacy });
+    const p = await f.propose('FCT-12');
+    const { hash, ...payload } = p;
+    assert.equal(hash, require('@rfactory/core/src/actions/allowlist.js').hashPayload(payload));
+    assert.equal(p.repository_id, 2); assert.equal(p.card_key, 'FCT-12');
+    const label = legacy ? 'Factory' : binding.name;
+    assert.equal(p.project, label);
+    if (!legacy) assert.equal(p.project_id, binding.projectId);
+    assert.deepEqual(f.manager.list().pending[0], { ...p, state: 'proposed',
+      approval_text: `Share live CFactory card FCT-12 in ${label} (repository #2), refreshed every 30 seconds.` });
+    assert.deepEqual(f.calls, []);
+    assert.equal((await approve(f, p, 'member@example.com')).status, 403);
+    const yes = approve(f, p);
+    assert.equal((await approve(f, p)).status, 409); await yes;
+    await until(() => f.manager.list().running?.state === 'running');
+    f.clock.advance(30000); await tick();
+    assert.deepEqual(f.calls.map((x) => x[0]), ['openView', 'startShare', 'updateView']);
+    assert.equal(f.calls[0][4], 'card');
+    for (const frame of [f.calls[0][3], f.calls[2][2]]) {
+      assert.deepEqual(frame, await f.view.cardView('FCT-12', 2, label));
+      assert.doesNotMatch(JSON.stringify(frame), /MEMBER-ONLY/);
+    }
+    assert.doesNotMatch(JSON.stringify([f.events, f.manager.list(), f.entries]), /only-on-screen|MEMBER-ONLY/);
+    assert.deepEqual(f.live.ids, legacy ? [] : Array(3).fill(binding.projectId));
+    await f.manager.endCall();
+  }
+});
+
+test('different cards require fresh approval and superseded, mixed, rejected and expired credentials fail', async () => {
+  const f = await cardCall();
+  const a = await f.propose('FCT-12'), b = await f.propose('FCT-13');
+  for (const [id, hash] of [[a.id,a.hash],[a.id,b.hash],[b.id,a.hash]]) {
+    assert.equal((await f.manager.approve(id, 'owner@example.com', hash)).status, 409);
+  }
+  assert.deepEqual(f.calls, []); assert.ok(f.entries.some((e) => e.id === a.id && e.state === 'expired'));
+  await f.manager.reject(b.id, 'owner@example.com', b.hash);
+  assert.equal((await approve(f, b)).status, 409);
+  const c = await f.propose('FCT-13');
+  f.clock.advance(600000); assert.equal((await approve(f, c)).status, 409);
+  assert.deepEqual(f.calls, []); await f.run('FCT-13');
+  assert.equal(f.calls[0][3].card.key, 'FCT-13');
+});
+
+for (const phase of ['proposal','open','refresh']) {
+  test('card membership loss at ' + phase + ' prevents the next frame', async () => {
+    const f = await cardCall();
+    const lost = { ...binding, repositories: [{ id: 1 }] };
+    if (phase === 'proposal') {
+      f.live.binding = lost;
+      assert.equal((await f.request('FCT-12')).status, 409); assert.deepEqual(f.manager.list().pending, []);
+    } else {
+      const p = phase === 'refresh' ? await f.run('FCT-12') : await f.propose('FCT-12');
+      f.live.binding = lost;
+      if (phase === 'refresh') f.clock.advance(30000); else await approve(f, p);
+      await until(() => f.entries.at(-1)?.state === 'failed');
+    }
+    assert.ok(f.live.ids.length && f.live.ids.every((id) => id === binding.projectId));
+    assert.deepEqual(f.calls.map((x) => x[0]), phase === 'refresh' ? ['openView','startShare','stopShare','closeView'] : []);
+  });
+}
+test('card proposals fail closed on failed rebind, project mismatch, missing rebind or a newly added repository', async () => {
+  for (const options of [{ rebind: undefined }, { rebind: () => { throw Error('MEMBER-ONLY'); } },
+    { rebind: () => ({ ...binding, projectId: 'foreign' }) },
+    { rebind: () => ({ ...binding, repositories: [{ id: 9 }] }), view: { resolveShareCard: async (key) => ({ repository_id: 9, card_key: key }) } }]) {
+    const f = await cardCall(options);
+    const r = await f.request('FCT-12');
+    assert.equal(r.status, 409); assert.doesNotMatch(r.text, /MEMBER-ONLY/); assert.deepEqual(f.entries, []);
+  }
+});
+
+test('a card refresh rejects a moved repository without a stale send', async () => {
+  const f = await cardCall(); await f.run('FCT-12');
+  const read = f.view.cardView;
+  f.view.cardView = (key, id, project) => read(key, id + 1, project);
+  f.clock.advance(30000);
+  await until(() => f.entries.at(-1)?.state === 'failed');
+  assert.deepEqual(f.calls.map((x) => x[0]), ['openView','startShare','stopShare','closeView']);
+});
+
+for (const cancel of ['global','old','successor','end','overlap']) {
+  test('card replacement keeps old capture through approval write and confirmed closure: ' + cancel, async () => {
+    const write = deferred(), close = deferred();
+    let paused = false;
+    const f = await cardCall({ append: (item) => {
+      if (item.card_key === 'FCT-13' && item.state === 'approved') { paused = true; return write.promise; }
+    }, closeView: () => close.promise });
+    const a = await f.run('FCT-12'), b = await f.propose('FCT-13');
+    const next = approve(f, b); await until(() => paused);
+    assert.equal(f.manager.list().running.id, a.id);
+    assert.deepEqual(f.calls.map((x) => x[0]), ['openView','startShare']);
+    if (cancel === 'overlap') {
+      const third = await f.request('FCT-14');
+      if (third.status === 202) assert.equal((await approve(f, third.share)).status, 409);
+      else assert.equal(third.status, 409);
+      write.resolve(); await until(() => f.calls.some((x) => x[0] === 'closeView'));
+      assert.equal(f.calls.filter((x) => x[0] === 'openView').length, 1);
+      close.resolve('closed'); assert.equal((await next).status, 200);
+      await until(() => f.manager.list().running?.state === 'running');
+      assert.equal(f.calls.filter((x) => x[0] === 'openView').at(-1)[3].card.key, 'FCT-13');
+    } else {
+      const stopping = cancel === 'end' ? f.manager.endCall() : f.manager.stop('member@example.com',
+        cancel === 'old' ? a.id : cancel === 'successor' ? b.id : undefined);
+      let stopped = false; stopping.then(() => { stopped = true; });
+      await until(() => f.calls.some((x) => x[0] === 'closeView'));
+      assert.equal(stopped, false); close.resolve('closed'); await stopping;
+      write.resolve(); assert.equal((await next).status, 409);
+      assert.equal(f.manager.list().running, null);
+      assert.equal(f.calls.filter((x) => x[0] === 'openView').length, 1);
+    }
+  });
+}
+test('late card lookup and frame completions after Stop or a new call cannot publish or send', async () => {
+  for (const phase of ['lookup', 'open', 'refresh']) {
+    const gate = deferred(); const f = await cardCall();
+    let lookup;
+    if (phase === 'lookup') {
+      f.view.resolveShareCard = () => gate.promise; lookup = f.request('FCT-12');
+      await f.manager.startCall(2, { desktop: f.desktop });
+      gate.resolve({ repository_id: 2, card_key: 'FCT-12' });
+      assert.equal((await lookup).status, 409);
+    } else {
+      const frame = await f.view.cardView('FCT-12', 2, binding.name);
+      if (phase === 'refresh') await f.run('FCT-12');
+      f.view.cardView = () => gate.promise;
+      if (phase === 'open') await approve(f, await f.propose('FCT-12')); else f.clock.advance(30000);
+      await tick(); await f.manager.stop('member@example.com'); gate.resolve(frame); await tick();
+    }
+    assert.deepEqual(f.manager.list().pending, []);
+    assert.equal(f.calls.filter((x) => x[0] === 'openView').length, phase === 'refresh' ? 1 : 0);
+    assert.ok(!f.calls.some((x) => x[0] === 'updateView'));
+  }
+});
+
+test('a card lookup spanning another proposal and rejection cannot reclaim the empty slot', async () => {
+  const gate = deferred(), f = await cardCall();
+  const resolve = f.view.resolveShareCard;
+  f.view.resolveShareCard = (key) => key === 'FCT-12' ? gate.promise : resolve(key);
+  const stale = f.request('FCT-12'), winner = await f.propose('FCT-13');
+  await f.manager.reject(winner.id, 'owner@example.com', winner.hash);
+  gate.resolve({ card_key: 'FCT-12', repository_id: 2 });
+  assert.equal((await stale).status, 409);
+  assert.deepEqual(f.manager.list().pending, []);
+});
+
+test('a failed close blocks the replacement and tears down the old desktop', async () => {
+  const f = await cardCall({ closeView: () => 'timeout' });
+  await f.run('FCT-12');
+  assert.equal((await approve(f, await f.propose('FCT-13'))).status, 409);
+  assert.deepEqual(f.calls.map((x) => x[0]), ['openView', 'startShare', 'stopShare', 'closeView', 'closeView', 'destroy']);
+  assert.equal(f.manager.list().running, null);
+});
+
+test('desktop loss during the card proposal write invalidates the pending approval', async () => {
+  const gate = deferred();
+  let writing = false;
+  const f = await cardCall({ append: (row) => {
+    if (row.state === 'proposed') { writing = true; return gate.promise; }
+  } });
+  const asked = f.request('FCT-12');
+  await until(() => writing); f.emit({ type: 'desktop-gone' }); gate.resolve();
+  assert.equal((await asked).status, 409);
+  assert.deepEqual(f.manager.list().pending, []);
+  assert.ok(!f.events.some((e) => e.type === 'share-pending'));
+});
+
+test('a normalized project label is identical even if truncation cuts a redaction placeholder', async () => {
+  const f = await cardCall();
+  // Redacting this label a second time would expand the cut placeholder back to "[redacted]".
+  const prefix = '😀'.repeat(71) + 'token=';
+  const project = prefix + '[re';
+  await f.manager.startCall(2, { desktop: f.desktop, view: f.view, binding: { ...binding, name: prefix + KEY } });
+  const p = await f.propose('FCT-12');
+  assert.equal(p.project, project); assert.equal(f.manager.list().pending[0].project, project);
+  assert.equal(f.events.at(-1).share.project, project);
+  assert.equal(f.events.at(-1).share.approval_text, `Share live CFactory card FCT-12 in ${project} (repository #2), refreshed every 30 seconds.`);
+  await approve(f, p); await until(() => f.manager.list().running?.state === 'running');
+  assert.equal(f.calls[0][3].project, project);
+});
+
+test('the card off switch precedes reads and every other manager request check', async () => {
+  for (const flag of [undefined, false]) {
+    let reads = 0;
+    const f = setup({ scope: flag === undefined ? {} : { card_shares_enabled: flag },
+      source: { resolveShareCard: () => { reads++; } }, rebind: () => { reads++; } });
+    const ask = () => f.manager.request({ view: 'card', card_key: 'FCT-12' }, 'Caller');
+    assert.equal((await ask()).status, 403);
+    await f.manager.startCall(1, { desktop: f.desktop });
+    assert.equal((await ask()).status, 403);
+    assert.equal(reads, 0); assert.deepEqual([f.entries, f.calls], [[], []]);
+  }
 });

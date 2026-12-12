@@ -89,15 +89,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (call && callCount === event.action.generation && !call.stopping) queueSpeech(call, event.action.text);
     } else emit(outgoing(event));
   });
-  const failed = (reason) => `I can't share the board right now: ${reason}.`;
+  const shareName = (s) => s.view === 'card' ? `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})` : 'the board';
   if (shares) shares.subscribe((event) => {
     if (foreign(event)) return;
     emit(outgoing(event));
     const c = call;
     if (!c || c.stopping || !c.shares.has(event.share.id)) return; // spoken only in the call that asked
     const { state, reason } = event.share;
-    if (event.type === 'share-unavailable') queueSpeech(c, failed(reason));
-    else if (state === 'running' && !c.announced.has(event.share.id)) { c.announced.add(event.share.id); queueSpeech(c, 'Sharing the board.'); } // once: refreshes also say running (review P2)
+    if (event.type === 'share-unavailable') queueSpeech(c, `I can't share ${shareName(event.share)} right now: ${reason}.`);
+    else if (state === 'running' && !c.announced.has(event.share.id)) { c.announced.add(event.share.id); queueSpeech(c, `Sharing ${shareName(event.share)}.`); } // once: refreshes also say running (review P2)
     else if (state === 'stopped' && reason !== 'restart') queueSpeech(c, 'Stopped sharing.');
   });
   // server-written sentences for an investigation's states; the result of a completed one arrives as its own event
@@ -233,6 +233,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.waiters.clear();
     c.stopping = (async () => {
       log(`stopping: ${reason}`);
+      const endingShares = shares && (async () => {
+        try { await shares.endCall(); }
+        catch (error) { logFor(c, `shares end failed: ${error.message}`); }
+      })();
       if (actions) await Promise.resolve().then(() => actions.endCall()).catch((error) => logFor(c, `actions end failed: ${error.message}`));
       if (c.meetingId) {
         try { meetings.finish(c.meetingId, meetingOutcomes()); }
@@ -241,7 +245,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       notes?.endCall(); // after the proposals expired above, so their notes hear it
       // not awaited: a slow CFactory must not keep the bot in the call; the manager holds its slot until the stop is confirmed
       if (investigations) Promise.resolve().then(() => investigations.endCall()).catch((error) => logFor(c, `investigations end failed: ${error.message}`));
-      if (shares) await Promise.resolve().then(() => shares.endCall()).catch((error) => logFor(c, `shares end failed: ${error.message}`));
+      if (endingShares) await endingShares;
       send(c, { type: 'leave' });
       let timer = clock.setTimeout(() => killGroup(c, 'SIGTERM'), 10000);
       let force = clock.setTimeout(() => killGroup(c, 'SIGKILL'), 15000);
@@ -609,15 +613,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   async function requestShare(c, item, generation) {
     let result;
-    try { result = shares ? await shares.request(item.text, item.speaker) : { status: 403, text: 'Sharing is turned off here.' }; }
+    try { result = shares ? await shares.request(item.target ?? item.text, item.speaker) : { status: 403, text: 'Sharing is turned off here.' }; }
     catch (error) {
       if (c.generation === generation && !c.stopping) log(`share failed: ${error.message}`);
       result = { status: 500, text: "Sorry, I can't do that right now." };
     }
-    if (c.generation !== generation || c.stopping) return;
+    if (c.generation !== generation || c.stopping || result.superseded) return;
     if (result.share) c.shares.add(result.share.id);
-    if (result.status === 403 || result.text.startsWith("I can't share the board right now: ")) {
-      emit({ type: 'share-unavailable', share: { reason: result.text.replace(/^I can't share the board right now: /, '').replace(/\.$/, '') } });
+    if (result.status === 403 || result.text.startsWith("I can't share the board right now: ") || item.target?.view === 'card' && result.status !== 202) {
+      emit({ type: 'share-unavailable', share: { ...(item.target?.view === 'card' ? { view: 'card' } : {}), reason: result.text.replace(/^I can't share (?:the board|a card) right now: /, '').replace(/\.$/, '') } });
     }
     await queueSpeech(c, result.text, generation);
   }
@@ -639,13 +643,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.working = true;
     const question = c.queue.shift();
     c.runningBatch = question.batch;
+    c.workingShareSlot = question.target?.slot;
     const generation = c.generation;
     if (question.requester) typedResult(c, question, generation, 'working');
-    (question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+    (question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
       if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
       else logFor(c, `answer failed: ${error.message}`);
     }).finally(() => {
       c.working = false;
+      c.workingShareSlot = undefined;
       drain(c);
     });
   }
@@ -653,7 +659,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   function addressed(c, item) {
     if (c.stopping) return;
     const question = { ...item, id: redactor.toModel(item.id), text: redactor.toModel(item.text), speaker: redactor.toModel(item.speaker) };
-    question.desktop = !!desktop && !['share', 'investigate', 'note', 'notes'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
+    question.desktop = !!desktop && !['share', 'share-clarify', 'investigate', 'note', 'notes'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
     if (question.desktop) question.kind = 'action';
     // no write path here: 1b behaviour
     if (question.kind === 'action' && !actions && !question.desktop) question.kind = 'question';
@@ -665,6 +671,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     }
     question.batch = c.batch;
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });
+    if (question.target?.view === 'card' && c.workingShareSlot === question.target.slot) {
+      // Resolve immediately: a corrected caption can supersede a read still in flight.
+      void requestShare(c, question, c.generation).catch(() => {});
+      return;
+    }
     if (question.kind === 'leave') {
       c.lookupTurn?.controller.abort();
       c.generation++;
@@ -881,7 +892,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
     child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
     try {
-      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
+      c.hearing = createHearing({ onCardCorrection: (slot) => {
+        c.queue = c.queue.filter((item) => item.target?.slot !== slot);
+        shares?.invalidateCard?.(slot);
+      }, quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
         selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;

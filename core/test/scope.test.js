@@ -700,3 +700,20 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
 });
+
+test('card_shares_enabled is optional, boolean and requires both board switches', () => {
+  const f = fixture();
+  try {
+    f.scope.card_shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    f.scope.shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    const env = { RFACTORY_SHARES: 'on' };
+    for (const flag of [false, true]) {
+      f.scope.card_shares_enabled = flag;
+      assert.equal(f.load([], env).card_shares_enabled, flag);
+    }
+    f.scope.card_shares_enabled = 'on';
+    assert.throws(() => f.load([], env), /card-shares/);
+  } finally { f.cleanup(); }
+});

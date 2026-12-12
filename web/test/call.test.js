@@ -2375,3 +2375,113 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   await stopping;
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });
+
+async function cardMeeting(t, flag, resolver) {
+  const { createShareManager } = require('../shares.js');
+  const { createCfactorySource } = require('../../core/src/sources/cfactory.js');
+  const rows = [{ card_key: 'FCT-12', repository_id: 2, status: 'ready', title: 'Fix build', description: 'MEMBER-ONLY' },
+    { card_key: 'FCT-1', repository_id: 2, status: 'done', title: 'NEIGHBOUR' }];
+  const secret = 'cfk_abcdefghijklmnopqrstuvwx';
+  const name = '😀'.repeat(75) + secret + 'tail';
+  const binding = { ...bindingFor(name, [2]), projectId: 'full-project-' + 'a'.repeat(100) };
+  const reads = [], binds = [], sent = [], opened = [], entries = [];
+  const client = { async callTool({ name }) {
+    reads.push(name);
+    const data = name === 'cfactory_list_cards' ? { cards: rows } : { repositories: [{ id: 2, project: 'o/r2' }], default_repository_id: 2 };
+    return { content: [{ text: JSON.stringify(data) }] };
+  } };
+  const redactor = makeRedactor([secret]);
+  const view = createCfactorySource({ client, repositoryId: 2, redactor }).forRepositories([2], { name });
+  if (resolver) view.resolveShareCard = resolver;
+  const clock = fakeClock();
+  const shares = createShareManager({ scope: { shares_enabled: true, ...(flag === undefined ? {} : { card_shares_enabled: flag }) },
+    enabled: true, approvers: { has: () => true }, clock, redactor,
+    record: { append: async (row) => entries.push(row), unfinishedShares: () => [] },
+    rebind: async (id) => { binds.push(id); return binding; } });
+  await shares.recover();
+  const runner = { list: async () => ({ status: 200, body: { desktops: [{ desktop_id: 'd1', nonce: 'chrome', sharing: true }] } }),
+    call: async (route, body) => { sent.push([route, body]); return { status: 200, body: { ok: true } }; } };
+  const start = shares.startCall;
+  shares.startCall = (generation, options) => {
+    const open = options.desktop.openView;
+    options.desktop.openView = (...args) => { opened.push(args); return open(...args); };
+    return start(generation, options);
+  };
+  const f = setup({ extra: { runner, shares } });
+  t.after(async () => { try { await endCall(f); } finally { f.restore(); } });
+  await f.manager.start('link', { binding, view });
+  return { ...f, shares, rows, reads, binds, binding, opened, sent, entries, shareClock: clock };
+}
+
+test('card share travels from hearing to the exact approved guest frame and tagged refresh', async (t) => {
+  const at = '2026-12-12T12:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
+  const f = await cardMeeting(t, true);
+  const id = '00000000-0000-4000-8000-000000000012', nonce = '00000000-0000-4000-8000-000000000013';
+  const issued = [id, nonce];
+  t.mock.method(require('node:crypto'), 'randomUUID', () => issued.shift());
+  await f.heard('a', 'Factory, show FCT-12');
+  const [p] = f.shares.list().pending;
+  assert.equal(p?.view, 'card'); assert.deepEqual(f.sent, []);
+  const project = '😀'.repeat(75) + '[reda';
+  assert.equal(p.project, project);
+  assert.equal(p.approval_text, `Share live CFactory card FCT-12 in ${project} (repository #2), refreshed every 30 seconds.`);
+  const frame = { project, repository_id: 2, at, card: { key: 'FCT-12', title: 'Fix build', column: 'ready', priority: null, tier: null,
+    stages: { plan: 'none', code: 'none', test: 'none' } } };
+  await f.shares.approve(p.id, 'owner', p.hash); await flush();
+  assert.equal(f.opened.length, 1);
+  assert.equal(p.id, id);
+  assert.deepEqual(f.opened, [[id, nonce, frame, 'card']]);
+  const expected = { desktop_id: 'd1', share_id: p.id, view: 'card', data: frame };
+  assert.deepEqual(f.sent[0], ['view-open', { ...expected, nonce: 'chrome' }]);
+  f.rows[0].title = 'Updated build';
+  f.shareClock.tick(30000); await flush();
+  assert.deepEqual(f.sent.at(-1), ['view-data', { ...expected, data: { ...frame, card: { ...frame.card, title: 'Updated build' } } }]);
+  assert.deepEqual(f.binds, Array(3).fill(f.binding.projectId));
+  assert.doesNotMatch(JSON.stringify(f.sent), /MEMBER-ONLY|NEIGHBOUR/);
+  assert.doesNotMatch(JSON.stringify([f.entries, f.events.filter((e) => e.type.startsWith('share-'))]), /MEMBER-ONLY|NEIGHBOUR|Fix build|Updated build/);
+});
+
+for (const flag of [undefined, false]) test('card share off at call boundary preserves board and log: ' + flag, async (t) => {
+  const f = await cardMeeting(t, flag);
+  await f.heard('a', 'Factory, show FCT-12');
+  assert.ok(f.events.some((e) => e.type === 'share-unavailable' && /turned off/.test(e.share.reason)));
+  assert.deepEqual([f.reads, f.binds, f.entries, f.sent], [[],[],[],[]]);
+  await finishSpeech(f);
+  await f.heard('b', 'Factory, show the board');
+  const [p] = f.shares.list().pending; assert.equal(p.view, 'board');
+  await f.shares.approve(p.id, 'owner', p.hash); await flush();
+  await f.shares.stop('owner');
+  assert.equal((await f.shares.openFor('owner', { view: 'log', provider: async () => ({
+    at: '2026-12-12T00:00:00Z', repo: 'o/r2', sha: 'a'.repeat(40), lines: ['ok'] }) })).status, 200);
+  await flush();
+  assert.deepEqual(f.opened.map((args) => args[3]), ['board','log']);
+});
+
+for (const revision of ['published','old-last','unavailable']) test('card caption correction: ' + revision, async (t) => {
+  const old = deferred(), next = deferred(), keys = [];
+  const f = await cardMeeting(t, true, async (key) => {
+    keys.push(key);
+    if (key === 'FCT-1' && revision === 'old-last') await old.promise;
+    if (key === 'FCT-12') { await next.promise; if (revision === 'unavailable') throw Error('unavailable'); }
+    return { card_key: key, repository_id: 2 };
+  });
+  await f.heard('one', 'Factory, show FCT-1');
+  const first = f.shares.list().pending[0];
+  if (revision !== 'old-last') assert.equal(first?.card_key, 'FCT-1');
+  // The old ID must already be invalid while the revised caption is settling.
+  f.children[0].output({ type: 'heard', id: 'one', speaker: 'Person', text: 'Factory, show FCT-12', final: true });
+  if (first) assert.equal((await f.shares.approve(first.id, 'owner', first.hash)).status, 409);
+  f.clock.tick(1500); await flush();
+  next.resolve(); await flush(); old.resolve(); await flush();
+  await f.heard('one', 'Factory, show FCT-12!');
+  assert.deepEqual(keys, ['FCT-1','FCT-12']);
+  const pending = f.shares.list().pending;
+  if (revision === 'unavailable') assert.deepEqual(pending, []);
+  else {
+    assert.deepEqual(pending.map((p) => p.card_key), ['FCT-12']);
+    const p = pending[0];
+    assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 200);
+    assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 409);
+  }
+});

@@ -1860,3 +1860,29 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });
+
+test('composed card shares use the scoped source and rebind; a foreign page cannot approve the tuple', async (t) => {
+  const roles = rolesFor(ME, ME);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binding = { projectId: ALPHA, name: 'Alpha', repositories: [{ id: 2 }] };
+  const ids = [];
+  const source = { resolveShareCard: async (key) => ({ repository_id: 2, card_key: key }) };
+  const { shares } = await require('../server.js').composeWrites({ scope: { shares_enabled: true, card_shares_enabled: true,
+    name: 'Factory', source: { repository_id: 2 } }, dir, roles, redactor: makeRedactor([]), source,
+    rebind: async (id) => { ids.push(id); return binding; } });
+  const desktop = { onEvent() {} };
+  await shares.startCall(1, { desktop });
+  const ask = () => shares.request({ view: 'card', card_key: 'FCT-12' }, 'Caller');
+  assert.equal((await ask()).share?.view, 'card');
+  await shares.startCall(2, { desktop, binding, view: source });
+  const { share } = await ask();
+  assert.deepEqual(ids, [ALPHA]);
+  const a = await projectApp(t, { roles, shares });
+  const origin = new URL((await a.get('/api/config')).url).origin;
+  const result = await a.reply(`/api/shares/${share.id}/approve?project=${BETA}`, {
+    ...posting({ hash: share.hash }), headers: { 'x-rfactory-action': '1', origin } });
+  assert.deepEqual(result, [409, { error: 'not-this-project' }]);
+  assert.equal(shares.list().pending[0].id, share.id);
+  await shares.endCall();
+});
