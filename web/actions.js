@@ -11,7 +11,7 @@ const LIFETIME = 10 * 60 * 1000;
 const FINAL = new Set(['done', 'done (started)', 'done, start failed', 'already done', 'failed', 'uncertain']);
 const reply = (status, text, action) => ({ status, text, ...(action ? { action } : {}) });
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind }) {
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, jiraFor = () => null, displayName = () => null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
@@ -31,7 +31,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     entry.state = state;
     if (entry.timer) (clock.clearTimeout || clearTimeout)(entry.timer);
     pending.delete(entry.payload.id);
-    const item = safe({ ...entry.payload, hash: entry.hash, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
+    const item = safe({ ...entry.payload, hash: entry.hash, ...entry.decision, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
     await record.append(item);
     history.push(item);
     emit('action-updated', item, entry.generation);
@@ -95,9 +95,6 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       return { ...reply(409, 'The stage results contradict this.'), contradicted: true,
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
-    for (const entry of [...pending.values()]) if (!live(entry)) await expire(entry);
-    if (callGeneration !== generation) return reply(409, 'The call has ended.');
-    if (pending.size >= PENDING_LIMIT) return reply(409, 'There are already five actions waiting for approval.');
     const effects = deriveEffects(action, args, before);
     const proposed_at = new Date(now()).toISOString();
     const safeArgs = structuredClone(args);
@@ -109,13 +106,73 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
       ...(proof ? { evidence: Object.freeze({ ...proof, stages: Object.freeze(proof.stages.map((stage) => Object.freeze(stage))) }) } : {}),
       expires_at: new Date(now() + LIFETIME).toISOString() });
+    return enqueue(payload, callGeneration, { ...(!repositories && target?.projectId ? { project_id: target.projectId } : {}),
+      quiet, view: source, binding: target?.binding });
+  }
+
+  function jiraProject(projectId) {
+    if (!enabled || !scope.writes_enabled || !scope.notes_enabled || !projectId ||
+        callTarget?.binding?.projectId !== projectId || !callTarget.binding.writable) return null;
+    return jiraFor(projectId);
+  }
+
+  const cleanText = value => typeof value === 'string' && !!value.trim() &&
+    !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !/[^\s@]+@[^\s@]+/u.test(value) && safe(value) === value;
+
+  async function submitJira(operation, note, email, { setId, projectId, generation: callGeneration, current }) {
+    const jira = jiraProject(projectId);
+    const refused = () => reply(409, 'This note cannot be proposed to Jira.');
+    if (!jira || !roles.has(email, 'approver') || !current() || callGeneration !== generation ||
+        note.redacted || !cleanText(note.text) || note.text.includes('[redacted]')) return refused();
+    const { destination } = jira;
+    const reviewedDestination = canonical(destination);
+    const args = { ...destination };
+    if (operation === 'create') {
+      if (note.kind !== 'action' || [...note.text].length > 200) return refused();
+      args.summary = note.text;
+    } else if (operation === 'transition') {
+      const match = /^([A-Z][A-Z0-9_]{1,19}-[1-9]\d*) (?:is )?done[.!]?$/i.exec(note.text.trim());
+      const key = match?.[1];
+      if (!key || !key.startsWith(destination.project + '-') || [...note.cards, ...note.unknown_cards].some(k => k !== key)) return refused();
+      let issue;
+      try { issue = await jira.resolve(key); } catch { return refused(); }
+      if (!issue || !Object.values(issue).every(cleanText)) return refused();
+      Object.assign(args, issue);
+    } else return refused();
+    const effects = Object.freeze({ stages: Object.freeze([]), startsWork: false, github: false, jira: true,
+      text: operation === 'create' ? `Create a Jira issue in ${args.project}.` : `Transition ${args.key} to ${args.destination_status}.` });
+    const payload = Object.freeze({ id: randomUUID(), action: 'jira_' + operation, operation,
+      args: Object.freeze(args), effects, project_id: projectId, note_id: note.id, set_id: setId,
+      generation: callGeneration, attribution_prefix: 'Approved in RFactory by ',
+      attribution_placement: operation === 'create' ? 'description' : 'comment', proposed_by: email,
+      proposed_at: new Date(now()).toISOString(), expires_at: new Date(now() + LIFETIME).toISOString() });
+    const stillBound = () => current() && canonical(jiraProject(projectId)?.destination) === reviewedDestination;
+    return enqueue(payload, callGeneration, { current: stillBound });
+  }
+
+  function preview(entry, email) {
+    if (!entry.payload.operation) return { hash: entry.hash };
+    if (!email || !roles.has(email, 'approver')) return { hash: null };
+    const name = displayName(email.toLowerCase());
+    if (!cleanText(name)) return { hash: null };
+    const attribution = entry.payload.attribution_prefix + name;
+    if (safe(attribution) !== attribution) return { hash: null };
+    return { attribution, hash: hashPayload({ proposal: entry.hash, email: email.toLowerCase(), attribution }) };
+  }
+
+  async function enqueue(payload, callGeneration, context) {
+    for (const entry of [...pending.values()]) if (!live(entry)) await expire(entry);
+    if (callGeneration !== generation) return reply(409, 'The call has ended.');
+    if (pending.size >= PENDING_LIMIT) return reply(409, 'There are already five actions waiting for approval.');
+    if (context.current && !context.current()) return reply(409, 'The note has changed.');
     const hash = hashPayload(payload);
-    const entry = { payload, hash, state: 'pending', generation: callGeneration,
-      ...(!repositories && target?.projectId ? { project_id: target.projectId } : {}), budget, quiet, view: source, binding: target?.binding };
+    const entry = { payload, hash, state: 'recording', generation: callGeneration, budget, ...context };
+    const { effects } = payload;
     pending.set(payload.id, entry);
     try { await record.append({ ...payload, hash, state: 'proposed', ...(entry.project_id ? { project_id: entry.project_id } : {}) }); }
     catch { pending.delete(payload.id); return reply(500, 'The action could not be recorded.'); }
-    if (callGeneration !== generation) { await expire(entry); return reply(409, 'The call has ended.'); }
+    entry.state = 'pending';
+    if (callGeneration !== generation || (context.current && !context.current())) { await expire(entry); return reply(409, 'The call has ended.'); }
     entry.timer = (clock.setTimeout || setTimeout)(() => { expire(entry).catch(() => {}); }, Math.max(0, Date.parse(payload.expires_at) - now()));
     entry.timer.unref?.();
     emit('action-pending', { ...payload, hash, state: 'pending', description: description(payload, effects, entry.binding),
@@ -127,7 +184,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (!recovered) return reply(503, 'Actions are recovering.');
     if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
     const entry = pending.get(id);
-    if (!entry || entry.hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
+    if (!entry || typeof hash !== 'string' || preview(entry, email).hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
     const reserved = entry.payload.effects.stages.length;
     if (entry.budget.used + reserved > LIMIT) return reply(409, 'The call has reached its work limit.');
@@ -135,7 +192,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     entry.state = 'executing';
     pending.delete(id);
     entry.budget.used += reserved;
-    const base = { ...entry.payload, hash, approved_by: String(email).toLowerCase(),
+    const jiraOperation = entry.payload.operation;
+    if (jiraOperation) entry.decision = { decision_hash: hash, attribution: preview(entry, email).attribution };
+    const base = { ...entry.payload, hash: entry.hash, ...entry.decision, approved_by: String(email).toLowerCase(),
       ...(entry.project_id ? { project_id: entry.project_id } : {}) };
     try {
       await record.append({ ...base, state: 'approved' });
@@ -143,12 +202,32 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     } catch {
       entry.budget.used -= reserved;
       entry.state = 'failed';
+      emit('action-updated', { id, state: 'failed', project_id: entry.payload.project_id }, entry.generation);
       return reply(500, 'The action could not be recorded.');
     }
 
     let state;
     try {
       if (!enabled || !scope.writes_enabled || !live(entry)) state = 'expired';
+      if (jiraOperation) {
+        const { project_id, args } = entry.payload;
+        let fresh;
+        try { fresh = await rebind(project_id); } catch { /* refuse unavailable project */ }
+        const jira = jiraProject(project_id);
+        const isLive = () => live(entry) && entry.current() && roles.has(email, 'approver') && preview(entry, email).hash === hash;
+        let result = { outcome: 'refused' };
+        if (fresh?.projectId === project_id && fresh.writable && isLive()) {
+          const name = entry.decision.attribution.slice(entry.payload.attribution_prefix.length);
+          try { result = await jira.apply(jiraOperation, args, { displayName: name, isLive }); }
+          catch { result = { outcome: 'uncertain' }; }
+        }
+        const outcome = ['done', 'failed', 'refused'].includes(result?.outcome) ? result.outcome : 'uncertain';
+        const item = await finish(entry, outcome, { approved_by: base.approved_by,
+          ...(outcome === 'done' ? { issue_key: result.key, issue_id: result.id } : {}) });
+        const text = outcome === 'done' ? `Updated Jira issue ${item.issue_key}.` : `Jira action ${outcome}.`;
+        emit('action-result', { generation: entry.generation, text }, entry.generation);
+        return reply(outcome === 'refused' ? 409 : 200, text, item);
+      }
       let repository;
       if (!state && entry.binding) {
         try {
@@ -213,14 +292,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (!recovered) return reply(503, 'Actions are recovering.');
     if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
     const entry = pending.get(id);
-    if (!entry || entry.hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
+    if (!entry || typeof hash !== 'string' || preview(entry, email).hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
+    if (entry.payload.operation) entry.decision = { decision_hash: hash, attribution: preview(entry, email).attribution };
     await finish(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
     return reply(200, 'Action rejected.');
   }
 
-  function list(includeExpired = false) {
-    return { pending: [...pending.values()].filter((entry) => includeExpired || live(entry)).map((entry) => safe({ ...entry.payload, hash: entry.hash, state: entry.state,
+  function list(includeExpired = false, email) {
+    return { pending: [...pending.values()].filter((entry) => entry.state === 'pending' && (includeExpired || live(entry))).map((entry) => safe({ ...entry.payload, ...preview(entry, email), state: entry.state,
       description: description(entry.payload, entry.payload.effects, entry.binding),
       ...(entry.project_id ? { project_id: entry.project_id } : {}) })), history: history.map(safe) };
   }
@@ -253,7 +333,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     recovered = true;
   }
 
-  return { request, submit, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  return { request, submit, submitJira, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }
 

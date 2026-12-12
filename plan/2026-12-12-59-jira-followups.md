@@ -89,7 +89,7 @@ Remove the Jira write binding and revoke the write account’s API token. Restor
 
 ## Deviations
 
-None yet.
+- Step 3 (Codex): the proxy gives only a trusted email, so approver display names for the Jira line come from a server-owned `RFACTORY_APPROVER_DISPLAY_NAMES` JSON map keyed by lowercase email. A missing or unsafe name blocks the Jira approval (fail closed). Step 4/5 docs must cover the variable.
 
 ## Evidence
 

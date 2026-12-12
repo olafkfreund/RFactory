@@ -1860,3 +1860,103 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });
+
+test('Jira note routes resolve a bound transition and dispatch only the reviewed decision', async t => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(24), { mode: 0o600 });
+  const cloud_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const write = { project: 'RFT', issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const scope = { ...scope52, notes_enabled: true, writes_enabled: true,
+    source: { ...scope52.source, write_key_file: writeKey },
+    projects: { allow: [{ id: ALPHA, jira_read: { cloud_id, projects: ['RFT'], email: 'read@example.test' }, jira_write: write }] } };
+  const assignedRoles = rolesFor(ME + ',second@example.test,member@example.test', ME + ',second@example.test');
+  let revoked = false;
+  const roles = { has: (email, role) => !(revoked && role === 'approver') && assignedRoles.has(email, role) };
+  const binding = { projectId: ALPHA, writable: true, repositories: [] };
+  const trace = [];
+  const issue = { key: 'RFT-9', id: '100', fields: { project: { key: 'RFT' }, status: { name: 'Ready', id: '7' },
+    updated: '2026-12-12T01:00:00Z' }, transitions: [{ id: '2', name: 'Complete', to: { id: '3', name: 'Done' } }] };
+  const names = { [ME]: 'Olivia', 'second@example.test': 'Sam' };
+  let gatesOpen = true;
+  let beforePost = () => {};
+  const { actions, notes, record } = await composeWrites({ scope, roles, dir, rebind: async () => binding,
+    source, brain: { note() {} }, redactor: makeRedactor([]), approverNames: names, jiraGatesOpen: () => gatesOpen,
+    jiraWriteBindings: { [ALPHA]: { cloud_id, ...write, email: 'write@example.test', token: 'writer-synthetic' } },
+    jiraTokens: { [ALPHA]: 'reader-synthetic' }, fetch: async (url, options) => {
+      trace.push({ path: url.pathname, ...options });
+      if (options.method === 'POST') return new Response(null, { status: 204 });
+      if (url.pathname.endsWith('/transitions')) { beforePost(); return Response.json({ transitions: issue.transitions }); }
+      return Response.json(issue);
+    } });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  await actions.startCall(1, { binding });
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  const propose = async (text, body = { what: 'jira', operation: 'transition' }, kind = 'decision') => {
+    notes.note({ kind, text }, { generation: 1 });
+    const set = notes.list(ME, ALPHA).sets[0];
+    return get(`/api/notes/${set.id}/${set.notes.at(-1).id}/propose?project=${ALPHA}`, { body });
+  };
+  for (const text of ['RFX-9 is done', 'RFT-9 might be done', 'RFT-9 and RFT-8 are done']) assert.equal((await propose(text)).status, 409);
+  for (const text of ['Ask user@example.test', 'A'.repeat(201)]) {
+    assert.equal((await propose(text, { what: 'jira', operation: 'create' }, 'action')).status, 409);
+  }
+  assert.equal((await propose('RFT-9 is done', { what: 'jira', operation: 'transition', displayName: 'Fake' })).status, 400);
+  assert.equal((await propose('RFT-9 is done', { what: 'close', operation: 'transition' })).status, 400);
+  assert.equal(trace.length, 0);
+  const pending = async (email = ME) => (await (await get('/api/actions?project=' + ALPHA, { method: 'GET', email })).json()).pending[0];
+  assert.equal((await propose('RFT-9 is done.')).status, 202);
+  const first = await pending();
+  const approve = (item, body = { hash: item.hash }, email = ME) => get(`/api/actions/${item.id}/approve?project=${ALPHA}`, { body, email });
+  assert.equal(first.args.status, 'Ready');
+  assert.equal(first.args.destination_status, 'Done');
+  assert.equal(first.args.transition, 'Complete');
+  assert.equal(trace.length, 1);
+  assert.equal(trace[0].headers.Authorization, 'Basic ' + Buffer.from('read@example.test:reader-synthetic').toString('base64'));
+  const other = await pending('second@example.test');
+  assert.notEqual(first.hash, other.hash);
+  assert.equal((await pending('member@example.test')).hash, null);
+  assert.equal((await approve(first, { hash: first.hash }, 'member@example.test')).status, 403);
+  assert.equal((await approve(first, { hash: other.hash })).status, 409);
+  assert.equal((await approve(first, { hash: first.hash, approved_by: ME })).status, 400);
+  for (const name of ['', 'name@example.test', 'First\nLast']) {
+    names[ME] = name;
+    assert.equal((await approve(first)).status, 409);
+  }
+  names[ME] = 'Olivia';
+  write.transition_id = '4';
+  assert.equal((await approve(first)).status, 409);
+  write.transition_id = '2';
+  assert.equal(trace.length, 1);
+  assert.equal((await propose('RFT-9 is done')).status, 202);
+  const next = await pending();
+  assert.equal((await approve(next)).status, 200);
+  const [post] = trace.filter(r => r.method === 'POST');
+  assert.match(post.path, /issue\/100\/transitions$/);
+  assert.match(post.body, /Approved in RFactory by Olivia/);
+  assert.equal(post.headers.Authorization, 'Basic ' + Buffer.from('write@example.test:writer-synthetic').toString('base64'));
+  assert.equal(notes.list(ME, ALPHA).sets[0].proposals.at(-1).issue_key, 'RFT-9');
+
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => notes.closeIntake();
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { gatesOpen = false; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  gatesOpen = true;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { revoked = true; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  revoked = false;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  const append = record.append;
+  record.append = async row => { if (row.state === 'executing') throw new Error('disk'); return append(row); };
+  assert.equal((await approve(await pending())).status, 500);
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+});

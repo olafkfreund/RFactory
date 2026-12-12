@@ -501,3 +501,32 @@ test('request forwards captionsMode and multi-repository create_card without rep
   await f.manager.request('create New', 'Caller');
   assert.deepEqual(seen, [true, true, false]);
 });
+
+test('Jira note proposals share the pending limit and expire with the call or deadline', async () => {
+  const email = 'owner@example.com';
+  const clock = { time: 0, now() { return this.time; } };
+  const destination = { cloud_id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', project: 'RFT',
+    issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const record = { rows: [], append(row) { this.rows.push(row); }, unfinished: () => [] };
+  const manager = createActionManager({ clock, record, enabled: true, scope: { writes_enabled: true, notes_enabled: true,
+    source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: email, RFACTORY_APPROVERS: email }),
+    redactor: makeRedactor([KEY]), displayName: () => 'Olivia', jiraFor: () => ({ destination }) });
+  const target = { binding: { ...binding, writable: true } };
+  await manager.recover();
+  await manager.startCall(1, target);
+  const note = { kind: 'action', id: 'note', text: 'Write the guide.' };
+  const opts = { projectId: binding.projectId, setId: 'set', generation: 1, current: () => true };
+  const propose = () => manager.submitJira('create', note, email, opts);
+  assert.equal((await manager.submit({ action: 'jira_create', args: {} }, email, opts)).status, 400);
+  for (let n = 0; n < 5; n++) assert.equal((await propose()).status, 202);
+  assert.equal((await manager.submit({ action: 'create_card', args: { title: 'Task' } }, email, opts)).status, 409);
+  const first = manager.list(false, email).pending[0];
+  clock.time = Date.parse(first.expires_at);
+  assert.equal((await manager.approve(first.id, email, first.hash)).status, 409);
+  assert.equal((await propose()).status, 202);
+  const last = manager.list(false, email).pending[0];
+  await manager.endCall();
+  assert.equal((await manager.approve(last.id, email, last.hash)).status, 409);
+  assert.equal(record.rows.filter(row => row.state === 'expired').length, 6);
+  assert.equal(record.rows.filter(row => row.state === 'executing').length, 0);
+});
