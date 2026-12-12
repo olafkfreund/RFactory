@@ -487,9 +487,10 @@ function renderAction(doc, a, store, now) {
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
   li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by} (display name, not verified)`, 'evidence'));
   if (a.state === 'pending') {
-    const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
+    const remaining = Date.parse(a.expires_at) - now;
+    const left = Math.max(0, Math.round(remaining / 60000));
     li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
-    if (store.canApprove) {
+    if (store.canApprove && !(a.origin === 'approved_note' && remaining <= 0)) {
       const row = el(doc, 'div', undefined, 'action-buttons');
       for (const verb of ['approve', 'reject']) {
         const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
@@ -555,12 +556,16 @@ async function loadActions(doc, postCallOnly = false) {
     for (const a of [...data.history, ...data.pending]) {
       if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
       if (a.origin === 'approved_note') {
-        const deadline = Date.parse(a.expires_at);
-        if (a.state === 'pending' && deadline > Date.now()) store.agreedDeadlines.set(a.id, deadline);
+        if (a.state === 'pending') store.agreedDeadlines.set(a.id, Date.parse(a.expires_at));
         else store.agreedDeadlines.delete(a.id);
       }
     }
-    renderActions(doc);
+    const now = Date.now();
+    // A write in progress can be absent from both pending and history.
+    for (const [id, deadline] of store.agreedDeadlines) {
+      if (!(deadline > now) && !store.items.has(id)) store.agreedDeadlines.delete(id);
+    }
+    renderActions(doc, now);
   } catch { /* panels stay hidden */ }
 }
 
@@ -1479,13 +1484,8 @@ function loadPanels(doc, agreedItems = false) {
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
   loadActions(doc).then(() => setInterval(() => {
-    const { agreedDeadlines } = storeOf(doc);
-    const shouldFetch = agreedItems || agreedDeadlines.size > 0;
-    const now = Date.now();
-    // A write in progress can be absent from both pending and history.
-    for (const [id, deadline] of agreedDeadlines) if (!(deadline > now)) agreedDeadlines.delete(id);
-    if (shouldFetch) return loadActions(doc, true);
     renderActions(doc);
+    if (agreedItems || storeOf(doc).agreedDeadlines.size) return loadActions(doc, true);
   }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
