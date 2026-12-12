@@ -40,8 +40,11 @@ Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetin
 | GitHub (`source.kind: "github"`) | A read-only web standup for one repository. Run from a checkout with `github-mcp-server` 1.14.0 and a fine-grained read-only token file. Call features and review are unavailable. |
 | Jira (`source.kind: "jira"`) | A read-only web standup for one Jira Cloud project. Use a dedicated account with read access to that project and a scoped token file. Every RFactory member can see the standup items read by that account. Call features and review are unavailable. |
 | GitLab (`source.kind: "gitlab"`) | A read-only web standup for one `gitlab.com` project. Use a `read_api` token in a `0600` file (never in the environment). Call features and review are unavailable. |
+| Linear (`source.kind: "linear"`) | A fresh read-only standup for one `team_id` or `project_id` (lowercase UUID). Mount a personal API key with Read permission in a regular `0600` file. It needs access to the chosen team or all participating project teams. |
 
-Use the scope examples for the three standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
+Linear counts completed issues as done, started as in progress, and triage, backlog and unstarted as left. All other types count as unknown and blocked stays zero. Empty reads show zero counts. A truncation message means the counts cover only the issues read. Live verification is pending. [Example team scope and project alternative](../README.md#linear)
+
+Use the scope examples for the standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
 To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
 

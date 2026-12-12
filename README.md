@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub and GitLab web standups without Factory. | partly shipped (standalone S1, roles, web-github, and web-gitlab) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab and Linear web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -137,6 +137,27 @@ In a Factory (`source.kind: "cfactory"`) deployment, a project with `jira_read` 
 - **Uncertain results:** RFactory never retries a dispatched Jira POST automatically. If a decision ends as `uncertain`, compare the redacted action journal (`/var/lib/rfactory/actions`) against Jira issue history before making any manual change.
 
 See [Jira follow-ups](docs/operator-guide.md#jira-follow-ups) in the operator guide for exact fields, failure behaviour, and rollback.
+
+### Linear
+
+Opt in to a read-only standup for one Linear team with this scope file.
+
+```json
+{
+  "name": "my-linear-team",
+  "source": {
+    "kind": "linear",
+    "team_id": "11111111-2222-3333-4444-555555555555",
+    "token_file": "/run/rfactory/linear-key"
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Use your team's lowercase UUID. To follow a project, replace `team_id` with `project_id` and the project's lowercase UUID. Give the personal API key **Read** permission only, with access to the chosen team or all participating project teams. Put the key in a regular mode-`0600` file at the absolute path in `token_file`. Credentials are file-only. Start `node web/server.js` behind the identity proxy with `RFACTORY_SCOPE_FILE`, `RFACTORY_ALLOWED_EMAILS` and `PORT`. Each member sees the issues visible to that key.
+
+Each standup reads fresh, non-archived issues. Completed issues count as done, started issues as in progress, and triage, backlog and unstarted issues as left. Canceled, duplicate, missing and unfamiliar workflow types count as unknown. Blocked stays zero. The page shows the newest retained issue update. An empty result shows zero counts. When five pages or 500 raw rows leave issues unread, the summary flags the partial count. Live verification is pending.
 
 ### GitLab
 

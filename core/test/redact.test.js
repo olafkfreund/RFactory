@@ -459,3 +459,13 @@ test('GitLab tokens are redacted in model text, logs and wrapped log windows', (
   assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 15), token.slice(15) + ' end']),
     [lead + '[redacted]', '[redacted] end']);
 });
+
+test('Linear PATs are redacted inline and wrapped', () => {
+  const r = makeRedactor([]);
+  const token = 'lin_api_' + 'a1B2'.repeat(8);
+  const lead = 'context '.repeat(6);
+  assert.equal(r.toModel(token.slice(0, 4) + '\n' + token.slice(4)), '[redacted]');
+  assert.equal(r.logSafe(token), '[redacted]');
+  assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 16), token.slice(16) + ' end']),
+    [lead + '[redacted]', '[redacted] end']);
+});

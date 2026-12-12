@@ -51,14 +51,14 @@ function renderItem(doc, item) {
   const kind = sourceKinds.get(doc);
   const linkable = typeof item.url === 'string' && (
     kind === 'gitlab' ? GITLAB_ITEM_URL.test(item.url)
-    : kind !== 'jira' && ISSUE_URL.test(item.url)
+    : kind !== 'jira' && kind !== 'linear' && ISSUE_URL.test(item.url)
   );
   if (linkable) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
   } else li.appendChild(el(doc, 'span', title, 'card-title'));
-  if (item.state === 'unknown' && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
+  if ((item.state === 'unknown' || kind === 'linear') && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
   for (const line of item.evidence || []) li.appendChild(el(doc, 'div', line, 'evidence'));
   return li;
 }
@@ -148,15 +148,16 @@ function render(doc, data, now = Date.now()) {
   }
   fill(doc, 'unknown', data.unknown);
   const jira = sourceKinds.get(doc) === 'jira';
+  const linear = sourceKinds.get(doc) === 'linear';
   const newest = data.newest_update
-    ? `newest ${jira ? 'issue' : 'card'} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
-    : (jira ? 'no issue updates' : 'no card updates');
+    ? `newest ${jira || linear ? 'issue' : 'card'} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
+    : (jira || linear ? 'no issue updates' : 'no card updates');
   const stale = data.newest_update && now - Date.parse(data.newest_update) > STALE_DAYS * 86400000;
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${jira ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = jira
+  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
@@ -165,7 +166,7 @@ function render(doc, data, now = Date.now()) {
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab'): no review, no call, no approval lists
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'linear'): no review, no call, no approval lists
 const scoped = (doc, url) => (projectIds.has(doc)
   ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
   : url);
@@ -1474,7 +1475,7 @@ async function openPage(doc, location, config) {
     doc.getElementById('age').textContent = 'Could not load page configuration.';
     return;
   }
-  if (loaded?.source === 'github' || loaded?.source === 'jira' || loaded?.source === 'gitlab') {
+  if (['github', 'jira', 'gitlab', 'linear'].includes(loaded?.source)) {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));

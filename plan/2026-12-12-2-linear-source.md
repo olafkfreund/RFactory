@@ -106,7 +106,7 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 
 ## Deviations
 
-None yet.
+- The lead vendored `core/test/fixtures/linear-sdk/schema.graphql` and `LICENSE` from commit `c63e12e087dbdb34deb75bda112d2afbea0e94fe` and installed `graphql@16.15.0`, because the coder's sandbox had no network. The SDL's SHA-256 matches the plan (`4dc77503…0694`).
 
 ## Evidence
 

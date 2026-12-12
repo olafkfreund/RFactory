@@ -1596,3 +1596,29 @@ test('elevated actions: refused code_card/run_card proposals and approvals show 
   await approveBtn.listeners.click();
   assert.equal(byId['actions-status'].textContent, detail);
 });
+
+test('Linear standalone page shows workflow names as text, source, issue freshness and truncation', async t => {
+  const items = ['done', 'in_progress', 'left', 'unknown'].map((state, n) => ({
+    id: 'LIN-' + n, state, source_state: '<b>Status ' + n + '</b>', title: '<img src=x>',
+    url: 'https://github.com/o/r/issues/1', evidence: [],
+  }));
+  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z',
+    truncated: true, summary: 'Linear team: 1 done. The team has more issues than were read.' };
+  const p = await projectPage(t, '/', { config: { source: 'linear', projects: false },
+    routes: { '/api/standup': [200, reply] } });
+  assert.equal(p.byId.call.hidden, true);
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  assert.equal(p.streams.length, 0);
+  assert.match(p.byId.destination.textContent, /Counts are taken from Linear issue workflow states/);
+  for (const item of items) {
+    const list = p.byId[item.state];
+    assert.ok(list.textContent.includes(item.source_state));
+    assert.ok(list.textContent.includes(item.title));
+    assert.ok(!list.all().some(n => ['a', 'b', 'img'].includes(n.tag)));
+  }
+  assert.match(p.byId.age.textContent, /newest issue update/);
+  assert.equal(p.byId.summary.textContent, reply.summary);
+  render(p.doc, { ...reply, newest_update: null, summary: null, summary_error: 'unavailable' });
+  assert.match(p.byId.age.textContent, /no issue updates/);
+  assert.match(p.byId.summary.textContent, /issue list/);
+});

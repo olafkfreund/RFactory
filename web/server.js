@@ -37,7 +37,7 @@ const HEADERS = {
 };
 function sourceCode(error) {
   if (error?.message === 'source-timeout') return 'source-timeout';
-  if (['jira-http-401', 'jira-http-403', 'gitlab-http-401', 'gitlab-http-403'].includes(error?.message)) return 'source-auth';
+  if (['jira-http-401', 'jira-http-403', 'gitlab-http-401', 'gitlab-http-403', 'linear-http-401', 'linear-http-403'].includes(error?.message)) return 'source-auth';
   return 'source-error';
 }
 
@@ -90,7 +90,7 @@ function keepAlive(desktop_id, runner, ms) {
 
 function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
-  const restricted = source.kind === 'jira' || source.kind === 'gitlab';
+  const restricted = ['jira', 'gitlab', 'linear'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
   const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
@@ -223,6 +223,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       summary = `Jira project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more issues than were read.';
       else if (raw.items.length === 0) summary += ' No issues matched the search for non-Done issues or issues updated in the last 14 days. If you expected matches, check that the Jira account can see the project.';
+    } else if (view.kind === 'linear') {
+      const binding = scope.source.team_id ? 'team' : 'project';
+      summary = `Linear ${binding} ${scope.source[binding + '_id']}: ${tally}.`;
+      if (raw.truncated) summary += ` The ${binding} has more issues than were read.`;
+      else if (!raw.items.length) summary += ' No issues were returned. Check the key’s team access if you expected issues.';
     } else if (view.kind === 'gitlab') {
       summary = `GitLab project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more items than were read.';
@@ -567,6 +572,10 @@ function refuseJiraEnv(env) {
   }
 }
 
+function refuseLinearEnv(env) {
+  if (Object.keys(env).some(k => /linear/i.test(k) && /token|key|secret|password/i.test(k))) throw new Error('key-in-environment');
+}
+
 function refuseGitlabEnv(env) {
   if (Object.keys(env).some((k) => /^gl_token$/i.test(k) || (/gitlab/i.test(k) && /token|key|secret|password/i.test(k)))) {
     throw new Error('key-in-environment');
@@ -759,11 +768,17 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 
 async function composeStandalone({ scope, token, env, createSource }) {
   if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
-  if (scope.source?.kind === 'gitlab') {
+  const kind = scope.source?.kind;
+  if (kind === 'gitlab' || kind === 'linear') {
+    if (kind === 'linear') {
+      refuseLinearEnv(env);
+      if (scope.test_watch_enabled || scope.elevated_builds_enabled || scope.card_shares_enabled) throw new Error('unsupported-scope');
+    }
     if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
         scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
-    if (!token) throw new Error('gitlab-token-missing');
-    createSource ??= require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
+    if (!token) throw new Error(kind + '-token-missing');
+    createSource ??= kind === 'linear' ? require('@rfactory/core/src/sources/linear.js').createLinearSource
+      : require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
     return createSource({ scope, token });
   }
   if (scope.source?.kind === 'jira') {
@@ -790,7 +805,7 @@ async function main() {
   const kind = scope.source.kind;
   if (kind === 'gitlab') refuseGitlabEnv(process.env);
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
-  if (['jira', 'gitlab', 'github'].includes(kind)) {
+  if (['jira', 'gitlab', 'github', 'linear'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
@@ -888,4 +903,4 @@ if (require.main === module) {
   main().catch((error) => { console.error(`rfactory-web: ${String(error.message).split(':')[0]}`); process.exit(1); });
 }
 
-module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, main, recordBrain };
+module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };

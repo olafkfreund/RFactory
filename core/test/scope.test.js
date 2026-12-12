@@ -676,21 +676,21 @@ test('the README Jira scope file loads', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the README GitLab scope file loads', () => {
+for (const kind of ['gitlab', 'linear']) test('the README ' + kind + ' scope file loads', () => {
   const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
   const blocks = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => JSON.parse(m[1]));
-  const scope = blocks.find((b) => b.source?.kind === 'gitlab');
-  assert.ok(scope, 'expected a GitLab JSON block in README.md');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-gitlab-scope-'));
+  const scope = blocks.find((b) => b.source?.kind === kind);
+  assert.ok(scope, 'expected a ' + kind + ' JSON block in README.md');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-scope-'));
   try {
-    const tokenFile = path.join(dir, 'gitlab-token');
-    fs.writeFileSync(tokenFile, 'glpat-synthetic-readme-token\n', { mode: 0o600 });
+    const tokenFile = path.join(dir, 'token');
+    fs.writeFileSync(tokenFile, 'synthetic-readme-token\n', { mode: 0o600 });
     scope.source.token_file = tokenFile;
     const file = path.join(dir, 'scope.json');
     fs.writeFileSync(file, JSON.stringify(scope));
     const extras = {};
     assert.deepEqual(loadScope(file, {}, [], extras), scope);
-    assert.equal(extras.gitlabToken, 'glpat-synthetic-readme-token');
+    assert.equal(extras[kind + 'Token'], 'synthetic-readme-token');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -979,31 +979,31 @@ test('GitLab scope binds a project and registers its token only in secrets and e
   }
 });
 
-test('GitLab rejects missing, nonregular, incorrectly permissioned or malformed token files', (t) => {
+for (const kind of ['gitlab', 'linear']) test(kind + ' rejects missing, nonregular, incorrectly permissioned or malformed token files', (t) => {
   const f = fixture();
   t.after(f.cleanup);
-  const source = f.scope.source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const source = f.scope.source = { kind, ...(kind === 'gitlab' ? { project: 'group/project' } : { team_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }), token_file: f.keyFile };
   const fails = (message) => assert.throws(() => f.load(), { message });
   for (const mode of [0o640, 0o644, 0o4600]) {
     fs.chmodSync(f.keyFile, mode);
-    fails('gitlab-token-file-mode');
+    fails(kind + '-token-file-mode');
   }
   fs.chmodSync(f.keyFile, 0o600);
   for (const content of ['1234567', 'whitespace inside']) {
     fs.writeFileSync(f.keyFile, content);
-    fails('invalid-gitlab-token');
+    fails('invalid-' + kind + '-token');
   }
   source.token_file = path.dirname(f.keyFile);
-  fails('gitlab-token-file-mode');
+  fails(kind + '-token-file-mode');
   source.token_file = f.keyFile + '-fifo';
-  fails('gitlab-token-file');
+  fails(kind + '-token-file');
   require('node:child_process').execFileSync('mkfifo', ['-m', '600', source.token_file]);
   const open = fs.openSync;
   t.mock.method(fs, 'openSync', (file, flags, ...args) => {
     if (file === source.token_file && !(flags & fs.constants.O_NONBLOCK)) throw new Error('blocking FIFO open');
     return open(file, flags, ...args);
   });
-  fails('gitlab-token-file-mode');
+  fails(kind + '-token-file-mode');
 });
 
 test('test watches require an enabled CFactory project scope', () => {
@@ -1022,4 +1022,36 @@ test('test watches require an enabled CFactory project scope', () => {
     f.scope.source.kind = 'github';
     assert.throws(() => f.load(), /test-watch-enabled/);
   } finally { f.cleanup(); }
+});
+
+test('Linear loads one UUID binding and registers only the private key', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const token = 'synthetic-linear-credential';
+  const id = 'abcd1234-1111-2222-3333-444444444444';
+  fs.writeFileSync(f.keyFile, token + '\n');
+  for (const binding of [{ team_id: id }, { project_id: id }]) {
+    f.scope.source = { kind: 'linear', token_file: f.keyFile, ...binding };
+    const secrets = [], extras = {};
+    assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+    assert.deepEqual(secrets, [token]);
+    assert.deepEqual(extras, { linearToken: token });
+    assert.equal(makeRedactor(secrets).toModel(token), '[redacted]');
+  }
+  for (const binding of [{}, { team_id: id, project_id: id }, { project_id: id.toUpperCase() },
+    { team_id: id, project_id: null }, { team_id: id, token: token }, { project_id: id, token_file: 'relative' }]) {
+    f.scope.source = { kind: 'linear', token_file: f.keyFile, ...binding };
+    assert.throws(() => f.load(), /invalid-scope/);
+  }
+  f.scope.source = { kind: 'linear', team_id: id, token_file: f.keyFile };
+  f.scope.source.token = 'lin_api_' + 'x'.repeat(32);
+  assert.throws(() => f.load(), { message: 'scope-credential' });
+  delete f.scope.source.token;
+  for (const [field, value] of Object.entries({ mapping: null, projects: {}, agents: [], meeting_workspaces: {},
+    writes_enabled: true, lookups_enabled: true, notes_enabled: true, investigations_enabled: true,
+    shares_enabled: true, elevated_builds_enabled: true, test_watch_enabled: true })) {
+    assert.throws(() => { f.scope[field] = value; f.load(); });
+    delete f.scope[field];
+    f.scope.writes_enabled = false;
+  }
 });

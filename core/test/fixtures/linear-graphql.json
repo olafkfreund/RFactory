@@ -1,0 +1,240 @@
+{
+  "provenance": "Synthetic request/response fixtures derived from the Linear SDK schema; no workspace data.",
+  "team": [
+    {
+      "request": {
+        "query": "query LinearTeamIssues($id: String!, $after: String) {\n  team(id: $id) {\n    id\n    issues(first: 100, after: $after, orderBy: updatedAt, includeArchived: false, includeSubTeams: false) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id identifier title updatedAt state { type name } team { id } }\n    }\n  }\n}",
+        "variables": {
+          "id": "abcd1234-1111-2222-3333-444444444444",
+          "after": null
+        }
+      },
+      "response": {
+        "data": {
+          "team": {
+            "id": "abcd1234-1111-2222-3333-444444444444",
+            "issues": {
+              "pageInfo": {
+                "hasNextPage": true,
+                "endCursor": "synthetic-next"
+              },
+              "nodes": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000001",
+                  "identifier": "SYN-1",
+                  "title": "Synthetic issue 1",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "completed",
+                    "name": "Completed"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000002",
+                  "identifier": "SYN-2",
+                  "title": "Synthetic issue 2",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "started",
+                    "name": "Started"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000003",
+                  "identifier": "SYN-3",
+                  "title": "Synthetic issue 3",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "triage",
+                    "name": "Triage"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000004",
+                  "identifier": "SYN-4",
+                  "title": "Synthetic issue 4",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "backlog",
+                    "name": "Backlog"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000005",
+                  "identifier": "SYN-5",
+                  "title": "Synthetic issue 5",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "unstarted",
+                    "name": "Unstarted"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000006",
+                  "identifier": "SYN-6",
+                  "title": "Synthetic issue 6",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "canceled",
+                    "name": "Canceled"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000007",
+                  "identifier": "SYN-7",
+                  "title": "Synthetic issue 7",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "duplicate",
+                    "name": "Duplicate"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000008",
+                  "identifier": "SYN-8",
+                  "title": "Synthetic issue 8",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "custom",
+                    "name": "Custom"
+                  },
+                  "team": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "query": "query LinearTeamIssues($id: String!, $after: String) {\n  team(id: $id) {\n    id\n    issues(first: 100, after: $after, orderBy: updatedAt, includeArchived: false, includeSubTeams: false) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id identifier title updatedAt state { type name } team { id } }\n    }\n  }\n}",
+        "variables": {
+          "id": "abcd1234-1111-2222-3333-444444444444",
+          "after": "synthetic-next"
+        }
+      },
+      "response": {
+        "data": {
+          "team": {
+            "id": "abcd1234-1111-2222-3333-444444444444",
+            "issues": {
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": []
+            }
+          }
+        }
+      }
+    }
+  ],
+  "project": [
+    {
+      "request": {
+        "query": "query LinearProjectIssues($id: String!, $after: String) {\n  project(id: $id) {\n    id\n    issues(first: 100, after: $after, orderBy: updatedAt, includeArchived: false) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id identifier title updatedAt state { type name } project { id } }\n    }\n  }\n}",
+        "variables": {
+          "id": "abcd1234-1111-2222-3333-444444444444",
+          "after": null
+        }
+      },
+      "response": {
+        "data": {
+          "project": {
+            "id": "abcd1234-1111-2222-3333-444444444444",
+            "issues": {
+              "pageInfo": {
+                "hasNextPage": true,
+                "endCursor": "project-next"
+              },
+              "nodes": [
+                {
+                  "id": "00000000-0000-0000-0000-000000000001",
+                  "identifier": "SYN-1",
+                  "title": "Synthetic issue 1",
+                  "updatedAt": "2026-11-01T12:00:00Z",
+                  "state": {
+                    "type": "completed",
+                    "name": "Completed"
+                  },
+                  "project": {
+                    "id": "abcd1234-1111-2222-3333-444444444444"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "query": "query LinearProjectIssues($id: String!, $after: String) {\n  project(id: $id) {\n    id\n    issues(first: 100, after: $after, orderBy: updatedAt, includeArchived: false) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id identifier title updatedAt state { type name } project { id } }\n    }\n  }\n}",
+        "variables": {
+          "id": "abcd1234-1111-2222-3333-444444444444",
+          "after": "project-next"
+        }
+      },
+      "response": {
+        "data": {
+          "project": {
+            "id": "abcd1234-1111-2222-3333-444444444444",
+            "issues": {
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": []
+            }
+          }
+        }
+      }
+    }
+  ],
+  "partial": {
+    "data": {
+      "team": {
+        "id": "abcd1234-1111-2222-3333-444444444444",
+        "issues": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": []
+        }
+      }
+    },
+    "errors": [
+      {
+        "message": "synthetic-message-marker",
+        "extensions": {
+          "detail": "synthetic-extension-marker"
+        }
+      }
+    ]
+  }
+}
