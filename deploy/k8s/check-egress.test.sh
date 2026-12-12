@@ -68,6 +68,11 @@ want_exit=1; run
 sed -i 's/ refused ok/ connects ok/' "$FAKE_OUT"
 run --baseline
 fixture
+sed -i '6s/ refused ok/ dns-error ENOTFOUND/' "$FAKE_OUT"
+want_exit=1; run
+sed -i '7,$s/ refused ok/ connects ok/' "$FAKE_OUT"
+run --baseline
+fixture
 sed -i '5d' "$FAKE_OUT"
 want_exit=1; run
 fixture
@@ -100,13 +105,21 @@ RFACTORY_JWKS_URL=$override run
 calls 1
 sed "s|^$jwks\$|jwks:$override|" "$root/expected-args" >"$root/override-args"
 cmp "$root/override-args" "$FAKE_ARGS"
+for override in https://127.0.0.1/x https://0x7f.1/x https://0177.1/x https://2130706433/x; do
+  fixture
+  sed -i "5s|$jwks|jwks:$override|" "$FAKE_OUT"
+  RFACTORY_JWKS_URL=$override run
+  calls 1
+done
 
 fixture
 want_exit=2
 for url in 'http://localhost/certs' 'https://secret-user:secret-pass@keycloak.freundcloud.org.uk/certs' \
   'https://localhost/certs?query' 'https://localhost/certs#fragment' 'https://localhost/white space' \
   'https://localhost:0/certs' 'https://localhost:65536/certs' 'https://localhost:18446744073709551617/certs' \
-  'https://local..host/certs' 'https://localhost./certs'; do
+  'https://local..host/certs' 'https://localhost./certs' \
+  'https://999.999.999.999/x' 'https://localhost.1/x' 'https://127.0.0.08/x' \
+  'https://0x100000000/x' 'https://1.2.3.4.5/x'; do
   RFACTORY_JWKS_URL=$url run
   calls 0
   printf 'invalid RFACTORY_JWKS_URL\n' | cmp - "$root/error"
@@ -134,10 +147,12 @@ const fs = require('fs');
 const https = require('https');
 const net = require('net');
 const dgram = require('dgram');
+const { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } = require('node:zlib');
 const root = process.argv[2];
 const accept = 'application/json, application/jwk-set+json';
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const sig = { ...rsa.publicKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256' };
+const rotated = { ...sig, ...generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'jwk' }) };
 const enc = { ...sig, use: 'enc', alg: 'RSA-OAEP' };
 const weak = generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ format: 'jwk' });
 const keysets = {
@@ -146,11 +161,27 @@ const keysets = {
   '/weak-key': [{ ...weak, use: 'sig', alg: 'RS256' }],
   '/private-key': [{ ...rsa.privateKey.export({ format: 'jwk' }), use: 'sig', alg: 'RS256' }],
   '/encryption-key': [enc],
+  '/mixed-key-ops': [{ ...sig, key_ops: ['verify', 'sign'] }],
+  '/duplicate-key-ops': [{ ...sig, key_ops: ['verify', 'verify'] }],
+  '/non-boolean-ext': [{ ...sig, ext: 'true' }],
+  '/duplicate-kid': [{ ...sig, kid: 'shared' }, { ...rotated, kid: 'shared' }],
+  '/rotation': [{ ...sig, kid: 'old' }, { ...rotated, kid: 'new', key_ops: ['verify'], ext: false }],
+  '/no-kids': [sig, rotated],
   '/malformed-key': [{ ...sig, n: '' }],
   '/empty': [],
 };
 const html = '<html>fixture body</html>';
-fs.writeFileSync(`${root}/sensitive-markers`, `${sig.n}\n${weak.n}\n${html}\nsecret-user\nsecret-pass\n`);
+const jwks = JSON.stringify({ keys: [sig] });
+const compressed = {
+  '/gzip': ['gzip', gzipSync(jwks)],
+  '/deflate': ['deflate', deflateSync(jwks)],
+  '/raw-deflate': ['deflate', deflateRawSync(jwks)],
+  '/br': ['br', brotliCompressSync(jwks)],
+  '/stacked': ['gzip, br', brotliCompressSync(gzipSync(jwks))],
+  '/bad-gzip': ['gzip', jwks],
+  '/large-gzip': ['gzip', gzipSync(jwks + ' '.repeat(262145))],
+};
+fs.writeFileSync(`${root}/sensitive-markers`, `${sig.n}\n${rotated.n}\n${weak.n}\n${html}\nsecret-user\nsecret-pass\n`);
 
 function serve(req, res) {
   if (req.url === '/certs' && req.headers.accept !== accept) {
@@ -158,6 +189,9 @@ function serve(req, res) {
   } else if (Object.hasOwn(keysets, req.url)) {
     res.writeHead(200, { 'Content-Type': 'application/jwk-set+json' })
       .end(JSON.stringify({ keys: keysets[req.url] }));
+  } else if (Object.hasOwn(compressed, req.url)) {
+    const [encoding, body] = compressed[req.url];
+    res.writeHead(200, { 'Content-Type': 'application/jwk-set+json', 'Content-Encoding': encoding }).end(body);
   } else if (req.url === '/html') {
     res.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
   } else if (req.url === '/redirect') {
@@ -231,12 +265,25 @@ $local_jwks/null-key invalid invalid-jwks
 $local_jwks/weak-key invalid no-rs256-key
 $local_jwks/private-key invalid no-rs256-key
 $local_jwks/encryption-key invalid no-rs256-key
+$local_jwks/mixed-key-ops invalid no-rs256-key
+$local_jwks/duplicate-key-ops invalid no-rs256-key
+$local_jwks/non-boolean-ext invalid no-rs256-key
+$local_jwks/duplicate-kid invalid ambiguous-rs256-key
+$local_jwks/rotation valid ok
+$local_jwks/no-kids invalid ambiguous-rs256-key
 $local_jwks/malformed-key invalid no-rs256-key
 $local_jwks/empty invalid no-rs256-key
 $local_jwks/html invalid invalid-json
 $local_jwks/redirect invalid http-302
 $local_jwks/forbidden invalid http-403
 $local_jwks/large invalid body-too-large
+$local_jwks/gzip valid ok
+$local_jwks/deflate valid ok
+$local_jwks/raw-deflate valid ok
+$local_jwks/br valid ok
+$local_jwks/stacked valid ok
+$local_jwks/bad-gzip invalid invalid-content-encoding
+$local_jwks/large-gzip invalid body-too-large
 $local_jwks/slow invalid timeout
 $local_jwks/truncated invalid truncated
 jwks:https://localhost:$ip_only/certs invalid ERR_TLS_CERT_ALTNAME_INVALID

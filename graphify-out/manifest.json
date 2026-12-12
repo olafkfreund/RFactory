@@ -2928,15 +2928,15 @@
     "semantic_hash": ""
   },
   "deploy/k8s/check-egress.sh": {
-    "mtime": 1797073114.454475,
-    "seen": 1797073163.0300164,
-    "ast_hash": "2c639be659c42eb5750706b773370f98",
+    "mtime": 1797073900.9902995,
+    "seen": 1797073951.2618957,
+    "ast_hash": "afdfe71379cd01c94275beaae751e403",
     "semantic_hash": ""
   },
   "deploy/k8s/check-egress.test.sh": {
-    "mtime": 1797073114.454475,
-    "seen": 1797073163.030019,
-    "ast_hash": "83017e0105c6cdcacd151137f1f873f9",
+    "mtime": 1797073819.3692641,
+    "seen": 1797073951.2618988,
+    "ast_hash": "4ffd1e1c3e8bf665a2a7de152aa1c80d",
     "semantic_hash": ""
   },
   "intent/2026-11-27-53-pod-egress-limit.md": {
@@ -3564,9 +3564,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-114-jwks-probe.md": {
-    "mtime": 1797072834.3920863,
-    "seen": 1797073163.031114,
-    "ast_hash": "b1130094ca1b34d81f49c2da0648b5f2",
+    "mtime": 1797073256.4827752,
+    "seen": 1797073951.2630122,
+    "ast_hash": "0d3e63fceab09113d1e99128632ff25a",
     "semantic_hash": ""
   },
   "spec/2026-12-12-114-jwks-probe.md": {

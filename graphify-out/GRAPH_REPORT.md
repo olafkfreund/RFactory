@@ -1,7 +1,7 @@
 # Graph Report - 114-jwks-probe  (2026-12-12)
 
 ## Corpus Check
-- 422 files · ~700,488 words
+- 422 files · ~701,107 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4ebc5cd4`
+- Built from commit: `6e434a67`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
