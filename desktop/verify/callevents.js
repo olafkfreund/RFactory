@@ -1,7 +1,7 @@
 'use strict';
 // Follows a running call's event stream (GET /api/call/events) and writes one JSON line per event to stdout. The default
 // (timings) keeps no text and no names; --full keeps every field except the roster.
-//   node callevents.js <project_id> [--full]      env: VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE
+//   node callevents.js <project_id> [generation] [--full]      env: VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE
 // Exit 2: usage, login or read error; 3: no call running (first event idle or busy); 0: the stream ended.
 const STATES = ['joining', 'lobby', 'in-call', 'left', 'removed', 'error', 'stopped'];
 const HEARING = ['captions', 'captions-off', 'own', 'no-audio', 'notice-failed'];
@@ -15,7 +15,7 @@ const LOG_CLASSES = [
 ];
 
 function filter(event, { full = false, now = new Date() } = {}) {
-  if (event.type === 'roster') return null;
+  if (event.type === 'replay-complete' || event.type === 'roster') return null;
   const out = { received_at: now.toISOString() };
   if (full) return { ...event, ...out };
   out.type = event.type;
@@ -42,14 +42,14 @@ function filter(event, { full = false, now = new Date() } = {}) {
 async function main() {
   const args = process.argv.slice(2);
   const full = args.includes('--full');
-  const [project] = args.filter((a) => a !== '--full');
+  const [project, generation] = args.filter((a) => a !== '--full');
   const { VERIFY_SERVER_URL, VERIFY_APPROVER_COOKIE } = process.env;
   if (!project || !VERIFY_SERVER_URL || !VERIFY_APPROVER_COOKIE) {
-    console.error('usage: callevents.js <project_id> [--full] (env VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE)');
+    console.error('usage: callevents.js <project_id> [generation] [--full] (env VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE)');
     return 2;
   }
   try {
-    const res = await fetch(`${VERIFY_SERVER_URL.replace(/\/+$/, '')}/api/call/events?project=${encodeURIComponent(project)}`,
+    const res = await fetch(`${VERIFY_SERVER_URL.replace(/\/+$/, '')}/api/call/events?project=${encodeURIComponent(project)}${generation === undefined ? '' : '&generation=' + encodeURIComponent(generation)}`,
       { headers: { cookie: VERIFY_APPROVER_COOKIE }, redirect: 'manual' });
     if (res.status !== 200 || !(res.headers.get('content-type') || '').startsWith('text/event-stream')) {
       console.error(`stream or login failed: ${res.status}`);
@@ -68,7 +68,7 @@ async function main() {
         let event;
         try { event = JSON.parse(line.slice(5)); } catch { continue; }
         if (!event || typeof event !== 'object') continue;
-        if (first && (event.type === 'idle' || event.type === 'busy')) { console.error(`stream closed: ${event.type}`); return 3; }
+        if (first && ['idle', 'busy', 'starting', 'stale-generation'].includes(event.type)) { console.error(`stream closed: ${event.type}`); return 3; }
         first = false;
         const o = filter(event, { full });
         if (o) console.log(JSON.stringify(o));

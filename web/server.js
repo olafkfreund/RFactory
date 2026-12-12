@@ -427,10 +427,15 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       return;
     }
     if (desktop && url.startsWith('/api/desktop/')) return desktop.handle({ req, res, email, url, json, readJson });
+    const project = query.get('project');
+    if (allowed && req.method === 'GET' && ['/api/call/status', '/api/call/grant', '/api/call/events'].includes(url)
+        && project !== null && (!allowed.has(project) || query.getAll('project').length !== 1)) {
+      return json(res, 403, { error: 'project-not-allowed' });
+    }
     if (call && schedule && req.method === 'GET' && url === '/api/call/grant') {
-      const status = !allowed || call.project?.id === query.get('project') ? call.grantStatus(email)
+      const status = !allowed || (call.running && call.project?.id === project) ? { ...call.grantStatus(email), generation: call.generation }
         : { grant: null, pending: false, can_verify: false, scheduled: false, display_ready: false };
-      return json(res, 200, { ...status, can_approve: roles.has(email, 'approver'), generation: call.generation });
+      return json(res, 200, { ...status, can_approve: roles.has(email, 'approver') });
     }
     const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke)$/.exec(url);
     if (pairing) {
@@ -473,7 +478,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }
     }
     if (allowed && call && req.method === 'GET' && url === '/api/call/status') {
-      return json(res, 200, { running: call.running, starting: slot.starting, generation: call.generation, project: call.project });
+      if (project === null) return json(res, 200, { running: call.running, starting: slot.starting });
+      const running = call.running && call.project?.id === project;
+      return json(res, 200, { running, starting: slot.starting && !call.running, busy: call.running && !running,
+        ...(running && { generation: call.generation }) });
     }
     if (call && url === '/api/call') {
       if (req.method === 'POST') {
@@ -519,6 +527,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }
     }
     if (call && req.method === 'GET' && url === '/api/call/events') {
+      const generation = allowed && query.get('generation');
+      if (allowed && generation !== null && (!project || query.getAll('generation').length !== 1 ||
+          !/^[1-9][0-9]*$/.test(generation) || !Number.isSafeInteger(Number(generation)))) {
+        return json(res, 400, { error: 'bad-request' });
+      }
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
       res.write(': open\n\n');
       const write = (event) => {
@@ -532,11 +545,14 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
         res.write(`data: ${JSON.stringify(event)}\n\n`);
       };
       // #52: a project's stream carries only that project's running call, and closes when it ends
-      if (allowed && (!call.running || call.project?.id !== query.get('project'))) {
-        write(call.running ? { type: 'busy', project: call.project } : { type: 'idle' });
-        return res.end();
+      if (allowed) {
+        const type = !call.running ? (slot.starting ? 'starting' : 'idle')
+          : !project || call.project?.id !== project ? 'busy'
+          : generation !== null && Number(generation) !== call.generation ? 'stale-generation' : null;
+        if (type) { write({ type }); return res.end(); }
       }
       for (const event of call.current()) write(event);
+      if (generation) write({ type: 'replay-complete' });
       let timer = null;
       const off = call.subscribe((event) => {
         write(event);

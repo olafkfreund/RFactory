@@ -121,3 +121,107 @@ test('Jira renders markup in issue titles and statuses as text in the browser', 
   assert.equal(await row.locator('.evidence').textContent(), `state shown as: ${status}`);
   assert.equal(await row.locator('img, b').count(), 0);
 });
+
+test('project call readiness, live share announcements and keyboard controls at 390px', async t => {
+  assert.ok(executablePath, 'CHROMIUM_BIN or chromium on PATH is required for project readiness');
+  const owner = 'owner@example.com', member = 'member@example.com';
+  const project = { id: 'id-a', name: 'Alpha', slug: 'alpha', repository_ids: [1] };
+  const source = {
+    listProjects: async () => [project],
+    listRepositories: async () => [{ id: 1, project: 'fixture/alpha' }],
+    resolveProject: async slug => slug === 'alpha' ? { project } : { error: 'unknown' },
+    forRepositories: () => ({ standupData: async () => ({ cards: [], conflicting: 0,
+      freshness: { state: 'current', last_polled_at: null }, fetched_at: new Date().toISOString() }) }),
+  };
+  const listeners = new Set();
+  const emit = event => { for (const listener of listeners) listener(event); };
+  const call = { generation: 0, running: false,
+    async start() { this.project = project; this.running = true; this.generation++; },
+    async stop() { this.running = false; this.project = null; emit({ type: 'ended' }); },
+    current: () => [{ type: 'state', state: 'lobby' }],
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+  const server = createApp({ source, call, shares: { list: () => ({ pending: [], running: null, history: [] }) },
+    roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: [owner, member].join(','), RFACTORY_APPROVERS: owner }),
+    scope: { source: { repository_id: 1 }, projects: { allow: [{ id: project.id }] } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  for (const email of [owner, member]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 }, extraHTTPHeaders: { 'X-Forwarded-Email': email } });
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const tabTo = async locator => {
+      for (let i = 0; i < 50; i++) {
+        await page.keyboard.press('Tab');
+        if (await locator.evaluate(node => node === document.activeElement)) return;
+      }
+      assert.fail('Keyboard could not reach ' + locator);
+    };
+    await page.goto(origin + '/p/alpha', { waitUntil: 'domcontentloaded' });
+    const readiness = page.locator('#call-readiness');
+    const progress = page.locator('#share-progress');
+    const board = page.locator('#project-board-link');
+    assert.equal(await readiness.count(), 1, 'project call readiness region exists');
+    await readiness.filter({ hasText: 'No call running' }).waitFor();
+    await board.waitFor();
+    for (const region of [progress, readiness]) {
+      assert.equal(await region.getAttribute('role'), 'status');
+      assert.equal(await region.getAttribute('aria-live'), 'polite');
+      assert.equal(await region.getAttribute('aria-atomic'), 'true');
+    }
+    assert.equal(await page.getByRole('status').and(progress).count(), 1);
+    assert.equal(await progress.evaluate(el => el.closest('[hidden], #share') === null && el.textContent === ''), true);
+    assert.equal(await page.locator('#share').isHidden(), true);
+    const region = await progress.elementHandle();
+    await page.locator('#call-link').fill('https://meet.google.com/abc-defg-hij');
+    await tabTo(page.locator('#call-join'));
+    await page.keyboard.press('Enter');
+    await readiness.filter({ hasText: 'Waiting for admission' }).waitFor();
+    await tabTo(page.locator('#call-leave'));
+    await tabTo(board);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => [location.hash, document.activeElement.id].join(' ')), '#project-board project-board');
+    emit({ type: 'hearing', state: 'captions-off' });
+    emit({ type: 'state', state: 'in-call' });
+    await readiness.filter({ hasText: 'Checking captions' }).waitFor();
+    emit({ type: 'hearing', state: 'captions' });
+    await readiness.filter({ hasText: 'In call · Captions mode' }).waitFor();
+    emit({ type: 'hearing', state: 'own', dropped: 0 });
+    await readiness.filter({ hasText: 'Ready for questions' }).waitFor();
+    const share = state => emit({ type: 'share-updated', share: { id: 's', state, hash: 'h', project: 'Alpha', proposed_by: 'fixture' } });
+    share('proposed');
+    await progress.filter({ hasText: 'Awaiting approval' }).waitFor();
+    assert.equal(await region.evaluate(el => el === document.querySelector('#share-progress') && el.textContent === 'Awaiting approval'), true);
+    for (const name of ['Approve', 'Reject']) {
+      const button = page.locator('#share').getByRole('button', { name });
+      if (email === owner) await tabTo(button);
+      else assert.equal(await button.count(), 0);
+    }
+    share('running');
+    await progress.filter({ hasText: 'Sharing board' }).waitFor();
+    await tabTo(page.locator('#share').getByRole('button', { name: 'Stop' }));
+    await region.evaluate(el => {
+      window.progressChanges = 0;
+      new MutationObserver(() => window.progressChanges++).observe(el, { subtree: true, childList: true, characterData: true });
+    });
+    share('running');
+    emit({ type: 'mic', muted: true }); // ordered SSE barrier for the duplicate
+    await page.locator('#call-mic').filter({ hasText: 'mic muted' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.progressChanges, document.activeElement.textContent]), [0, 'Stop']);
+    share('failed');
+    await progress.filter({ hasText: 'Board share failed' }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await tabTo(page.locator('#call-leave'));
+    await page.keyboard.press('Enter');
+    await readiness.filter({ hasText: 'Call ended' }).waitFor();
+    assert.equal(await progress.textContent(), '');
+    await page.goto(origin + '/p/missing');
+    await page.locator('#project-info').filter({ hasText: "isn't available" }).waitFor();
+    assert.equal(await readiness.isHidden(), true);
+    await page.setExtraHTTPHeaders({ 'X-Forwarded-Email': 'outside@example.com' });
+    assert.equal((await page.goto(origin + '/p/alpha')).status(), 403);
+    await page.close();
+  }
+});

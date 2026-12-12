@@ -76,7 +76,8 @@ test('callevents filter --full keeps the text but not the roster', () => {
 
 // run the real callevents.js against a local server that answers every request with <status>, <headers> and <body>
 async function runEvents(status, headers, body, args = ['p 1']) {
-  const server = http.createServer((req, res) => { res.writeHead(status, headers); res.end(body); });
+  let url;
+  const server = http.createServer((req, res) => { url = req.url; res.writeHead(status, headers); res.end(body); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   try {
     const child = spawn(process.execPath, [path.join(__dirname, 'callevents.js'), ...args], {
@@ -85,7 +86,7 @@ async function runEvents(status, headers, body, args = ['p 1']) {
     let stdout = '';
     child.stdout.on('data', (c) => { stdout += c; });
     const code = await new Promise((r) => child.on('close', r));
-    return { code, stdout };
+    return { code, stdout, url };
   } finally { server.close(); }
 }
 const SSE = { 'content-type': 'text/event-stream' };
@@ -94,7 +95,11 @@ test('callevents exits 2 on a redirect, 3 on idle, 0 after the stream', async ()
   assert.equal((await runEvents(302, { location: '/login' }, '')).code, 2);
   const idle = await runEvents(200, SSE, 'data: {"type":"idle"}\n\n');
   assert.deepEqual([idle.code, idle.stdout], [3, '']);
-  const two = await runEvents(200, SSE, ': hi\ndata: {"type":"state","state":"in-call"}\n\ndata: nope\n\ndata: {"type":"hearing","state":"own"}\n\n');
+  for (const type of ['starting', 'stale-generation']) {
+    const result = await runEvents(200, SSE, 'data: ' + JSON.stringify({ type }) + '\n\n', ['p 1', '7']);
+    assert.deepEqual(result, { code: 3, stdout: '', url: '/api/call/events?project=p%201&generation=7' });
+  }
+  const two = await runEvents(200, SSE, ': hi\ndata: {"type":"state","state":"in-call"}\n\ndata: nope\n\ndata: {"type":"replay-complete"}\n\ndata: {"type":"hearing","state":"own"}\n\n');
   assert.equal(two.code, 0);
   assert.equal(two.stdout.trim().split('\n').length, 2);
 });
@@ -131,7 +136,7 @@ function bash(script, { node = 'exit 0', env = {} } = {}) {
 }
 
 // Run the whole readiness script with local command fakes; no browser or server is contacted.
-function readiness({ refused = false, markStopped = true, live = false, leftAfter = '',
+function readiness({ foreign = false, httpCode = 200, refused = false, markStopped = true, live = false, leftAfter = '',
   limits = '2.0', invalidAnswer = false, deleteDelay = 0, statusDelay = 0, stopWait = 3 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readiness-'));
   const verify = path.join(dir, 'desktop', 'verify');
@@ -158,12 +163,14 @@ while [ "$#" -gt 0 ]; do
     -X) shift; method=$1 ;;
     --data) shift; body=$1 ;;
     --max-time) shift; max=$1 ;;
+    -o) shift; out=$1 ;;
     http://dummy/*) path=$1 ;;
   esac
   shift
 done
-case "$path" in *'/api/call/status') route=status ;; *'/api/call') route=call ;; *) route=other ;; esac
+case "$path" in *'/api/call/status?project=dummy-project') route=scoped ;; *'/api/call/status') route=status ;; *'/api/call') route=call ;; *) route=other ;; esac
 printf '%s %s %s\n' "$method" "$route" "$body" >> '${dir}/calls.log'
+if [ -n "$out" ]; then echo '${httpCode}'; exec >"$out"; fi
 case "$method $route" in
   'POST call')
     ${refused ? "echo '{\"error\":\"busy\"}'" : `rm -f '${dir}/stopped'; printf '%s' "$body" | jq -r .listen > '${dir}/mode'; echo '{"ok":true}'`} ;;
@@ -172,18 +179,18 @@ case "$method $route" in
     sleep ${deleteDelay}
     ${markStopped ? `touch '${dir}/stopped'` : ':'}
     echo '{"ok":true}' ;;
-  'GET status')
+  'GET status'|'GET scoped')
     if [ -f '${dir}/stopped' ]; then
       echo "status max $max" >> '${dir}/calls.log'
       sleep ${statusDelay}
       echo '{"running":false,"starting":false,"generation":7}'
-    else echo '{"running":true,"starting":false,"generation":7,"project":{"id":"dummy-project"}}'; fi ;;
+    else echo '${foreign ? '{"running":true,"starting":false,"generation":7,"project":{"id":"foreign-project"}}' : '{"running":true,"starting":false,"busy":false,"generation":7}'}'; fi ;;
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh
 case "$1" in
   */callevents.js)
-    echo reader >> '${dir}/calls.log'
+    echo "reader $2 $3" >> '${dir}/calls.log'
     if [ '${live}' = false ]; then echo 'stream closed: idle' >&2; exit 3; fi
     trap 'exit 0' TERM
     mode=$(cat '${dir}/mode')
@@ -233,7 +240,17 @@ test('readiness closes an idle stream and stops each started mode with its gener
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /FAIL readiness-platform-stream/);
   assert.deepEqual(r.log.filter((line) => line.startsWith('DELETE call')).map((line) => line.includes('"generation":7')), [true, true]);
-  assert.deepEqual(r.log.slice(0, 3).map((line) => line.split(' ').slice(0, 2).join(' ')), ['POST call', 'GET status', 'reader']);
+  assert.ok(r.log.includes('reader dummy-project 7'));
+  assert.deepEqual(r.log.slice(0, 3).map((line) => line.split(' ').slice(0, 2).join(' ')), ['POST call', 'GET scoped', 'reader dummy-project']);
+});
+
+test('readiness rejects foreign legacy status before reader or exit-trap DELETE', () => {
+  for (const options of [{ foreign: true }, { httpCode: 403 }]) {
+    const r = readiness(options);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /PASS readiness-platform-start/);
+    assert.deepEqual(r.log.map(l => l.trim().split(' ').slice(0, 2).join(' ')), ['POST call', 'GET scoped']);
+  }
 });
 
 test('readiness does not stop a call when start was refused', () => {

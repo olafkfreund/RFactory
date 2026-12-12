@@ -229,14 +229,20 @@ for mode in platform audio; do
     continue
   fi
   pass "readiness-$mode-start"
-  r=$(approver GET /api/call/status) || true
-  if ! jq -e --arg p "$VERIFY_PROJECT_ID" '.running == true and .project.id == $p and (.generation | type == "number" and . >= 0 and . == floor)' >/dev/null 2>&1 <<<"$r"; then
+  status_base=${WEB_BASE:-$VERIFY_SERVER_URL}
+  project_query=$(jq -nr --arg p "$VERIFY_PROJECT_ID" '$p | @uri')
+  if ! http_code=$(printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -sS --max-time "$WEB_MAX" -X GET -H @- \
+      -o "$WORK/status.json" -w '%{http_code}' "${status_base%/}/api/call/status?project=$project_query") ||
+    [ "$http_code" != 200 ] ||
+    ! validated=$(jq -ser 'select(length == 1) | .[0] |
+      select(keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false) |
+      .generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' "$WORK/status.json"); then
     die 'check the call page; a call may be running'
   fi
-  GEN=$(jq -r '.generation' <<<"$r")
+  GEN=$validated
   pass "readiness-$mode-generation"
 
-  node "$ROOT/desktop/verify/callevents.js" "$VERIFY_PROJECT_ID" --full >"$EV" 2>"$EV.err" &
+  VERIFY_SERVER_URL=$status_base node "$ROOT/desktop/verify/callevents.js" "$VERIFY_PROJECT_ID" "$GEN" --full >"$EV" 2>"$EV.err" &
   EVPID=$!
   if wait_event 0 '.' "$((SECONDS + 15))"; then pass "readiness-$mode-stream"
   else
