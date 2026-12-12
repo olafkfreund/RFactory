@@ -84,11 +84,19 @@ Lead removes the web switch to disable CLI decisions. Revert slice B if necessar
 
 ## Deviations
 
+- Steps 2–4 ran before step 1 (lead decision 2026-12-12, recorded on step 1's Deps line). The PR merges only after step 1 passes.
+- After merging steps 2–4 the Containerfile check failed: the image did not copy `web/cli-decision-auth.js`. The lead fixed it in a separate commit.
+- Step 5 was done by agy (standard tier), not the lead.
+- Risk for step 1 and post-merge: the web pod fetches Keycloak's JWKS from `keycloak.freundcloud.org.uk`. The pod egress limit (#53) must allow it, or every CLI decision fails closed.
 None.
 
 ## Evidence
 
-Pending execution.
+- 2 red: signed CLI fixture → 403 before the change (Codex run 4e5edcde). 2: server+pod 87 passed, 0 failed (lead rerun).
+- 3: actions/shares/investigations 139 passed, 0 failed (lead rerun).
+- 4: cli, claude-cli and rfactory 46 passed, 0 failed (lead rerun).
+- 5: `node --test web/test/*.test.js core/test/*.test.js` → 900 passed, 0 failed (lead rerun, with real `npm ci` installs in core/ and web/).
+- 1: not run yet. It needs the slice A live sign-in (Keycloak client `rfactory-cli`), which needs the owner's OK.
 
 ## Review triage
 
