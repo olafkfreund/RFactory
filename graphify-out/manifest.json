@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797086000.8825262,
-    "seen": 1797086073.3096807,
-    "ast_hash": "b85258e16736c7ccc5ad95d8491b7fbb",
+    "mtime": 1797088019.3954833,
+    "seen": 1797088077.1060355,
+    "ast_hash": "dda4debb776988603016775e0690f2c6",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -294,9 +294,9 @@
     "semantic_hash": "d61efa4fa37775eea9d2ca89128dfbdd"
   },
   "core/test/redact.test.js": {
-    "mtime": 1797085922.5956323,
-    "seen": 1797086073.3098104,
-    "ast_hash": "38f0e60f54db72fc7145acc3e1eb127f",
+    "mtime": 1797087988.6308067,
+    "seen": 1797088077.1061711,
+    "ast_hash": "a54d53dab2c10433f46422444ef93959",
     "semantic_hash": ""
   },
   "core/test/roles.test.js": {

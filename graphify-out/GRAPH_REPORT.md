@@ -1,7 +1,7 @@
 # Graph Report - 2-linear-source  (2026-12-12)
 
 ## Corpus Check
-- 470 files · ~805,832 words
+- 470 files · ~805,995 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 23 file(s) not represented in the graph (top: (none) 11, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `15de679f`
+- Built from commit: `3f017080`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 

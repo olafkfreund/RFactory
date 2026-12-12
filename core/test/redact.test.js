@@ -529,3 +529,22 @@ test('joined credential scans resume after a completed Linear key', () => {
   assert.deepEqual(r.logSafeWindow(lines), ['[redacted]', '[redacted]', context + '[redacted]', '[redacted]',
     context + 'Authoriza', 'tion: [redacted]']);
 });
+
+test('a joined Bearer run stops at a completed Linear key', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const lines = ['context '.repeat(5) + 'Authorization: Bearer ' + key, 'ERROR: failed'];
+  const [first, second] = makeRedactor([]).logSafeWindow(lines);
+  assert.ok(!first.includes('lin_api_') && !first.includes('a'.repeat(20)), first);
+  assert.equal(second, 'ERROR: failed');
+});
+
+test('model text keeps dotted diagnostics that do not overlap a Linear key', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const diagnostic = 'Connection to customer-integration-gateway.production.example timed out';
+  assert.equal(makeRedactor([]).toModel(key + '\n' + diagnostic), '[redacted]\n' + diagnostic);
+});
+
+test('short log lines survive a complete GitLab token', () => {
+  const lines = ['glpat-' + 'g'.repeat(20), 'ERROR', 'request failed'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', 'ERROR', 'request failed']);
+});

@@ -227,8 +227,13 @@ function makeRedactor(secrets) {
 
   function redactString(input) {
     const spans = [...linearSpans(input)];
-    // In mixed Linear text, recognize the entire dotted token even if its prefix overlaps.
-    if (spans.length) for (const span of jwtSpans(input, true)) spans.push(span);
+    // In mixed Linear text, recognize the entire dotted token even if its prefix overlaps; only tokens a key touches.
+    const linear = mergeSpans(spans.map(span => [...span]));
+    let k = 0;
+    if (linear.length) for (const span of jwtSpans(input, true)) { // both in start order: one pass
+      while (k < linear.length && linear[k][1] <= span[0]) k++;
+      if (k < linear.length && linear[k][0] < span[1]) spans.push(span);
+    }
     for (const span of legacyPemSpans(input)) spans.push(span);
     for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
     for (const { value } of pwdSpans(input)) spans.push(value);
@@ -291,7 +296,7 @@ function makeRedactor(secrets) {
     const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
-    for (const pattern of [...PATTERNS, WRAPPED_GITLAB, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+    for (const pattern of [...PATTERNS, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;
@@ -402,16 +407,17 @@ function makeRedactor(secrets) {
       let bearerRun = -1; // end of the token run the last Bearer scanned: a later Bearer inside it is covered already
       for (const found of joined.matchAll(/bearer/gi)) {
         if (found.index < bearerRun) continue;
-        const after = found.index + 6;
-        let at = after;
+        const keywordEnd = found.index + 6;
+        let at = keywordEnd;
         while (at < joined.length && (joined[at] === ' ' || joined[at] === '\t')) at++;
         if (joined[at] === '\n') {
           at++;
           while (at < joined.length && (joined[at] === ' ' || joined[at] === '\t')) at++;
         }
-        if (at === after && !joinAt.has(after)) continue; // no separator: not a Bearer token
+        if (at === keywordEnd && !joinAt.has(keywordEnd)) continue; // no separator: not a Bearer token
         let end = at;
-        while (end < joined.length && tokenChar(joined.charCodeAt(end))) end++;
+        const stop = Math.min(joined.length, after(patBoundaries, at)); // a completed PAT ends the token run
+        while (end < stop && tokenChar(joined.charCodeAt(end))) end++;
         bearerRun = end;
         if (end - at >= 16 && crosses(found.index, end)) addJoined(found.index, end);
       }

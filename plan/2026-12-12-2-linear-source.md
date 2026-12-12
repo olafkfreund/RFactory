@@ -115,6 +115,8 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 
 - Re-review found that sequential replacements could expose a named credential after a Linear key. Model and log text now merge matches from the original input before rendering, including overlapping JWT-shaped text in a Linear input. Generic hex and base64 scans remain in log windows. Joined JWT and authorization scans now stop at completed Linear key boundaries and resume independently after them.
 
+- Codex review of `3f01708` found three over-redactions. They are fixed with regression tests. The joined Bearer token run now stops at a completed Linear key boundary. In model text, the JWT heuristic now keeps only dotted tokens that overlap a Linear span. `logSafeWindow` no longer applies the multiline `WRAPPED_GITLAB` matcher, so GitLab tokens keep their existing log-window wrap rules. Generic hex and base64 masking is unchanged.
+
 ## Evidence
 
 Pending implementation.
