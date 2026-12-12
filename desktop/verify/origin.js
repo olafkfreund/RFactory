@@ -23,6 +23,23 @@ function parseOrigin(raw, { defaultOrigin = null, loopbackOnly = false } = {}) {
   return url.origin;
 }
 
+// These CLI processes each open one target. Replace Node's startup proxy dispatcher
+// before opening a loopback connection, including native WebSocket handshakes.
+function useDirectLoopbackTransport(url) {
+  const hostname = new URL(url).hostname.replace(/\.$/, '');
+  const local = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '[::1]'
+    || (isIPv4(hostname) && hostname.startsWith('127.')) || /^\[::ffff:7f[0-9a-f]{2}:/.test(hostname);
+  if (!local) return;
+  const proxyFlag = /(?:^|\s)--use[-_]env[-_]proxy(?:=\S*)?(?=\s|$)/;
+  const options = (process.env.NODE_OPTIONS || '').replace(/["\\]/g, '');
+  if (process.env.NODE_USE_ENV_PROXY !== '1' && !process.execArgv.some(arg => proxyFlag.test(arg)) && !proxyFlag.test(options)) return;
+  const { setGlobalProxyFromEnv } = require('node:http');
+  if (typeof setGlobalProxyFromEnv !== 'function') {
+    throw Object.assign(new Error('loopback connection refused in env-proxy mode'), { exitCode: 2 });
+  }
+  setGlobalProxyFromEnv({ ...process.env, no_proxy: '*', NO_PROXY: '*' });
+}
+
 function parseCookies(cookieHeader, url) {
   if (/[\r\n\0]/.test(cookieHeader)) throw new Error('invalid cookie');
   return cookieHeader.split(';').map(pair => pair.trim()).filter(Boolean).map(pair => {
@@ -41,4 +58,4 @@ if (require.main === module) {
   } catch (err) { console.error(err.message); process.exitCode = 2; }
 }
 
-module.exports = { DEFAULT_CLUSTER_ORIGIN, parseOrigin, parseCookies };
+module.exports = { DEFAULT_CLUSTER_ORIGIN, parseOrigin, parseCookies, useDirectLoopbackTransport };

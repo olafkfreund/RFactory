@@ -3,7 +3,7 @@
 // (timings) keeps no text and no names; --full keeps every field except the roster.
 //   node callevents.js <project_id> [--full]      env: VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE
 // Exit 2: usage, login or read error; 3: no call running (first event idle or busy); 0: the stream ended.
-const { DEFAULT_CLUSTER_ORIGIN, parseOrigin } = require('./origin.js');
+const { DEFAULT_CLUSTER_ORIGIN, parseOrigin, useDirectLoopbackTransport } = require('./origin.js');
 const STATES = ['joining', 'lobby', 'in-call', 'left', 'removed', 'error', 'stopped'];
 const HEARING = ['captions', 'captions-off', 'own', 'no-audio', 'notice-failed'];
 const GREETING = ['done', 'cancelled', 'failed'];
@@ -52,6 +52,7 @@ async function main() {
   try {
     const base = parseOrigin(VERIFY_SERVER_URL ?? '', { defaultOrigin: DEFAULT_CLUSTER_ORIGIN });
     if (/[\r\n]/.test(VERIFY_APPROVER_COOKIE)) throw new Error('invalid approver cookie');
+    useDirectLoopbackTransport(base);
     const res = await fetch(`${base}/api/call/events?project=${encodeURIComponent(project)}`,
       { headers: { cookie: VERIFY_APPROVER_COOKIE }, redirect: 'manual' });
     if (res.status !== 200 || !(res.headers.get('content-type') || '').startsWith('text/event-stream')) {

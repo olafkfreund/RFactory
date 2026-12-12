@@ -7,10 +7,11 @@
 //                                        code, then, on 101, hold the stream until killed and print "closed" when the runner ends it
 //   node liveview.js page <pageurl>      load the noVNC page in headless Chrome ($VERIFY_CHROME); print "frame" or "noframe: <why>"
 // The session cookie (name=value) is read from $LV_COOKIE (not argv), goes in a cookie header and is never printed.
-const { parseCookies, parseOrigin } = require('./origin.js');
+const { parseCookies, parseOrigin, useDirectLoopbackTransport } = require('./origin.js');
 const out = (s) => process.stdout.write(`${s}\n`);
 
 function connect(url, headers) {
+  useDirectLoopbackTransport(url);
   const ws = new WebSocket(url, { headers });
   ws.binaryType = 'arraybuffer';
   return ws;
@@ -41,6 +42,12 @@ async function runPage(url, { cookie, chromium, executablePath }) {
   try {
     const origin = parseOrigin(url.match(/^https?:\/\/[^/?#]+/)?.[0]);
     const context = await browser.newContext({ serviceWorkers: 'block' });
+    // WebSocket routing covers frames. Disable worker constructors in each frame before page code runs.
+    await context.addInitScript(() => {
+      for (const name of ['Worker', 'SharedWorker']) {
+        Object.defineProperty(globalThis, name, { value: undefined, writable: false, configurable: false });
+      }
+    });
     await context.route('**/*', async route => {
       if (new URL(route.request().url()).origin !== origin) return route.abort();
       // Playwright does not route subsequent redirect hops. This page check needs a direct response.
@@ -118,4 +125,8 @@ async function main() {
   } else { console.error('unknown mode'); process.exit(2); }
 }
 module.exports = { runPage };
-if (require.main === module) main().catch((e) => { out(`error: ${e.message}`); process.exit(1); });
+if (require.main === module) main().catch((e) => {
+  if (e.exitCode === 2) console.error(e.message);
+  else out(`error: ${e.message}`);
+  process.exit(e.exitCode || 1);
+});

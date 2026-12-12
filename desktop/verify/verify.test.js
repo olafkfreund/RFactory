@@ -557,7 +557,7 @@ test('page installs each cookie chunk before navigation', (t) => {
   if (fs.existsSync(path.join(__dirname, 'origin.js'))) fs.copyFileSync(path.join(__dirname, 'origin.js'), path.join(dir, 'origin.js'));
   fs.writeFileSync(path.join(pkg, 'index.js'), `exports.chromium = { launch: async () => ({
     close() {}, newContext: async () => ({
-      route() {}, routeWebSocket() {},
+      route() {}, routeWebSocket() {}, addInitScript() {},
       addCookies(cookies) { console.log(JSON.stringify(cookies)); },
       newPage: async () => ({ goto() { console.log('goto'); }, waitForFunction() {} })
     })
@@ -656,7 +656,7 @@ test('page helper binds parsed chunks to the target before goto', async () => {
   for (const bad of ['bad', '=v', 'a=b\rc', 'a=b\nc', 'a=b\0']) assert.throws(() => parseCookies(bad, url));
   const events = [];
   const chromium = { launch: async () => ({ close() {}, newContext: async () => ({
-    route() {}, routeWebSocket() {},
+    route() {}, routeWebSocket() {}, addInitScript() {},
     addCookies: entries => events.push(entries),
     newPage: async () => ({ goto: target => events.push(target), waitForFunction() {} }),
   }) }) };
@@ -672,6 +672,7 @@ test('page confines requests, redirect responses and sockets to the checked port
   let requestHandler, socketHandler;
   const context = {
     addCookies() {},
+    addInitScript() {},
     route(pattern, handler) { requestHandler = handler; },
     routeWebSocket(pattern, handler) { socketHandler = handler; },
     newPage: async () => ({
@@ -702,6 +703,31 @@ test('page confines requests, redirect responses and sockets to the checked port
   assert.deepEqual(events, ['block', ['fetch', origin, 0], 'delivered', 'aborted', ['fetch', origin, 0], 'aborted', 'connected', 'closed']);
 });
 
+test('page prevents dedicated and shared workers from starting before navigation scripts', async () => {
+  const vm = require('node:vm');
+  const { runPage } = require('./liveview');
+  const sockets = [];
+  class FakeWorker { constructor() { sockets.push('ws://127.0.0.1:4181'); } }
+  const realm = vm.createContext({ Worker: FakeWorker, SharedWorker: FakeWorker });
+  const results = [];
+  const context = {
+    route() {}, routeWebSocket() {}, addCookies() {},
+    addInitScript(script) { vm.runInContext('(' + script.toString() + ')()', realm); },
+    newPage: async () => ({
+      goto() {
+        for (const name of ['Worker', 'SharedWorker']) {
+          results.push(vm.runInContext(`try { new ${name}('worker.js'); 'started' } catch (err) { err.name }`, realm));
+        }
+      },
+      waitForFunction() {},
+    }),
+  };
+  const chromium = { launch: async () => ({ close() {}, newContext: async () => context }) };
+  await runPage('http://127.0.0.1:4180/desktop.html', { cookie: 'c=dummy', chromium });
+  assert.deepEqual(sockets, []);
+  assert.deepEqual(results, ['TypeError', 'TypeError']);
+});
+
 async function localOrigin(t, handler) {
   const server = http.createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -709,8 +735,51 @@ async function localOrigin(t, handler) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-async function runShell(args, env) {
-  const child = spawn('bash', args, { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+for (const client of ['callevents', 'liveview']) {
+  test(client + ' bypasses the recording proxy for loopback', async t => {
+    let proxied = 0, received = 0;
+    const proxy = require('node:net').createServer(socket => { proxied++; socket.destroy(); });
+    await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => proxy.close(resolve)));
+    const origin = await localOrigin(t, (req, res) => {
+      if (req.headers.cookie === 'c=dummy') received++;
+      res.writeHead(200, SSE);
+      res.end('data: {"type":"idle"}\n\n');
+    });
+    const args = client === 'callevents' ? ['p1'] : ['key', origin.replace('http:', 'ws:') + '/socket'];
+    const modes = [{ env: { NODE_USE_ENV_PROXY: '1' } }];
+    if (process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+      modes.push({ flags: ['--use-env-proxy'] }, { env: { NODE_OPTIONS: '--use-env-proxy' } });
+    }
+    const dir = fixtureDir(t);
+    const noDispatcher = path.join(dir, 'no-dispatcher.js');
+    fs.writeFileSync(noDispatcher, "require('node:http').setGlobalProxyFromEnv = undefined;");
+    const env = { HTTP_PROXY: 'http://127.0.0.1:' + proxy.address().port, HOME: dir,
+      VERIFY_SERVER_URL: origin, VERIFY_APPROVER_COOKIE: 'c=dummy', LV_COOKIE: 'c=dummy' };
+    for (const mode of modes) {
+      const cli = [...(mode.flags || []), path.join(__dirname, client + '.js'), ...args];
+      const run = flags => runCommand(process.execPath, [...flags, ...cli], { ...env, ...mode.env });
+      if (typeof http.setGlobalProxyFromEnv === 'function') {
+        const direct = await run([]);
+        assert.equal(proxied, 0);
+        assert.equal(received, 1);
+        // The fake answers with idle SSE and declines WebSocket upgrades.
+        assert.equal(direct.status, client === 'callevents' ? 3 : 1);
+        received = 0;
+      }
+      const refused = await run(['--require', noDispatcher]);
+      assert.equal(proxied, 0);
+      assert.equal(received, 0);
+      assert.equal(refused.status, 2);
+      assert.equal(refused.err.trim(), 'loopback connection refused in env-proxy mode');
+    }
+  });
+}
+
+const runShell = (args, env) => runCommand('bash', args, env);
+
+async function runCommand(command, args, env) {
+  const child = spawn(command, args, { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   child.stdout.on('data', c => { out += c; });
   child.stderr.on('data', c => { err += c; });
