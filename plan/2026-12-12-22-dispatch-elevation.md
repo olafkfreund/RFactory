@@ -66,11 +66,16 @@ Revert the slice to restore the prior behavior in which only explicit build and 
 
 ## Deviations
 
-None yet.
+The backlog tier regression checks refusal at proposal and zero writer calls. It does not replay the post-read promotion and simulated build on the old code.
 
 ## Evidence
 
-<!-- Record red and passing test evidence during implementation. -->
+- 1 red: `node --test --test-name-pattern='build-dispatching card edit' web/test/actions.test.js` → 11 failed, 1 passed before the fix. Ungated proposals returned 202 and grant loss allowed the fake SDK handoff.
+- 1: `node --test core/test/actions.test.js web/test/actions.test.js core/test/cfactory-write.test.js` → 97 passed, 0 failed.
+- O1: web/test/actions.test.js
+- O2: web/test/actions.test.js
+- O3: core/test/actions.test.js
+- O3: web/test/actions.test.js
 
 ## Review triage
 
