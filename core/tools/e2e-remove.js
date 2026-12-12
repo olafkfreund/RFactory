@@ -1,10 +1,32 @@
+#!/usr/bin/env node
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn: nodeSpawn } = require('node:child_process');
 const { isDeepStrictEqual: equal } = require('node:util');
-const { hashOf, compare, compareAfter } = require('../bin/e2e-inventory.js');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+const { hashOf, compare, compareAfter, takeInventory } = require('../bin/e2e-inventory.js');
+const { makeRedactor } = require('../src/redact.js');
+const { createCfactorySource, boundedFetch } = require('../src/sources/cfactory.js');
 
 const setKeyPattern = /^(olafkfreund|freundcloud)\/e2e-\d{8}-p1-\d+$/;
 const keptProject = '5d78d4b9-35f9-4445-92c1-78f3ff60a494';
+const HASH_PATTERN = /^[0-9a-f]{64}$/;
+const KEY_PATTERN = /^(acw|cfk)_[A-Za-z0-9]{16,}$/;
+const DELETE_TOOLS = new Set(['cfactory_delete_card', 'cfactory_delete_git_repository']);
+const CFACTORY_TIMEOUT_MS = 30000;
+const GITHUB_TIMEOUT_MS = 60000;
+const FIXED = new Set([
+  'list-read-failed', 'list-hash-mismatch', 'approve-hash-mismatch', 'invalid-plan', 'unknown-set',
+  'nothing-to-remove', 'protected-target', 'holds-read-failed', 'factories-read-failed', 'scope-read-failed',
+  'key-read-failed', 'write-key-read-failed', 'inventory-read-failed', 'inventory-ambiguous',
+  'invalid-holds', 'invalid-factories', 'github-read-failed', 'cfactory-delete-failed', 'github-delete-failed',
+]);
+const USAGE = 'usage: e2e-remove --list <list.json> --approve-hash <sha256> ' +
+  '[--only <set-key>] [--phase cfactory|github|all] ' +
+  '[--holds <holds.json>] [--factories <factories.json>] [--write-key-file <file>] [--apply]';
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fail = (code) => { throw new Error(code); };
@@ -107,4 +129,272 @@ function compareAfterPhase(approved, fresh, { only = null, phase = 'all' } = {})
   return comparePartial(approved, fresh, { only, phase }, phase === 'cfactory');
 }
 
-module.exports = { buildRemovalPlan, compareBeforePhase, compareAfterPhase };
+function readJson(file, code) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { fail(code); }
+}
+
+function readKeyFile(file, code) {
+  try {
+    if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('path');
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    let key;
+    let stat;
+    try {
+      stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('mode');
+      key = fs.readFileSync(fd, 'utf8').trim();
+    } finally { fs.closeSync(fd); }
+    if (!KEY_PATTERN.test(key)) throw new Error('format');
+    return { key, stat, real: fs.realpathSync(file) };
+  } catch { fail(code); }
+}
+
+function readSourceConfig(dir) {
+  const scope = readJson(path.join(dir, 'scope.json'), 'scope-read-failed');
+  if (!object(scope)) fail('scope-read-failed');
+  const source = scope.source;
+  let url;
+  try {
+    if (source?.kind !== 'cfactory' || typeof source.mcp_url !== 'string' || !URL.canParse(source.mcp_url)) throw new Error('shape');
+    url = new URL(source.mcp_url);
+    if (url.protocol !== 'https:' && (url.protocol !== 'http:' || url.hostname !== '127.0.0.1')) throw new Error('shape');
+  } catch { fail('key-read-failed'); }
+  const readInfo = readKeyFile(source.key_file, 'key-read-failed');
+  return { readKey: readInfo.key, readStat: readInfo.stat, readReal: readInfo.real, mcpUrl: source.mcp_url, scopeWriteKeyFile: source.write_key_file };
+}
+
+function readWriteKey(candidate, readInfo) {
+  const writeInfo = readKeyFile(candidate, 'write-key-read-failed');
+  if (writeInfo.real === readInfo.readReal || (writeInfo.stat.dev === readInfo.readStat.dev && writeInfo.stat.ino === readInfo.readStat.ino)) {
+    fail('write-key-read-failed');
+  }
+  return writeInfo.key;
+}
+
+function withTimeout(promise, ms, code) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(code)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function defaultWriteClientFactory({ mcpUrl, key, timeoutMs = CFACTORY_TIMEOUT_MS }) {
+  const client = new Client({ name: 'rfactory-e2e-remove', version: '0' });
+  const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+    fetch: boundedFetch,
+    requestInit: { redirect: 'error', headers: { Authorization: `Bearer ${key}` } },
+  });
+  try {
+    await withTimeout(client.connect(transport), timeoutMs, 'cfactory-delete-failed');
+    return client;
+  } catch (error) {
+    try { await client.close(); } catch {}
+    throw error;
+  }
+}
+
+async function invokeDelete(client, name, args, timeoutMs) {
+  if (!DELETE_TOOLS.has(name)) fail('internal');
+  if (name === 'cfactory_delete_card' && (typeof args.card_key !== 'string' || !args.card_key || /^FCT-/i.test(args.card_key))) fail('internal');
+  if (name === 'cfactory_delete_git_repository' && (!Number.isSafeInteger(args.repository_id) || args.repository_id <= 2)) fail('internal');
+  let reply;
+  try {
+    reply = await withTimeout(
+      Promise.resolve().then(() => client.callTool({ name, arguments: args })),
+      timeoutMs,
+      'cfactory-delete-failed',
+    );
+  } catch { fail('cfactory-delete-failed'); }
+  if (!reply || reply.isError || !Array.isArray(reply.content)) fail('cfactory-delete-failed');
+  const text = reply.content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { fail('cfactory-delete-failed'); }
+  if (!object(parsed) || parsed.error) fail('cfactory-delete-failed');
+}
+
+// fixed gh argument lists with no shell; stderr is dropped so raw errors or tokens cannot leak
+function runGh(spawn, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const bad = () => reject(new Error('github-delete-failed'));
+    let child;
+    try { child = spawn('gh', args, { stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return bad(); }
+    let text = '';
+    let done = false;
+    const end = (fn) => { if (!done) { done = true; clearTimeout(timer); fn(); } };
+    const timer = setTimeout(() => end(() => { try { child.kill(); } catch {} bad(); }), timeoutMs);
+    if (child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { text += chunk; });
+    }
+    child.on('error', () => end(bad));
+    child.on('close', (code) => end(() => {
+      if (code !== 0) return bad();
+      resolve(text);
+    }));
+  });
+}
+
+async function verifyGithubLogin(spawn, timeoutMs) {
+  const text = await runGh(spawn, ['api', '--method', 'GET', '/user'], timeoutMs);
+  let user;
+  try { user = JSON.parse(text); } catch { fail('github-delete-failed'); }
+  if (!object(user) || user.login !== 'olafkfreund') fail('github-delete-failed');
+}
+
+async function applyGithubStep(spawn, step, timeoutMs) {
+  if ((step.kind !== 'github_delete_repo' && step.kind !== 'github_archive_repo') ||
+      typeof step.fullName !== 'string' || !setKeyPattern.test(step.fullName.toLowerCase())) fail('internal');
+  const verb = step.kind === 'github_archive_repo' ? 'archive' : 'delete';
+  await runGh(spawn, ['repo', verb, step.fullName, '--yes'], timeoutMs);
+}
+
+function describeStep(step) {
+  if (step.kind === 'cfactory_delete_card') return `delete card ${step.cardKey}`;
+  if (step.kind === 'cfactory_delete_git_repository') return `delete entry ${step.repositoryId}`;
+  if (step.kind === 'github_delete_repo') return `delete repository ${step.fullName}`;
+  if (step.kind === 'github_archive_repo') return `archive repository ${step.fullName}`;
+  fail('internal');
+}
+
+function parseArgs(argv) {
+  const flags = {
+    '--list': 1, '--approve-hash': 1, '--only': 1, '--phase': 1,
+    '--holds': 1, '--factories': 1, '--write-key-file': 1, '--apply': 0,
+  };
+  const got = {};
+  for (let i = 0; i < argv.length; i++) {
+    const name = argv[i];
+    if (!Object.hasOwn(flags, name) || Object.hasOwn(got, name)) return null;
+    if (flags[name]) {
+      if (typeof argv[i + 1] !== 'string' || !argv[i + 1] || argv[i + 1].startsWith('--')) return null;
+      got[name] = argv[++i];
+    } else got[name] = true;
+  }
+  if (!got['--list'] || !got['--approve-hash'] || (got['--apply'] && !got['--holds'])) return null;
+  if (got['--phase'] && !['all', 'cfactory', 'github'].includes(got['--phase'])) return null;
+  return got;
+}
+
+async function main(argv, env, write, {
+  spawn = nodeSpawn,
+  sourceFactory = createCfactorySource,
+  writeClientFactory = defaultWriteClientFactory,
+  cfactoryTimeoutMs = CFACTORY_TIMEOUT_MS,
+  githubTimeoutMs = GITHUB_TIMEOUT_MS,
+} = {}) {
+  let redactor = makeRedactor([]);
+  const out = (line) => write(redactor.logSafe(String(line)));
+  const args = parseArgs(argv);
+  if (!args) { out(USAGE); return 2; }
+
+  const phase = args['--phase'] ?? 'all';
+  const only = args['--only'] ?? null;
+  let executing = false;
+  let applied = 0;
+  let totalSteps = 0;
+  let writeClient;
+
+  try {
+    const approved = readJson(args['--list'], 'list-read-failed');
+    if (!object(approved) || approved.version !== 1) fail('invalid-plan');
+    if (typeof approved.hash !== 'string' || hashOf(approved) !== approved.hash) fail('list-hash-mismatch');
+    if (!HASH_PATTERN.test(args['--approve-hash']) || args['--approve-hash'] !== approved.hash) fail('approve-hash-mismatch');
+    const plan = buildRemovalPlan(approved, { only, phase });
+    totalSteps = plan.steps.length;
+
+    // default mode is strictly offline: never touch scope, keys, holds, factories, CFactory, or gh
+    if (!args['--apply']) {
+      for (const step of plan.steps) out(`[dry-run] ${describeStep(step)}`);
+      for (const item of plan.manual) out(`[manual] unregister aifactory project ${item.projectId}`);
+      return 0;
+    }
+
+    const holds = readJson(args['--holds'], 'holds-read-failed');
+    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
+    const configDir = env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`;
+
+    // pre-check runs via read-only takeInventory; phase github passes approved because CFactory targets are already gone
+    const before = await takeInventory({
+      holds, factories, approved: phase === 'github' ? approved : null, env, spawn, sourceFactory,
+    });
+    const sourceInfo = readSourceConfig(configDir);
+    redactor = makeRedactor([sourceInfo.readKey]);
+
+    const preDiff = compareBeforePhase(approved, before, { only, phase });
+    if (preDiff.length) {
+      for (const line of preDiff) out(line);
+      return 1;
+    }
+
+    const hasCfactory = plan.steps.some((s) => s.kind === 'cfactory_delete_card' || s.kind === 'cfactory_delete_git_repository');
+    let writeKey = null;
+    if (hasCfactory) {
+      writeKey = readWriteKey(args['--write-key-file'] ?? sourceInfo.scopeWriteKeyFile, sourceInfo);
+      redactor = makeRedactor([sourceInfo.readKey, writeKey]);
+    }
+
+    executing = true;
+    try {
+      if (hasCfactory) {
+        let timedOut = false;
+        try {
+          const pending = Promise.resolve().then(() => writeClientFactory({
+            mcpUrl: sourceInfo.mcpUrl, key: writeKey, redactor, timeoutMs: cfactoryTimeoutMs,
+          }));
+          // if the factory resolves after timeout, close the late client instead of leaking it
+          pending.then((client) => { if (timedOut) try { client?.close?.(); } catch {} }, () => {});
+          writeClient = await withTimeout(pending, cfactoryTimeoutMs, 'cfactory-delete-failed');
+        } catch {
+          timedOut = true;
+          fail('cfactory-delete-failed');
+        }
+      }
+
+      let githubVerified = false;
+      for (const step of plan.steps) {
+        if (step.kind === 'cfactory_delete_card') {
+          await invokeDelete(writeClient, 'cfactory_delete_card', { card_key: step.cardKey }, cfactoryTimeoutMs);
+        } else if (step.kind === 'cfactory_delete_git_repository') {
+          await invokeDelete(writeClient, 'cfactory_delete_git_repository', { repository_id: step.repositoryId }, cfactoryTimeoutMs);
+        } else if (step.kind === 'github_delete_repo' || step.kind === 'github_archive_repo') {
+          if (!githubVerified) {
+            await verifyGithubLogin(spawn, githubTimeoutMs);
+            githubVerified = true;
+          }
+          await applyGithubStep(spawn, step, githubTimeoutMs);
+        } else {
+          fail('internal');
+        }
+        applied++;
+        out(`[applied] ${describeStep(step)}`);
+      }
+      executing = false;
+    } finally {
+      try { await writeClient?.close?.(); } catch {}
+    }
+
+    for (const item of plan.manual) out(`[manual] unregister aifactory project ${item.projectId}`);
+
+    const after = await takeInventory({ holds, factories, approved, env, spawn, sourceFactory });
+    const postDiff = compareAfterPhase(approved, after, { only, phase });
+    if (postDiff.length) {
+      for (const line of postDiff) out(line);
+      return 1;
+    }
+    out('[after-check] ok');
+    return 0;
+  } catch (error) {
+    if (executing) out(`[stopped] after ${applied}/${totalSteps} actions`);
+    out(`error: ${FIXED.has(error?.message) ? error.message : 'internal'}`);
+    return 4;
+  }
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2), process.env, (line) => process.stdout.write(`${line}\n`)).then((code) => {
+    process.exitCode = code;
+  });
+}
+
+module.exports = { main, buildRemovalPlan, compareBeforePhase, compareAfterPhase };

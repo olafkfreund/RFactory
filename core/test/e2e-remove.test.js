@@ -2,8 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildRemovalPlan, compareBeforePhase, compareAfterPhase } = require('../tools/e2e-remove.js');
-const { hashOf } = require('../bin/e2e-inventory.js');
+const fs = require('node:fs');
+const os = require('node:os');
+const nodePath = require('node:path');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { buildRemovalPlan, compareBeforePhase, compareAfterPhase, main } = require('../tools/e2e-remove.js');
+const { hashOf, takeInventory } = require('../bin/e2e-inventory.js');
 
 function fixture() {
   const sets = ['remove', 'archive', 'held'].map((state, i) => {
@@ -139,4 +144,537 @@ test('single-set and full final checks distinguish removal from archive', () => 
   fresh.sets.shift();
   fresh.sets[0].github.archived = true;
   assert.deepEqual(compareAfterPhase(record, fresh), []);
+});
+
+// ---- step 2: CLI, write-key validation, executors, fail-fast, redaction, post-checks (fakes only) ----
+
+const KEPT_ID = '5d78d4b9-35f9-4445-92c1-78f3ff60a494';
+const READ_KEY = 'cfk_ReadKey1234567890abcd';
+const WRITE_KEY = 'acw_WriteKey0987654321xyz';
+const ALT_WRITE_KEY = 'acw_AltWriteKey1122334455';
+const COMMENT = 'https://github.com/olafkfreund/RFactory/issues/60#issuecomment-456';
+const SHA = 'b'.repeat(40);
+const repoPath = (id) => `olafkfreund/e2e-20261212-P1-${id}`;
+
+function makeWorld({ cardsFor = [10, 11, 12] } = {}) {
+  const ids = [10, 11, 12];
+  return {
+    cfactory: {
+      default_repository_id: 1,
+      connections: [{ id: 1, provider: 'github', label: 'main' }],
+      repositories: [
+        { id: 1, connection_id: 1, project: 'olafkfreund/tfactory-testing', aifactory_project_id: KEPT_ID, updated_at: 'now' },
+        { id: 2, connection_id: 1, project: 'olafkfreund/aifactory-demo', aifactory_project_id: KEPT_ID, updated_at: 'now' },
+        ...ids.map((id) => ({ id, connection_id: 1, project: repoPath(id), aifactory_project_id: `p${id}`, updated_at: 'now' })),
+      ],
+      projects: [
+        { id: KEPT_ID, name: 'Kept', slug: 'kept', repository_ids: [1, 2] },
+        ...ids.map((id) => ({ id: `p${id}`, name: `Project ${id}`, slug: `p${id}`, repository_ids: [id] })),
+      ],
+      cards: cardsFor.map((id) => ({
+        card_key: `E2E-${id}`, repository_id: id, issue_ref: null, status: 'backlog',
+        stage_runs: null, correlation_key: null, updated_at: 'now',
+      })),
+    },
+    github: [
+      { full_name: 'olafkfreund/tfactory-testing', node_id: 'node-kept-1', archived: false },
+      { full_name: 'olafkfreund/aifactory-demo', node_id: 'node-kept-2', archived: false },
+      ...ids.map((id) => ({ full_name: repoPath(id), node_id: `node-${id}`, archived: false })),
+    ],
+    factories: Object.fromEntries(ids.map((id) => [`p${id}`, Object.fromEntries(
+      ['aifactory', 'pfactory', 'tfactory'].map((name) => [name, { checked: true, running: false }]))])),
+    holds: {
+      holds: [{ repository_id: 12, reason: 'campaign' }],
+      releases: [],
+      archive: [{ repository_id: 11, by: 'owner', link: COMMENT }],
+    },
+  };
+}
+
+function makeHarness(world, {
+  readLogin = 'olafkfreund',
+  writeLogin = 'olafkfreund',
+  onWriteTool,
+  onGhWrite,
+  branchName = () => 'main',
+  mutateCfactory = true,
+  mutateGithub = true,
+} = {}) {
+  const events = [];
+  const sourceCloses = [];
+  const writeCloses = [];
+  const ghCalls = [];
+  const writeCalls = [];
+
+  const sourceFactory = () => ({
+    start: async () => { events.push('read:start'); },
+    inventory: async () => { events.push('read:inventory'); return structuredClone(world.cfactory); },
+    close: async () => { events.push('read:close'); sourceCloses.push(true); },
+  });
+
+  const writeClientFactory = async ({ mcpUrl, key }) => {
+    events.push(`write:connect:${mcpUrl}`);
+    return {
+      callTool: async ({ name, arguments: args }) => {
+        writeCalls.push({ name, args, key });
+        events.push(`write:${name}:${JSON.stringify(args)}`);
+        if (onWriteTool) {
+          const override = await onWriteTool({ name, args, key, world });
+          if (override !== undefined) return override;
+        }
+        if (mutateCfactory) {
+          if (name === 'cfactory_delete_card') {
+            world.cfactory.cards = world.cfactory.cards.filter((c) => c.card_key !== args.card_key);
+          } else if (name === 'cfactory_delete_git_repository') {
+            world.cfactory.repositories = world.cfactory.repositories.filter((r) => r.id !== args.repository_id);
+            world.cfactory.projects = world.cfactory.projects.filter((p) => {
+              p.repository_ids = p.repository_ids.filter((id) => id !== args.repository_id);
+              return p.repository_ids.length > 0;
+            });
+          }
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
+      },
+      close: async () => { events.push('write:close'); writeCloses.push(true); },
+    };
+  };
+
+  const ghRow = (r) => ({
+    node_id: r.node_id, full_name: r.full_name, name: r.full_name.split('/')[1],
+    owner: { login: r.full_name.split('/')[0] }, visibility: 'private', archived: r.archived,
+    pushed_at: 'p', updated_at: 'u',
+  });
+
+  const spawn = (command, args, options) => {
+    ghCalls.push({ command, args, options });
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+
+    const respond = (payload, exit = 0) => setImmediate(() => {
+      if (payload instanceof Error) return child.emit('error', payload);
+      child.stdout.once('end', () => child.emit('close', exit));
+      child.stdout.end(exit ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload));
+    });
+
+    if (args[0] === 'api' && args.includes('--slurp')) {
+      const endpoint = args[args.length - 1];
+      if (endpoint === '/user') return respond([{ login: readLogin }]), child;
+      if (endpoint.startsWith('/user/repos')) return respond([world.github.map(ghRow)]), child;
+      if (endpoint.startsWith('/orgs/')) return respond([[]]), child;
+      if (endpoint.includes('/branches')) {
+        const repoName = endpoint.split('/')[2] + '/' + endpoint.split('/')[3];
+        return respond([[{ name: branchName(repoName), commit: { sha: SHA } }]]), child;
+      }
+      if (endpoint.includes('/issues')) return respond([[{ number: 1, state: 'open', updated_at: 'u' }]]), child;
+      return respond([[{ id: 1, config: { url: 'https://example.com/hook' } }]]), child;
+    }
+    if (args[0] === 'api' && args[args.length - 1] === '/user') {
+      events.push('gh:user');
+      return respond({ login: writeLogin }), child;
+    }
+    if (args[0] === 'repo' && (args[1] === 'delete' || args[1] === 'archive')) {
+      const verb = args[1];
+      const fullName = args[2];
+      events.push(`gh:${verb}:${fullName}`);
+      if (onGhWrite) {
+        const override = onGhWrite({ verb, fullName, args, options });
+        if (override === 'hang') return child;
+        if (override instanceof Error) return respond(override), child;
+        if (typeof override === 'number') return respond('', override), child;
+      }
+      if (mutateGithub) {
+        if (verb === 'delete') world.github = world.github.filter((r) => r.full_name !== fullName);
+        else {
+          const target = world.github.find((r) => r.full_name === fullName);
+          if (target) target.archived = true;
+        }
+      }
+      return respond(''), child;
+    }
+    return respond('', 1), child;
+  };
+
+  return { events, sourceCloses, writeCloses, ghCalls, writeCalls, sourceFactory, writeClientFactory, spawn };
+}
+
+async function setupCli(world = makeWorld(), { includeWriteKey = true, writeKeyContent = WRITE_KEY } = {}) {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'e2e-remove-'));
+  const put = (name, body, mode = 0o600) => {
+    const p = nodePath.join(dir, name);
+    fs.writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body), { mode });
+    fs.chmodSync(p, mode);
+    return p;
+  };
+  const file = (name) => nodePath.join(dir, name);
+  const readKeyFile = put('read-key', `${READ_KEY}\n`);
+  const writeKeyFile = includeWriteKey ? put('write-key', `${writeKeyContent}\n`) : file('missing-write-key');
+  put('scope.cluster.json', {});
+  put('scope.json', {
+    source: {
+      kind: 'cfactory', mcp_url: 'https://cf.example/mcp', repository_id: 2,
+      key_file: readKeyFile,
+      ...(includeWriteKey ? { write_key_file: writeKeyFile } : {}),
+    },
+  });
+  const holdsFile = put('holds.json', world.holds);
+  const factoriesFile = put('factories.json', world.factories);
+  const env = { RFACTORY_CONFIG: dir, HOME: '/nonexistent' };
+
+  const init = makeHarness(world);
+  const approved = await takeInventory({
+    holds: world.holds, factories: world.factories, env,
+    spawn: init.spawn, sourceFactory: init.sourceFactory,
+  });
+  const listFile = put('list.json', approved);
+  return { dir, put, file, env, approved, listFile, holdsFile, factoriesFile, readKeyFile, writeKeyFile };
+}
+
+async function runCli(argv, env, harness, extra = {}) {
+  const lines = [];
+  const code = await main(argv, env, (line) => lines.push(line), {
+    spawn: harness.spawn,
+    sourceFactory: harness.sourceFactory,
+    writeClientFactory: harness.writeClientFactory,
+    ...extra,
+  });
+  return { code, lines };
+}
+
+test('CLI: invalid, duplicate, or missing flags return 2 with usage and make zero external calls', async () => {
+  const t = await setupCli();
+  const h = makeHarness(makeWorld());
+  const badArgvs = [
+    [],
+    ['--list', t.listFile],
+    ['--approve-hash', t.approved.hash],
+    ['--list', t.listFile, '--approve-hash', t.approved.hash, '--apply'],
+    ['--list', t.listFile, '--approve-hash', t.approved.hash, '--bogus'],
+    ['--list', t.listFile, '--list', t.listFile, '--approve-hash', t.approved.hash],
+    ['--list', t.listFile, '--approve-hash', t.approved.hash, '--phase', 'other'],
+    ['--list', '--approve-hash', t.approved.hash],
+  ];
+  for (const argv of badArgvs) {
+    const r = await runCli(argv, t.env, h);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.ok(r.lines[0].startsWith('usage: '), argv.join(' '));
+  }
+  assert.equal(h.ghCalls.length, 0);
+  assert.equal(h.writeCalls.length, 0);
+  assert.equal(h.events.length, 0);
+});
+
+test('CLI dry-run is 100% offline: prints ordered [dry-run] and [manual] lines and never touches scope, keys, holds, or APIs', async () => {
+  const t = await setupCli();
+  const neverCalled = {
+    spawn: () => { throw new Error('spawn must not be called in dry-run'); },
+    sourceFactory: () => { throw new Error('sourceFactory must not be called in dry-run'); },
+    writeClientFactory: () => { throw new Error('writeClientFactory must not be called in dry-run'); },
+  };
+  const offlineEnv = { RFACTORY_CONFIG: '/nonexistent/dir', HOME: '/nonexistent' };
+  const r = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', '/nonexistent/holds.json', '--factories', '/nonexistent/factories.json',
+    '--write-key-file', '/nonexistent/write-key',
+  ], offlineEnv, neverCalled);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.lines, [
+    '[dry-run] delete card E2E-10',
+    '[dry-run] delete card E2E-11',
+    '[dry-run] delete entry 10',
+    '[dry-run] delete entry 11',
+    `[dry-run] delete repository ${repoPath(10)}`,
+    `[dry-run] archive repository ${repoPath(11)}`,
+    '[manual] unregister aifactory project p10',
+    '[manual] unregister aifactory project p11',
+  ]);
+
+  // wrong approve-hash fails closed with exit 4 and zero external calls
+  const badHash = await runCli(['--list', t.listFile, '--approve-hash', '0'.repeat(64)], offlineEnv, neverCalled);
+  assert.equal(badHash.code, 4);
+  assert.deepEqual(badHash.lines, ['error: approve-hash-mismatch']);
+
+  const nonHexHash = await runCli(['--list', t.listFile, '--approve-hash', 'not-a-sha256'], offlineEnv, neverCalled);
+  assert.equal(nonHexHash.code, 4);
+  assert.deepEqual(nonHexHash.lines, ['error: approve-hash-mismatch']);
+});
+
+test('CLI --apply runs pre-check, ordered CFactory and GitHub deletions, closes clients, and passes post-check', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const r = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply',
+  ], t.env, h);
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.deepEqual(r.lines, [
+    '[applied] delete card E2E-10',
+    '[applied] delete card E2E-11',
+    '[applied] delete entry 10',
+    '[applied] delete entry 11',
+    `[applied] delete repository ${repoPath(10)}`,
+    `[applied] archive repository ${repoPath(11)}`,
+    '[manual] unregister aifactory project p10',
+    '[manual] unregister aifactory project p11',
+    '[after-check] ok',
+  ]);
+  assert.deepEqual(h.writeCalls.map((c) => [c.name, c.args]), [
+    ['cfactory_delete_card', { card_key: 'E2E-10' }],
+    ['cfactory_delete_card', { card_key: 'E2E-11' }],
+    ['cfactory_delete_git_repository', { repository_id: 10 }],
+    ['cfactory_delete_git_repository', { repository_id: 11 }],
+  ]);
+  const ghMut = h.ghCalls.filter((c) => c.args[0] === 'repo');
+  assert.deepEqual(ghMut, [
+    { command: 'gh', args: ['repo', 'delete', repoPath(10), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
+    { command: 'gh', args: ['repo', 'archive', repoPath(11), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
+  ]);
+  assert.equal(h.writeCloses.length, 1);
+  assert.equal(h.sourceCloses.length, 2);
+  // held set 12 and kept entries 1, 2 remain untouched
+  assert.deepEqual(world.cfactory.repositories.map((r) => r.id), [1, 2, 12]);
+  assert.deepEqual(world.cfactory.cards.map((c) => c.card_key), ['E2E-12']);
+});
+
+test('CLI --apply phased workflow (--phase cfactory then --phase github) and --only canaries pass post-check', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world, { includeWriteKey: false });
+  const altKeyFile = t.put('org-admin-key', `${ALT_WRITE_KEY}\n`);
+
+  // Phase A: CFactory only with --write-key-file override
+  const hCf = makeHarness(world);
+  const rCf = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile,
+    '--phase', 'cfactory', '--write-key-file', altKeyFile, '--apply',
+  ], t.env, hCf);
+  assert.equal(rCf.code, 0, rCf.lines.join('\n'));
+  assert.equal(hCf.writeCalls[0].key, ALT_WRITE_KEY);
+  assert.equal(hCf.ghCalls.filter((c) => c.args[0] === 'repo').length, 0);
+  assert.equal(rCf.lines.at(-1), '[after-check] ok');
+
+  // Phase B: GitHub only — never opens write key or calls writeClientFactory
+  const hGh = makeHarness(world);
+  const rGh = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile,
+    '--phase', 'github', '--apply',
+  ], t.env, {
+    ...hGh,
+    writeClientFactory: () => { throw new Error('writeClientFactory must not run in --phase github'); },
+  });
+  assert.equal(rGh.code, 0, rGh.lines.join('\n'));
+  assert.equal(hGh.ghCalls.filter((c) => c.args[0] === 'repo').length, 2);
+  assert.equal(rGh.lines.at(-1), '[after-check] ok');
+
+  // Canary 1: --only single set without a card, --phase cfactory
+  const canary1 = makeWorld({ cardsFor: [11, 12] });
+  const tc1 = await setupCli(canary1);
+  const hc1 = makeHarness(canary1);
+  const onlyKey = repoPath(10).toLowerCase();
+  const rCanary1 = await runCli([
+    '--list', tc1.listFile, '--approve-hash', tc1.approved.hash,
+    '--holds', tc1.holdsFile, '--factories', tc1.factoriesFile,
+    '--only', onlyKey, '--phase', 'cfactory', '--apply',
+  ], tc1.env, hc1);
+  assert.equal(rCanary1.code, 0, rCanary1.lines.join('\n'));
+  assert.deepEqual(hc1.writeCalls.map((c) => [c.name, c.args]), [
+    ['cfactory_delete_git_repository', { repository_id: 10 }],
+  ]);
+  assert.equal(rCanary1.lines.at(-1), '[after-check] ok');
+  assert.deepEqual(canary1.cfactory.repositories.map((r) => r.id), [1, 2, 11, 12]);
+
+  // Canary 2: --only single set with a card, --phase all
+  const canary2 = makeWorld();
+  const tc2 = await setupCli(canary2);
+  const hc2 = makeHarness(canary2);
+  const rCanary2 = await runCli([
+    '--list', tc2.listFile, '--approve-hash', tc2.approved.hash,
+    '--holds', tc2.holdsFile, '--factories', tc2.factoriesFile,
+    '--only', onlyKey, '--apply',
+  ], tc2.env, hc2);
+  assert.equal(rCanary2.code, 0, rCanary2.lines.join('\n'));
+  assert.deepEqual(hc2.writeCalls.map((c) => [c.name, c.args]), [
+    ['cfactory_delete_card', { card_key: 'E2E-10' }],
+    ['cfactory_delete_git_repository', { repository_id: 10 }],
+  ]);
+  assert.deepEqual(hc2.ghCalls.filter((c) => c.args[0] === 'repo').map((c) => c.args), [
+    ['repo', 'delete', repoPath(10), '--yes'],
+  ]);
+  assert.equal(rCanary2.lines.at(-1), '[after-check] ok');
+});
+
+test('CLI --apply aborts on pre-check drift with exit 1 and zero mutations', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  // drift: move card E2E-10 to repository 11 before apply
+  world.cfactory.cards[0].repository_id = 11;
+  const h = makeHarness(world);
+  const r = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply',
+  ], t.env, h);
+  assert.equal(r.code, 1);
+  assert.ok(r.lines.some((l) => l.includes('E2E-10')));
+  assert.equal(h.writeCalls.length, 0);
+  assert.equal(h.ghCalls.filter((c) => c.args[0] === 'repo').length, 0);
+});
+
+test('CLI --apply rejects bad write-key files with exit 4, fixed error code, zero mutations, and zero key leakage', async () => {
+  const cases = [
+    ['mode 0644', (t) => { fs.chmodSync(t.writeKeyFile, 0o644); return []; }, 'write-key-read-failed'],
+    ['relative --write-key-file', () => ['--write-key-file', 'relative/write-key'], 'write-key-read-failed'],
+    ['directory as write key', (t) => {
+      const sub = nodePath.join(t.dir, 'keydir');
+      fs.mkdirSync(sub, { mode: 0o700 });
+      return ['--write-key-file', sub];
+    }, 'write-key-read-failed'],
+    ['symlink to read key via --write-key-file', (t) => {
+      const link = t.file('link-to-read');
+      fs.symlinkSync(t.readKeyFile, link);
+      return ['--write-key-file', link];
+    }, 'write-key-read-failed'],
+    ['symlink to read key via scope.source.write_key_file', (t) => {
+      fs.unlinkSync(t.writeKeyFile);
+      fs.symlinkSync(t.readKeyFile, t.writeKeyFile);
+      return [];
+    }, 'key-read-failed'],
+    ['invalid write key format', (t) => {
+      t.put('bad-key', 'not_a_valid_key_secret_12345678\n');
+      return ['--write-key-file', t.file('bad-key')];
+    }, 'write-key-read-failed'],
+    ['missing write key file', (t) => ['--write-key-file', t.file('does-not-exist')], 'write-key-read-failed'],
+  ];
+  for (const [label, prep, expectedCode] of cases) {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const extraFlags = prep(t);
+    const h = makeHarness(world);
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, ...extraFlags, '--apply',
+    ], t.env, h);
+    assert.equal(r.code, 4, label);
+    assert.deepEqual(r.lines, [`error: ${expectedCode}`], label);
+    assert.equal(h.writeCalls.length, 0, label);
+    assert.equal(h.ghCalls.filter((c) => c.args[0] === 'repo').length, 0, label);
+    const joined = r.lines.join('\n');
+    assert.ok(!joined.includes(READ_KEY) && !joined.includes(WRITE_KEY), label);
+  }
+});
+
+test('CLI --apply fails fast on wrong GitHub login, CFactory tool error, timeout, or gh error without leaking keys', async () => {
+  // 1. CFactory isError mid-batch containing both keys stops before entries and GitHub
+  {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, {
+      onWriteTool: ({ name, args }) => {
+        if (name === 'cfactory_delete_card' && args.card_key === 'E2E-11') {
+          return { isError: true, content: [{ type: 'text', text: `denied ${WRITE_KEY} ${READ_KEY}` }] };
+        }
+      },
+    });
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply',
+    ], t.env, h);
+    assert.equal(r.code, 4);
+    assert.deepEqual(r.lines, [
+      '[applied] delete card E2E-10',
+      '[stopped] after 1/6 actions',
+      'error: cfactory-delete-failed',
+    ]);
+    assert.equal(h.writeCalls.length, 2);
+    assert.equal(h.ghCalls.filter((c) => c.args[0] === 'repo').length, 0);
+    assert.equal(h.writeCloses.length, 1);
+    assert.ok(!r.lines.join('\n').includes(WRITE_KEY));
+    assert.ok(!r.lines.join('\n').includes(READ_KEY));
+  }
+
+  // 2. CFactory non-JSON reply, { error }, and timeout all fail fast with cfactory-delete-failed
+  for (const [label, onWriteTool] of [
+    ['non-JSON', () => ({ content: [{ type: 'text', text: 'not-json' }] })],
+    ['error body', () => ({ content: [{ type: 'text', text: JSON.stringify({ error: `nope ${WRITE_KEY}` }) }] })],
+    ['timeout', () => new Promise(() => {})],
+  ]) {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, { onWriteTool });
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, '--phase', 'cfactory', '--apply',
+    ], t.env, h, { cfactoryTimeoutMs: 20 });
+    assert.equal(r.code, 4, label);
+    assert.deepEqual(r.lines, ['[stopped] after 0/4 actions', 'error: cfactory-delete-failed'], label);
+    assert.equal(h.writeCloses.length, 1, label);
+  }
+
+  // 3. Wrong GitHub login before gh mutations aborts before any gh repo delete/archive
+  {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, { writeLogin: 'someone-else' });
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply',
+    ], t.env, h);
+    assert.equal(r.code, 4);
+    assert.equal(r.lines.at(-2), '[stopped] after 4/6 actions');
+    assert.equal(r.lines.at(-1), 'error: github-delete-failed');
+    assert.equal(h.ghCalls.filter((c) => c.args[0] === 'repo').length, 0);
+  }
+
+  // 4. gh repo delete failure (non-zero exit, spawn error, timeout) mid-batch stops before archive
+  for (const [label, failValue] of [
+    ['exit 1', 1],
+    ['spawn error', new Error('ENOENT')],
+    ['timeout', 'hang'],
+  ]) {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, { onGhWrite: ({ verb }) => (verb === 'delete' ? failValue : undefined) });
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply',
+    ], t.env, h, { githubTimeoutMs: 20 });
+    assert.equal(r.code, 4, label);
+    assert.equal(r.lines.at(-2), '[stopped] after 4/6 actions', label);
+    assert.equal(r.lines.at(-1), 'error: github-delete-failed', label);
+    assert.equal(h.ghCalls.filter((c) => c.args[0] === 'repo' && c.args[1] === 'archive').length, 0, label);
+  }
+});
+
+test('CLI --apply returns 1 when post-check finds a leftover item and redacts both keys without word boundaries', async () => {
+  // Embed non-word-boundary READ_KEY in pre-check diff and WRITE_KEY in [manual] output to prove exact-secret redaction
+  const world = makeWorld();
+  const gluedWrite = `prefix${WRITE_KEY}`;
+  world.cfactory.repositories.find((r) => r.id === 10).aifactory_project_id = gluedWrite;
+  world.cfactory.projects.find((p) => p.id === 'p10').id = gluedWrite;
+  world.factories[gluedWrite] = world.factories.p10;
+  delete world.factories.p10;
+  const t = await setupCli(world);
+
+  // First check: pre-check drift with glued READ_KEY in branch name redacts READ_KEY
+  const preDrift = makeHarness(world, { branchName: (name) => (name === repoPath(10) ? `prefix${READ_KEY}` : 'main') });
+  const rPre = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--phase', 'cfactory', '--apply',
+  ], t.env, preDrift);
+  assert.equal(rPre.code, 1);
+  assert.ok(rPre.lines.some((l) => l.includes('prefix[redacted]')));
+  assert.ok(!rPre.lines.join('\n').includes(READ_KEY));
+
+  // Second check: leftover item in post-check returns 1 and glued WRITE_KEY in [manual] line is redacted
+  const h = makeHarness(world, { mutateCfactory: false });
+  const r = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--phase', 'cfactory', '--apply',
+  ], t.env, h);
+  assert.equal(r.code, 1);
+  assert.ok(r.lines.some((l) => l.includes('remains')));
+  assert.ok(r.lines.includes('[manual] unregister aifactory project prefix[redacted]'));
+  assert.ok(!r.lines.join('\n').includes(WRITE_KEY));
+  assert.ok(!r.lines.join('\n').includes(READ_KEY));
 });

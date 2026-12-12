@@ -22,4 +22,5 @@ test('Containerfile copies every relative require of the web desktop path', () =
   assert.ok(isCopied('web/meetings.js'));
   assert.ok(isCopied('web/public/meeting.html'));
   assert.ok(isCopied('web/public/meeting.js'));
+  assert.ok(!isCopied('core/tools/e2e-remove.js'), 'removal tool must not be copied into the production web image');
 });
