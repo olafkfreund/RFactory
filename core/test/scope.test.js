@@ -529,6 +529,24 @@ test('projects.allow: 1 to 50 unique project ids, nothing else', () => {
   } finally { f.cleanup(); }
 });
 
+test('MCP write key scope is accepted', () => {
+  const f = fixture();
+  try {
+    const dir = path.dirname(f.keyFile);
+    const agentKey = 'rfk_' + 'w'.repeat(32);
+    const keyFile = path.join(dir, 'writer');
+    fs.writeFileSync(keyFile, agentKey, { mode: 0o600 });
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.agents = [{ name: 'writer', scope: 'write', key_file: keyFile, projects: ['repo:2'] }];
+    const file = path.join(dir, 'scope.json');
+    fs.writeFileSync(file, JSON.stringify(f.scope));
+    const secrets = [], extras = {};
+    loadScope(file, { RFACTORY_AGENTS: 'on' }, secrets, extras);
+    assert.deepEqual(extras.agents, [{ name: 'writer', scope: 'write', projects: ['repo:2'], key: agentKey }]);
+    assert.ok(secrets.includes(agentKey));
+  } finally { f.cleanup(); }
+});
+
 test('agents: C1 rules, switch and output', () => {
   const f = fixture();
   try {
@@ -564,7 +582,7 @@ test('agents: C1 rules, switch and output', () => {
     fails([{ name: 'x', scope: 'read', key_file: keyPath('x'), projects: ['repo:2'], extra: 1 }].map(({ extra, ...o }) => { delete o.projects; return o; }), 'invalid-agents');
     for (const name of ['', 'A', 'a_b', 'a'.repeat(33), 5]) fails([entry({ name })], 'invalid-agents');
     fails([entry(), entry()], 'invalid-agents');
-    fails([entry({ scope: 'write' })], 'invalid-agents');
+    fails([entry({ scope: 'admin' })], 'invalid-agents');
     for (const projects of [[], 'repo:2', ['repo:9'], ['repo:2', 'repo:2']]) fails([entry({ projects })], 'invalid-agents');
     fails([entry({ key_file: 'relative' })], 'invalid-agents');
     fails([entry({ key_file: keyPath('loose', agentKey, 0o644) })], 'agent-key-file-mode');
@@ -1041,4 +1059,50 @@ test('agreed items require paired opt-in, projects, notes and writes', t => {
       key === 'writes_enabled' ? { RFACTORY_WRITES: 'off' } : {}) }), /agreed-items-enabled/);
     f.scope[key] = orig;
   }
+});
+
+test('local Git binds one absolute clone path without opening it', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'local-git', repo_path: '/missing/clone' };
+  f.scope.source = source;
+  assert.deepEqual(f.load(), f.scope);
+  for (const overrides of [
+    ...['relative', '/', '/a/../b', '/a/', '/a:b', '/a\nb'].map(repo_path => ({ repo_path })),
+    ...[0, -1, 366, null, 1.5, '7'].map(active_days => ({ active_days })),
+    { token_file: f.keyFile }, { extra: false },
+  ]) {
+    f.scope.source = { ...source, ...overrides };
+    assert.throws(() => f.load(), /invalid-scope/);
+  }
+  f.scope.source = source;
+  for (const [field, value] of Object.entries({
+    writes_enabled: true, lookups_enabled: true, shares_enabled: true, investigations_enabled: true,
+    elevated_builds_enabled: true, notes_enabled: true, projects: {}, agents: [], meeting_workspaces: {},
+    test_watch_enabled: true, mapping: {},
+  })) {
+    f.scope[field] = value;
+    assert.throws(() => f.load());
+    delete f.scope[field];
+    f.scope.writes_enabled = false;
+  }
+});
+
+test('the README local Git example loads without credentials and refuses a clone token', t => {
+  const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
+  const scope = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)]
+    .map(m => JSON.parse(m[1])).find(b => b.source?.kind === 'local-git');
+  assert.ok(scope, 'expected a local Git scope in README.md');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-git-example-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  scope.source.repo_path = dir;
+  const file = path.join(dir, 'scope.json');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  const secrets = [], extras = {};
+  assert.deepEqual(loadScope(file, {}, secrets, extras), scope);
+  assert.deepEqual(secrets, []);
+  assert.deepEqual(extras, {});
+  scope.source.token_file = path.join(dir, 'absent');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  assert.throws(() => loadScope(file, {}), { message: 'invalid-scope' });
 });

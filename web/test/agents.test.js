@@ -203,3 +203,263 @@ test('grant reader failure audits only the authorized project and fixed error', 
   assert.deepEqual(logs, [`rfactory-agents: a grant_status ${ALPHA} source-error`]);
   for (const marker of markers) assert.ok(!JSON.stringify([reply, logs]).includes(marker));
 });
+
+const create = { action: 'create_card', args: { title: 'Review this change' } };
+const writeAgents = ['writer', 'another'].map((name, i) => ({
+  name, scope: 'write', projects: [ALPHA], key: 'rfk_' + String(i).repeat(32),
+}));
+
+async function proposals(t, { grants, writer, onAppend, view, allowedProjects = [ALPHA, BETA], repositories = [{ id: 2, path: 'o/a' }] } = {}) {
+  const rows = [], writes = [], events = [], reads = [];
+  const call = { running: true, project: { id: ALPHA }, generation: 1, grantStatus: () => ({ grant: null }) };
+  const ctx = { sessionId: 'session', linkHash: 'hash', projectId: ALPHA, inCall: true, isLive: () => call.running };
+  const binding = { projectId: ALPHA, repositories };
+  view ??= { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
+    getCard: async () => ({ inRepository: true, repositoryId: 2, card: cards.cards[0] }) };
+  const actions = require('../actions.js').createActionManager({ enabled: true, redactor, roles, grants,
+    scope: { ...scope, writes_enabled: true, elevated_builds_enabled: !!grants }, rebind: async () => binding,
+    brain: { propose: async () => create },
+    writer: writer || { apply: async (...args) => { writes.push(args); return { outcome: 'done' }; } },
+    record: { unfinished: () => [], append: async row => { await onAppend?.(row); rows.push(row); } } });
+  await actions.recover();
+  await actions.startCall(1, { binding, grantCtx: ctx, view });
+  actions.subscribe(event => events.push(event));
+  const slot = { starting: false };
+  const made = await compose({ actions, call, slot, scope: { ...scope, projects: { allow: allowedProjects.map(id => ({ id })) } },
+    agents: [...agents, ...writeAgents],
+    createSource: () => ({ ...world(), forRepositories(ids) { reads.push(ids); return view; } }) });
+  t.after(() => made.close());
+  const connect = key => agentClient(t, made.url, { Authorization: 'Bearer ' + key, 'X-Forwarded-Email': APPROVER });
+  const client = await connect(writeAgents[0].key);
+  const pageSource = world();
+  pageSource.listProjects = async () => [ALPHA, BETA].map(id => ({ id, repository_ids: [2] }));
+  const { base } = await page(t, { actions, call, source: pageSource, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: APPROVER + ',reader@example.com', RFACTORY_APPROVERS: APPROVER }) });
+  const queue = async () => (await (await fetch(base + '/api/actions?project=' + ALPHA, { headers: { 'X-Forwarded-Email': APPROVER } })).json()).pending;
+  const approve = (item, project = ALPHA, headers = { 'X-Forwarded-Email': APPROVER }) =>
+    fetch(base + '/api/actions/' + item.id + '/approve?project=' + project, { method: 'POST',
+      headers: { Origin: base, 'X-RFactory-Action': '1', ...headers }, body: JSON.stringify({ hash: item.hash }) });
+  const propose = (proposal = create, c = client) => answer(tool(c, 'propose_action', proposal));
+  return { propose, client, connect, rows, writes, events, reads, approve, queue, actions, ctx, slot, call };
+}
+
+test('MCP proposal reaches browser approval', async t => {
+  const f = await proposals(t);
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  const result = await f.propose();
+  assert.equal(result.state, 'pending');
+  assert.deepEqual(result, { id: f.rows[0].id, state: 'pending' });
+  assert.deepEqual(logs, ['rfactory-agents: writer propose_action ' + ALPHA + ' ok']);
+  assert.equal(f.rows[0].proposed_by, 'MCP: writer');
+  const [item] = await f.queue();
+  assert.equal(item.id, result.id);
+  assert.equal((await f.approve(item, ALPHA, { Authorization: 'Bearer ' + writeAgents[0].key })).status, 401);
+  assert.equal((await f.approve(item, ALPHA, { 'X-Forwarded-Email': 'reader@example.com' })).status, 403);
+  assert.equal((await f.approve(item, BETA)).status, 409);
+  assert.equal((await f.approve({ ...item, hash: 'wrong' })).status, 409);
+  assert.equal(f.writes.length, 0);
+  assert.equal((await f.approve(item)).status, 200);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.rows.map(r => r.state), ['proposed', 'approved', 'executing', 'done']);
+  assert.ok(f.rows.every(r => r.id === item.id && r.project_id === ALPHA));
+});
+
+test('MCP proposal follows the call grant', async t => {
+  let now = 1000;
+  const grants = require('../grants.js').createGrantManager({ clock: { now: () => now },
+    roles, record: { append: async () => {} }, schedule: { match: () => ({ id: 'slot', ends_at: 10000 }) } });
+  let attempts = 0;
+  const writer = { apply(_action, _args, _before, check) {
+    attempts++;
+    now = 1000000;
+    const result = check();
+    assert.equal(result.ok, false);
+    return { outcome: 'refused', reason: result.reason };
+  } };
+  const f = await proposals(t, { grants, writer });
+  for (const action of ['code_card', 'run_card']) {
+    const proposal = { action, args: { card_key: 'AF-1' } };
+    assert.deepEqual(await f.propose(proposal), { error: 'action-refused' });
+    const { code } = await grants.requestCode(APPROVER, { ...f.ctx, scope: 'branch-write' });
+    const { grant } = await grants.verifyCode(APPROVER, { ...f.ctx, code });
+    assert.equal((await f.propose(proposal)).state, 'pending');
+    const [item] = await f.queue();
+    assert.equal(item.grant_id, grant.grant_id);
+    if (action === 'code_card') await grants.revoke(APPROVER, { grantId: grant.grant_id });
+
+    assert.equal((await f.approve(item)).status, 403);
+    assert.equal(attempts, action === 'run_card' ? 1 : 0);
+  }
+});
+
+test('MCP proposal stops before send when the call ends during connect', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'key');
+  fs.writeFileSync(file, 'cfk_' + 'a'.repeat(32), { mode: 0o600 });
+  const connecting = gateOf(), release = gateOf();
+  let sends = 0;
+  const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({
+    writeKeyFile: file, redactor: makeRedactor([]), connectClient: async () => {
+      connecting.open(); await release.promise;
+      return { callTool() { sends++; return { content: [{ text: '{}' }] }; } };
+    } });
+  const f = await proposals(t, { writer });
+  assert.equal((await f.propose()).state, 'pending');
+  const response = f.approve((await f.queue())[0]);
+  await connecting.promise;
+  f.call.running = false;
+  release.open();
+  assert.equal((await response).status, 409);
+  assert.equal(sends, 0);
+  assert.equal(f.rows.at(-1).state, 'expired');
+});
+
+test('MCP proposal rejects invisible format controls', async t => {
+  const f = await proposals(t);
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  for (const marker of [KEY, ...['\u202e', '\u200b', '\r', '\x1b', '\u0085', '\u2028', '\u2029'].map(c => 'before' + c + 'after')]) {
+    for (const args of [{ title: marker }, { title: 'Clean', acceptance_criteria: [marker] }]) {
+      assert.deepEqual(await f.propose({ action: 'create_card', args }), { error: 'bad-request' });
+      assert.equal(logs.at(-1), 'rfactory-agents: writer propose_action ' + ALPHA + ' bad-request');
+      assert.deepEqual(f.rows, []);
+      assert.deepEqual(f.events, []);
+    }
+  }
+});
+
+test('MCP proposal refuses unsafe display text derived from a card', async t => {
+  const view = { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
+    getCard: async () => ({ card: { ...cards.cards[0], title: 'before\u202eafter' }, inRepository: true, repositoryId: 2 }) };
+  const f = await proposals(t, { view });
+  assert.deepEqual(await f.propose({ action: 'plan_card', args: { card_key: 'AF-1' } }), { error: 'bad-request' });
+  assert.deepEqual(f.rows, []);
+  assert.deepEqual(f.events, []);
+});
+
+for (const [label, character] of [['direction control', '\u202e'], ['line separator', '\u2028']]) {
+  test('MCP proposal refuses a selected repository path with a ' + label, async t => {
+    const f = await proposals(t, { repositories: [{ id: 2, path: 'o/a' + character + 'b' }, { id: 3, path: 'o/c' }] });
+    for (const proposal of [
+      { ...create, args: { ...create.args, repository_id: 2 } },
+      { action: 'plan_card', args: { card_key: 'AF-1' } },
+    ]) {
+      assert.deepEqual(await f.propose(proposal), { error: 'bad-request' });
+      assert.deepEqual(f.rows, []);
+      assert.deepEqual(f.events, []);
+    }
+    assert.equal((await f.propose({ ...create, args: { ...create.args, repository_id: 3 } })).state, 'pending');
+  });
+}
+
+test('MCP proposal rejects unknown actions and fields before snapshot', async t => {
+  let snapshots = 0;
+  const f = await proposals(t, { view: { snapshot() { snapshots++; return { items: [] }; } } });
+  for (const input of [{ action: 'unknown', args: { card_key: 'AF-1' } },
+    { action: 'plan_card', args: { card_key: 'AF-1', project: BETA } }]) {
+    assert.deepEqual(await f.propose(input), { error: 'bad-request' });
+  }
+  assert.equal(snapshots, 0);
+  assert.deepEqual(f.rows, []);
+  assert.deepEqual(f.events, []);
+});
+
+test('MCP proposal records authenticated origin independently of speaker name', async t => {
+  const f = await proposals(t);
+  assert.equal((await f.propose()).state, 'pending');
+  assert.equal((await f.actions.request('create', 'MCP: writer')).status, 202);
+  const [agent, spoken] = await f.queue();
+  assert.equal(spoken.proposed_by, agent.proposed_by);
+  assert.equal(Object.hasOwn(spoken, 'origin'), false);
+  for (const item of [agent, f.rows[0], f.events[0].action])
+    assert.deepEqual(item.origin, { kind: 'mcp', key_name: 'writer' });
+});
+
+test('MCP proposal cap reserves room for human actions', async t => {
+  const held = gateOf(), release = gateOf();
+  let appends = 0;
+  const f = await proposals(t, { onAppend: async () => { if (++appends === 1) { held.open(); await release.promise; } } });
+  const other = await f.connect(writeAgents[1].key);
+  assert.ok((await other.listTools()).tools.some(tool => tool.name === 'propose_action'));
+  const first = f.propose();
+  await held.promise;
+  try {
+    assert.equal((await f.propose(create, other)).state, 'pending');
+    assert.deepEqual(await f.propose(create, other), { error: 'action-unavailable' });
+    assert.equal(appends, 2);
+    assert.equal(f.events.length, 1);
+    assert.equal((await f.actions.request('create', 'Caller')).status, 202);
+  } finally { release.open(); await first; }
+  const item = f.actions.list().pending[0];
+  assert.equal((await f.actions.reject(item.id, APPROVER, item.hash)).status, 200);
+  assert.equal((await f.propose()).state, 'pending');
+});
+
+test('MCP proposal discovery uses the authenticated scope for both listing and dispatch', async t => {
+  const f = await proposals(t);
+  const reader = await f.connect(KEY);
+  const names = async client => (await client.listTools()).tools.map(item => item.name);
+  const existing = ['whoami', 'status', 'projects', 'standup', 'review', 'approvals', 'record', 'grant_status'];
+  assert.deepEqual(await names(reader), existing);
+  assert.deepEqual(await names(f.client), [...existing, 'propose_action']);
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  assert.deepEqual(await f.propose(create, reader), { error: 'bad-request' });
+  assert.deepEqual(logs, ['rfactory-agents: a unknown - bad-request']);
+  for (const name of ['approve', 'reject', 'request_code', 'verify_code', 'revoke_grant']) {
+    assert.deepEqual(await answer(tool(f.client, name)), { error: 'bad-request' });
+    assert.equal(logs.at(-1), 'rfactory-agents: writer unknown - bad-request');
+  }
+  assert.equal((await answer(tool(f.client, 'approvals', { project: ALPHA }))).can_approve, false);
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(f.rows, []);
+  for (const over of [{ call: f.call }, { actions: f.actions }]) {
+    const made = await compose({ agents: writeAgents, ...over });
+    t.after(() => made.close());
+    const client = await agentClient(t, made.url, { Authorization: 'Bearer ' + writeAgents[0].key });
+    assert.ok(!(await names(client)).includes('propose_action'));
+    assert.deepEqual(await answer(tool(client, 'propose_action', create)), { error: 'bad-request' });
+  }
+});
+
+test('MCP proposal source failures audit only the checked project and error code', async t => {
+  const f = await proposals(t, { view: { snapshot() { throw new Error('sensitive synthetic marker'); } } });
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  const proposal = { action: 'test_card', args: { card_key: 'AF-1' } };
+  assert.deepEqual(await tool(f.client, 'propose_action', proposal), { isError: true, content: [{ type: 'text', text: 'source-error' }] });
+  assert.deepEqual(logs, ['rfactory-agents: writer propose_action ' + ALPHA + ' source-error']);
+  assert.deepEqual(f.rows, []);
+});
+
+test('MCP proposal requires both project allowlists even when the calls share a repository', async t => {
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  for (const allowedProjects of [[ALPHA, BETA], [BETA]]) {
+    const f = await proposals(t, { allowedProjects });
+    if (allowedProjects.includes(ALPHA)) {
+      f.call.project = { id: BETA };
+      await f.actions.startCall(++f.call.generation, { grantCtx: { ...f.ctx, projectId: BETA },
+        binding: { projectId: BETA, repositories: [{ id: 2, path: 'o/a' }] } });
+    }
+    assert.deepEqual(await f.propose(), { error: 'action-unavailable' });
+    assert.equal(logs.at(-1), 'rfactory-agents: writer propose_action - action-unavailable');
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.rows, []);
+  }
+});
+
+test('MCP proposal rejects caller selectors and identity fields', async t => {
+  const f = await proposals(t);
+  for (const key of ['project', 'generation', 'proposed_by', 'origin', 'grant_id', 'approved_by', 'hash']) {
+    for (const input of [{ ...create, [key]: 'forged' }, { ...create, args: { ...create.args, [key]: 'forged' } }]) {
+      assert.deepEqual(await f.propose(input), { error: 'bad-request' });
+    }
+  }
+  for (const input of [{}, { action: 3, args: {} }, { action: 'create_card', args: [] }, { ...create, action: 'jira_create' }]) {
+    assert.deepEqual(await f.propose(input), { error: 'bad-request' });
+  }
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.rows, []);
+});

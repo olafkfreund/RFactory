@@ -167,6 +167,7 @@ FAKE_AGENTS=on run --dry-run
 grep -q '^rfactory-keys: cfactory-read-key cfactory-write-key agent-claude-code$' "$root/output"
 
 agent_fixture
+sed -i 's/"scope":"read"/"scope":"write"/' "$RFACTORY_CONFIG/scope.cluster.json"
 FAKE_AGENTS=on run --no-restart
 grep -q -- "--from-file=agent-claude-code=$RFACTORY_CONFIG/agent-keys/claude-code" "$FAKE_LOG"
 
@@ -174,7 +175,7 @@ agent_fixture; FAKE_AGENTS=off refused
 fixture; FAKE_AGENTS=on refused
 agent_fixture; chmod 644 "$RFACTORY_CONFIG/agent-keys/claude-code"; FAKE_AGENTS=on refused
 agent_fixture; printf 'wrong-key' >"$RFACTORY_CONFIG/agent-keys/claude-code"; FAKE_AGENTS=on refused
-agent_fixture; sed -i 's/"scope":"read"/"scope":"write"/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
+agent_fixture; sed -i 's/"scope":"read"/"scope":"admin"/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":[]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":["repo:2","repo:2"]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":["repo:3"]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused

@@ -22,9 +22,9 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub and GitLab web standups without Factory. | partly shipped (standalone S1, roles, web-github, and web-gitlab) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab and local Git web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and local Git) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
-| MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
+| MCP server | Gives agents scoped reads and human-approved card proposals. | read tools and action proposals | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
 | Standup notes | Captures notes in a call for review and editing on the page. Approvers can propose tasks only during a writable call. After the call ends, approvers can approve the notes and members can download the approved notes as Markdown. | partly shipped (reviewed notes, Markdown download, and task proposals) | Released with the switch off (`sha-040a0e0`). | #58 |
 | Jira and Confluence | Shows a read-only standalone Jira Cloud standup (`source.kind: "jira"`), looks up issues during calls with an approved `jira_read` binding, and lets approvers propose and approve Jira issue creation or Done transitions from call notes when opted in with `jira_write`. Confluence publication is a later slice. | partly shipped (standalone reads, in-call lookups, and opt-in approved note follow-ups) | The standalone view was verified against Jira Cloud from a local RFactory server using an admin token (#59). The dedicated read-only account setup is still unverified. In-call lookups and approved Jira follow-ups are off by default; offline tests pass and live verification is pending. | #59 |
@@ -171,6 +171,27 @@ State rules (first match wins): mapped labels under `mapping.labels` (unmapped l
 
 In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
 
+### Local Git
+
+To infer a standup from one offline clone, select this scope on the web host. The service needs Git 2.45.0 or newer on its trusted `PATH`. Use the canonical absolute path to a full clone owned by the service user.
+
+```json
+{
+  "name": "local-repository",
+  "source": {
+    "kind": "local-git",
+    "repo_path": "/var/lib/rfactory/repos/local-repository",
+    "active_days": 7
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Run `node web/server.js` with `RFACTORY_SCOPE_FILE`, `RFACTORY_ALLOWED_EMAILS` and `PORT` behind the identity proxy. Members can load the page and run a read-only standup. The scope fixes the clone for every request. The server reads it offline without clone credentials. Refresh it separately, keep other writers away, and pause refresh during snapshots. See the [clone requirements in the operator guide](docs/operator-guide.md#local-git-clone).
+
+The page excludes the cached default branch and symbolic aliases. A tip reachable from the default is **done**. Other tips updated within `active_days` (1–365, default 7) are **in progress**, including the exact cutoff. Older tips are **left**, and unusable or future dates are **unknown**. Squashing or cherry-picking alone does not establish ancestry. The summary uses branch activity as inference and has no tracker data.
+
 ## How the bot hears
 
 During a call, Factory hears either through the meeting platform's live captions (`platform`) or through RFactory's own speech-to-text service (`audio`), selected by `listen` (`auto`, `platform`, or `audio`) and `language`. See [`docs/hearing.md`](docs/hearing.md) for the `auto` rule, fallback when own transcription is not configured, privacy guarantees, environment and scope settings, and rollback.
@@ -199,9 +220,10 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 ## Agents (MCP)
 
-- Agents get read-only access through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
+- Both key scopes can read through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
 - To create a key, run `umask 077; printf 'rfk_%s' "$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)" > ~/.config/rfactory/agent-keys/<name>`.
 - Add the agent to `agents` in `scope.cluster.json` (`{ "name": "<name>", "scope": "read", "key_file": "/run/rfactory/keys/agent-<name>", "projects": ["repo:<id>"] }`). Set `RFACTORY_AGENTS=on` for RFactory and run [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
+- To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write.
 - Forward local port `8090` to port `8090` on the RFactory deployment.
 - For Claude Code, point the HTTP MCP client at `http://127.0.0.1:8090/mcp` with the key in an `Authorization: Bearer` header. Keep the key out of command lines, shell history, the environment, and Git.
 - To revoke a key, remove the `agents` entry and `~/.config/rfactory/agent-keys/<name>`. Set `RFACTORY_AGENTS=off` if it was the last key. Run the bootstrap script and wait for the deployment rollout to finish.
