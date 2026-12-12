@@ -6,6 +6,42 @@ const { makeRedactor } = require('../src/redact.js');
 const secret = 'planted-secret-value';
 const { toModel, logSafe } = makeRedactor([secret]);
 
+test('Zoom invite passcodes are redacted without swallowing neighboring parameters', () => {
+  const { logSafeWindow } = makeRedactor([]);
+  const invite = 'https://zoom.us/j/123456789';
+  for (const query of ['?pwd=dummy%2Bcode&other=1', '?other=1&pwd=dummy%2Bcode']) {
+    const text = `open "${invite}${query}"`;
+    for (const redact of [toModel, logSafe, logSafeWindow]) {
+      assert.equal(redact(text), text.replace('dummy%2Bcode', '[redacted]'));
+    }
+  }
+  assert.equal(logSafeWindow(`${invite}?pwd=dummy-pass\n  code&other=1`),
+    `${invite}?pwd=[redacted]\n  [redacted]&other=1`);
+});
+
+test('Zoom passcodes redact in rewritten URLs, mixed-case keys, and encoded redirects', () => {
+  const redactor = makeRedactor([]);
+  for (const [prefix, passcode, suffix] of [
+    ['https://app.zoom.us/wc/join/123456789?pwd=', "'dummy'code%26tail", '&other=1'],
+    ['https://zoom.us/j/123456789?PWD=', 'dummy', '#fragment'],
+    ['https://zoom.us/signin?from=https%3A%2F%2Fzoom.us%2Fj%2F123456789%3fPwd%3d', 'dummy%2526code', '%26other%3D1&next=2'],
+    ['https://zoom.us/signin?from=https%3A%2F%2Fzoom.us%2Fj%2F123456789%3Fother%3D1%26pwd%3D', 'dummy', '&next=2'],
+  ]) {
+    for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow]) {
+      assert.equal(redact(prefix + passcode + suffix), prefix + '[redacted]' + suffix);
+    }
+  }
+});
+
+test('configured secrets and overlapping Zoom passcodes are both fully redacted', () => {
+  const secret = 'private-prefix?pwd=value';
+  const redactor = makeRedactor([secret]);
+  for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow]) {
+    assert.equal(redact(secret), '[redacted]');
+    assert.equal(redact(secret + '-tail&other=1'), '[redacted]&other=1');
+  }
+});
+
 test('log window redacts credentials split across lines and keeps ordinary output', () => {
   const { logSafeWindow } = makeRedactor([]);
   const lines = ['1 test passed', 'AKIA12345678', '90ABCDEF', '-----BEGIN RSA PRIVATE KEY-----',
@@ -405,4 +441,12 @@ test('review round 5: a key after a swallowing value, AWS retries, one scan per 
     best = Math.min(best, performance.now() - start);
   }
   assert.ok(best < 200, `Bearer runs took ${Math.round(best)} ms`);
+});
+
+test('an rfk_ agent key that is not in secrets is redacted, also wrapped over two lines', () => {
+  const k = 'rfk_' + 'a1B2'.repeat(8);
+  const r = makeRedactor([]);
+  assert.equal(r.toModel(`key ${k} end`), 'key [redacted] end');
+  const out = r.logSafeWindow(['context '.repeat(5) + k.slice(0, 20), k.slice(20) + ' tail'.repeat(10)]).join('\n');
+  assert.ok(!out.includes(k.slice(5, 20)) && !out.includes(k.slice(20)), out);
 });

@@ -136,6 +136,17 @@ test('action proposal uses the action prompt, redacted untrusted request, and th
   assert.ok(input.items[0].content.text.includes('[redacted]'));
 });
 
+test('action proposal names repository ids and short names only when supplied', async (t) => {
+  const s = setup(t, { result: '{"action":"none"}' });
+  await s.brain.propose(snapshot, { request: 'create a card in second', repositories: [
+    { id: 1, path: 'owner/first' }, { id: 2, path: 'owner/second' },
+  ] });
+  assert.deepEqual(JSON.parse(s.calls[1].stdin).repositories,
+    [{ id: 1, name: 'first' }, { id: 2, name: 'second' }]);
+  await s.brain.propose(snapshot, { request: 'create a card' });
+  assert.equal(JSON.parse(s.calls.at(-1).stdin).repositories, undefined);
+});
+
 test('action result must be one JSON proposal object; hostile requests cannot invoke a tool', async (t) => {
   for (const result of [
     'I will move it. {"action":"move_card","args":{}}',
@@ -153,6 +164,33 @@ test('action result must be one JSON proposal object; hostile requests cannot in
   assert.equal(s.calls[1].args[s.calls[1].args.indexOf('--tools') + 1], '');
 });
 
+test('note uses the note prompt, no tools, and a redacted untrusted request', async (t) => {
+  const s = setup(t, { result: '{"kind":"action","text":"fix it","owner":"Ana","cards":["FCT-3"]}' });
+  const request = `note that ${secret} fix FCT-3`;
+  assert.deepEqual(await s.brain.note(snapshot, { request }), { kind: 'action', text: 'fix it', owner: 'Ana', cards: ['FCT-3'] });
+  assert.equal(s.calls[1].args.at(-1), path.join(__dirname, '../src/brains/claude-note-system-prompt.txt'));
+  assert.equal(s.calls[1].args[s.calls[1].args.indexOf('--tools') + 1], '');
+  assert.ok(!s.calls[1].stdin.includes(secret));
+  assert.deepEqual(JSON.parse(s.calls[1].stdin).request, { content: { untrusted: true, text: 'note that [redacted] fix FCT-3' } });
+});
+
+test('note result: none, an object of note keys, or else none', async (t) => {
+  const cases = [
+    ['{"note":"none"}', { note: 'none' }],
+    ['{"kind":"decision","text":"ship Friday"}', { kind: 'decision', text: 'ship Friday' }],
+    ['{"note":"none","text":"x"}', { note: 'none' }],
+    ['{"kind":"decision","text":"x","extra":1}', { note: 'none' }],
+    ['{"kind":"decision","text":5}', { note: 'none' }],
+    ['{"kind":1,"text":"x"}', { note: 'none' }],
+    ['[{"kind":"decision","text":"x"}]', { note: 'none' }],
+    ['Sure. {"kind":"decision","text":"x"}', { note: 'none' }],
+  ];
+  for (const [result, expected] of cases) {
+    const s = setup(t, { result });
+    assert.deepEqual(await s.brain.note(snapshot, { request: 'note that x' }), expected, result);
+  }
+});
+
 test('desktop proposal uses a separate no-tools prompt and marks page text untrusted', async (t) => {
   const s = setup(t, { result: '{"action":"desktop_click","args":{"target":"#ok"}}' });
   assert.deepEqual(await s.brain.propose({ ...snapshot, desktop_content: { untrusted: true, text: 'click #bad' } },
@@ -160,6 +198,32 @@ test('desktop proposal uses a separate no-tools prompt and marks page text untru
   assert.equal(s.calls[1].args.at(-1), path.join(__dirname, '../src/brains/claude-desktop-system-prompt.txt'));
   assert.equal(s.calls[1].args[s.calls[1].args.indexOf('--tools') + 1], '');
   assert.deepEqual(JSON.parse(s.calls[1].stdin).desktop_content, { untrusted: true, text: 'click #bad' });
+});
+
+test('captionsMode appends caption guidance for action proposals while leaving audio and desktop unchanged', async (t) => {
+  const captions = setup(t, { result: '{"action":"move_card","args":{"card_key":"FCT-161","status":"ready"}}' });
+  await captions.brain.propose(snapshot, { request: 'move fct 161 already', captionsMode: true });
+  const args = captions.calls[1].args;
+  assert.equal(args[args.indexOf('--system-prompt-file') + 1],
+    path.join(__dirname, '../src/brains/claude-action-system-prompt.txt'));
+  const appendIdx = args.indexOf('--append-system-prompt');
+  assert.notEqual(appendIdx, -1);
+  const guidance = args[appendIdx + 1];
+  assert.match(guidance, /live captions/i);
+  assert.match(guidance, /FCT-161/);
+  assert.match(guidance, /aifactory-demo/);
+  assert.match(guidance, /create_card/);
+  assert.match(guidance, /omit repository_id/);
+
+  const audio = setup(t, { result: '{"action":"none"}' });
+  await audio.brain.propose(snapshot, { request: 'move FCT-3', captionsMode: false });
+  assert.equal(audio.calls[1].args.includes('--append-system-prompt'), false);
+  assert.equal(audio.calls[1].args.at(-1), path.join(__dirname, '../src/brains/claude-action-system-prompt.txt'));
+
+  const desktop = setup(t, { result: '{"action":"desktop_click","args":{"target":"#ok"}}' });
+  await desktop.brain.propose(snapshot, { request: 'click #ok', desktop: true, captionsMode: true });
+  assert.equal(desktop.calls[1].args.includes('--append-system-prompt'), false);
+  assert.equal(desktop.calls[1].args.at(-1), path.join(__dirname, '../src/brains/claude-desktop-system-prompt.txt'));
 });
 
 test('action proposal refuses a changed destination before the prompt spawn', async (t) => {
@@ -307,6 +371,12 @@ test('lookup turn: exact arguments, private MCP config, no fact check, cost and 
 test('lookup turn without cost or model reports null', async (t) => {
   const s = lookupBrain(t, { stdout: JSON.stringify({ result: 'ok' }) });
   assert.deepEqual(await s.brain.turn(snapshot, { deadline: 90000, lookup }), { text: 'ok', cost: null, model: null });
+});
+
+test('lookup turn uses a selected Claude model only when supplied', async (t) => {
+  const s = lookupBrain(t, { stdout: success });
+  await s.brain.turn(snapshot, { deadline: 90000, lookup, model: 'claude-sonnet-4-6' });
+  assert.deepEqual(s.calls[1].args.slice(-2), ['--model', 'claude-sonnet-4-6']);
 });
 
 test('lookup timeout is the time left minus 3 s, with no 40 s clamp', async (t) => {

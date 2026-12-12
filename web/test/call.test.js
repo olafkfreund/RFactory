@@ -7,7 +7,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createCallManager } = require('../call.js');
+const { createActionManager } = require('../actions.js');
 const { createInvestigationManager } = require('../investigations.js');
+const { createGrantManager } = require('../grants.js');
+const { hashLink } = require('../schedule.js');
 const { makeRedactor } = require('../../core/src/redact.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -34,7 +37,7 @@ function fakeClock() {
   };
 }
 
-function setup({ brainTurn, ttsSay, sourceSnapshot, sourceStandup, tts, maleTts, avatar, random, desktop, stt, listen, language, sttUrl, sttSecretFile, extra } = {}) {
+function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, sourceStandup, tts, maleTts, avatar, random, desktop, stt, listen, language, sttUrl, sttSecretFile, extra } = {}) {
   const clock = fakeClock();
   const children = [], events = [], kills = [], spoken = [], spawnOptions = [];
   const snapshot = { items: [{ id: 'FCT-1', state: 'blocked', title: 'Blocked' }], fetched_at: 'today', newest_update: 'today' };
@@ -56,7 +59,7 @@ function setup({ brainTurn, ttsSay, sourceSnapshot, sourceStandup, tts, maleTts,
   };
   const originalKill = process.kill;
   process.kill = (pid, signal) => { kills.push([pid, signal]); };
-  const manager = createCallManager({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), standupData: sourceStandup || (async () => standup) },
+  const manager = create({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), standupData: sourceStandup || (async () => standup) },
     brain: { turn: brainTurn || (async () => ({ text: 'FCT-1 is blocked.' })) },
     tts: tts || { voice: 'espeak-ng', say: ttsSay || (async (s) => Buffer.from(s)) },
     maleTts, avatar, random, redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'], desktop, stt, listen, language, sttUrl, sttSecretFile, ...extra });
@@ -82,6 +85,198 @@ async function finishSpeech(f, from = 0) {
   await flush();
   return index;
 }
+
+function pairingCall(t, config = {}) {
+  const link = 'https://teams.microsoft.com/meet/123?p=not-for-the-log';
+  const clock = fakeClock();
+  const rows = [], speech = [], questions = [], transcriptions = [];
+  const slot = { id: 'slot', ends_at: 500000 };
+  const record = { append: async (row) => { rows.push(row); await config.append?.(row); } };
+  const grants = createGrantManager({ clock, record, roles: { has: () => true },
+    schedule: { match: ({ linkHash, projectId }) => linkHash === hashLink(link) && projectId === (config.projectId ?? null) ? slot : null } });
+  const f = setup({ extra: { clock, grants }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
+    transcriptions.push(pcm); return { text: '' };
+  } }, brainTurn: async (...args) => { questions.push(args); return { text: '' }; },
+  ttsSay: async (text) => { speech.push(text); return Buffer.from(text); } });
+  t.after(f.restore);
+  async function request(email, scope, displayed = true) {
+    const child = f.children.at(-1);
+    const start = f.messages().length;
+    const requested = f.manager.requestPairing(email, scope);
+    await flush();
+    const { code_id } = f.messages().slice(start).find(({ type }) => type === 'pairing-code') ?? {};
+    assert.ok(code_id);
+    child.output({ type: 'pairing-result', code_id, displayed });
+    return requested;
+  }
+  return { ...f, request, grants, clock, link, rows, speech, questions, transcriptions };
+}
+
+test('pairing follows in-call state, clears the bot tile and speaks activation and revoke once', async (t) => {
+  const f = pairingCall(t);
+  const { manager } = f;
+  const email = 'Approver@Example.com';
+  await manager.start(f.link);
+  const child = f.children[0];
+  for (const state of ['joining', 'lobby']) {
+    child.output({ type: 'state', state });
+    assert.equal((await manager.requestPairing(email, 'tests')).status, 409);
+    assert.equal((await manager.verifyPairing(email, 'BBBBBB')).status, 409);
+    assert.equal(manager.revokeGrant(email, 'none').status, 409);
+  }
+  child.output({ type: 'state', state: 'in-call' });
+  child.output({ type: 'pairing-display', ready: true });
+  const request = () => f.request(email, 'tests');
+  const ipc = () => f.messages().filter(({ type }) => type.startsWith('pairing-'));
+  assert.deepEqual(await request(), { status: 200 });
+  assert.equal(manager.grantStatus().pending, true);
+  await request();
+  assert.deepEqual(ipc().map(({ type }) => type), ['pairing-code', 'pairing-clear', 'pairing-code']);
+  const wrong = 'submitted-private-text';
+  for (let i = 0; i < 3; i++) assert.deepEqual(await manager.verifyPairing(email, wrong), { status: 400, error: 'invalid-code' });
+  assert.equal(ipc().at(-1).type, 'pairing-clear');
+  assert.equal(manager.grantStatus().pending, false);
+  await request();
+  f.clock.tick(120000);
+  assert.equal(ipc().at(-1).type, 'pairing-clear');
+  await request();
+  const { code } = ipc().at(-1);
+  const { grant } = await manager.verifyPairing(email, code);
+  assert.equal(ipc().at(-1).type, 'pairing-clear');
+  assert.equal(manager.grantStatus().grant.grant_id, grant.grant_id);
+  const granted = f.events.find(({ state }) => state === 'granted');
+  assert.deepEqual(granted, { type: 'grant-updated', state: 'granted', ...grant });
+  let completed = await finishSpeech(f);
+  assert.equal(f.speech.filter((line) => line === 'This call is elevated, scope tests.').length, 1);
+  const revoking = manager.revokeGrant(email, grant.grant_id);
+  assert.equal(manager.grantStatus().grant, null);
+  assert.deepEqual(await revoking, { status: 200, revoked: true });
+  completed = await finishSpeech(f, completed);
+  assert.equal(f.speech.filter((line) => line === 'Elevated access has ended.').length, 1);
+  await request();
+  const second = await manager.verifyPairing(email, ipc().at(-1).code);
+  assert.equal(second.status, 200);
+  completed = await finishSpeech(f, completed);
+  f.clock.tick(second.grant.expires_at - f.clock.now());
+  await finishSpeech(f, completed);
+  assert.equal(manager.grantStatus().grant, null);
+  assert.equal(f.speech.filter((line) => line === 'Elevated access has ended.').length, 2);
+  await request();
+  const stopping = manager.stop();
+  assert.equal((await manager.requestPairing(email, 'tests')).status, 409);
+  assert.deepEqual(f.messages().slice(-2).map(({ type }) => type), ['pairing-clear', 'leave']);
+  child.close();
+  await stopping;
+  assert.equal(f.questions.length + f.transcriptions.length, 0);
+  const publicData = JSON.stringify([f.events, f.rows, f.speech]);
+  for (const secret of [code, wrong, f.link, 'not-for-the-log']) assert.ok(!publicData.includes(secret));
+});
+
+test('disconnect aborts an in-flight grant, ends a live grant and separates successive project calls', async (t) => {
+  const audit = deferred();
+  let wait = true;
+  const f = pairingCall(t, { projectId: 'project', append: (row) => row.state === 'granted' && wait ? audit.promise : undefined });
+  const { manager } = f;
+  const begin = async () => {
+    await manager.start(f.link, { binding: { projectId: 'project', name: 'Project', repositories: [] } });
+    f.children.at(-1).output({ type: 'state', state: 'in-call' });
+    f.children.at(-1).output({ type: 'pairing-display', ready: true });
+    await f.request('approve@example.com', 'read');
+    return f.messages().findLast(({ type }) => type === 'pairing-code').code;
+  };
+  const close = async () => { f.children.at(-1).close(); await manager.stop(); };
+  const code = await begin();
+  const verifying = manager.verifyPairing('approve@example.com', code);
+  await close();
+  audit.resolve();
+  assert.equal((await verifying).status, 409);
+  assert.equal(f.events.some(({ state }) => state === 'granted'), false);
+  wait = false;
+  const next = await begin();
+  assert.equal((await manager.verifyPairing('approve@example.com', next)).status, 200);
+  assert.equal(f.events.find(({ state }) => state === 'granted').generation, 2);
+  await close();
+  assert.equal(manager.grantStatus().grant, null);
+  assert.equal(f.rows.at(-1).state, 'ended');
+  assert.notEqual(f.rows[0].session_id, f.rows.at(-1).session_id);
+});
+
+test('pairing requires a display and a matching render acknowledgement, and clears failed delivery', async (t) => {
+  const f = pairingCall(t);
+  const email = 'approve@example.com';
+  const unavailable = { status: 409, error: 'display-unavailable' };
+  await f.manager.start(f.link);
+  const child = f.children[0];
+  t.after(() => child.close());
+  child.output({ type: 'state', state: 'in-call' });
+  assert.equal(f.manager.grantStatus(email).display_ready, false);
+  assert.deepEqual(await f.manager.requestPairing(email, 'read'), unavailable);
+  assert.deepEqual(f.rows, []);
+  child.output({ type: 'pairing-display', ready: true });
+  assert.deepEqual(await f.request(email, 'read', false), unavailable);
+  assert.equal(f.manager.grantStatus(email).pending, false);
+  const requesting = f.manager.requestPairing(email, 'read');
+  await flush();
+  const { code } = f.messages().findLast(({ type }) => type === 'pairing-code');
+  assert.equal(f.manager.grantStatus(email).pending, false);
+  assert.deepEqual(await f.manager.verifyPairing(email, code), { status: 409, error: 'busy' });
+  child.output({ type: 'pairing-result', code_id: 'stale', displayed: true });
+  f.clock.tick(5000);
+  assert.deepEqual(await requesting, unavailable);
+  assert.equal(f.messages().at(-1).type, 'pairing-clear');
+  assert.deepEqual(await f.request(email, 'read'), { status: 200 });
+  assert.equal(f.manager.grantStatus(email).can_verify, true);
+  child.output({ type: 'pairing-display', ready: false });
+  assert.equal(f.manager.grantStatus(email).pending, false);
+  assert.equal(f.messages().at(-1).type, 'pairing-clear');
+});
+
+test('leaving in-call for the lobby clears pending codes and ends active elevation even after re-entry', async (t) => {
+  const audit = deferred();
+  let delayGrant = false;
+  const f = pairingCall(t, { append: ({ state }) => delayGrant && state === 'granted' ? audit.promise : undefined });
+  const email = 'approve@example.com';
+  await f.manager.start(f.link);
+  const child = f.children[0];
+  t.after(() => child.close());
+  const state = (state) => child.output({ type: 'state', state });
+  child.output({ type: 'pairing-display', ready: true });
+  state('in-call');
+  await f.request(email, 'read');
+  state('lobby');
+  assert.equal(f.messages().at(-1).type, 'pairing-clear');
+  state('in-call');
+  assert.equal(f.manager.grantStatus(email).pending, false);
+  await f.request(email, 'read');
+  const code = () => f.messages().findLast(({ type }) => type === 'pairing-code').code;
+  const { grant } = await f.manager.verifyPairing(email, code());
+  const ctx = { sessionId: f.rows.at(-1).session_id, linkHash: hashLink(f.link), projectId: null, scope: 'read' };
+  assert.equal(f.grants.check(ctx).ok, true);
+  state('joining');
+  assert.equal(f.grants.check(ctx).ok, false);
+  assert.equal(f.rows.at(-1).grant_id, grant.grant_id);
+  assert.equal(f.rows.at(-1).reason, 'joining');
+  state('in-call');
+  assert.equal(f.manager.grantStatus(email).grant, null);
+  await f.request(email, 'read');
+  delayGrant = true;
+  const activating = f.manager.verifyPairing(email, code());
+  state('lobby');
+  state('in-call');
+  audit.resolve();
+  assert.deepEqual(await activating, { status: 409, error: 'activation-stale' });
+  assert.equal(f.rows.at(-1).reason, 'call-not-live');
+  assert.equal(f.grants.check(ctx).ok, false);
+});
+
+test('platform stderr logs replace the current meeting URL including its query', async (t) => {
+  const f = pairingCall(t, { listen: 'platform' });
+  await f.manager.start(f.link);
+  const child = f.children[0];
+  t.after(() => child.close());
+  child.stderr.emit('data', Buffer.from(`Cannot navigate to ${f.link}`));
+  assert.deepEqual(f.events.at(-1), { type: 'log', message: 'Cannot navigate to [redacted]' });
+});
 
 test('avatar resolves once per call and the child receives its id only when set', async () => {
   for (const [avatar, random, expected] of [
@@ -126,7 +321,16 @@ test('start, greeting, voice, mic and stopped state', async () => {
     await assert.rejects(f.manager.start('other'), /busy/);
     f.children[0].output({ type: 'state', state: 'in-call' });
     await flush();
+    assert.equal(f.messages().find((m) => m.type === 'speak'), undefined);
+    assert.deepEqual(f.manager.current().find((e) => e.type === 'hearing'), { type: 'hearing', state: 'captions-off', notConfigured: true });
+    f.children[0].output({ type: 'captions', on: true });
+    await flush();
+    assert.equal(f.messages().filter((m) => m.type === 'speak').length, 1);
     assert.equal(f.messages().find((m) => m.type === 'speak').seq, 0);
+    assert.equal(f.manager.current().find((e) => e.type === 'hearing').state, 'captions');
+    f.children[0].output({ type: 'captions', on: true });
+    await flush();
+    assert.equal(f.messages().filter((m) => m.type === 'speak').length, 1);
     f.children[0].output({ type: 'mic', muted: false });
     f.children[0].output({ type: 'spoke', seq: 0, result: 'done' });
     assert.ok(f.events.some((e) => e.type === 'greeting' && e.result === 'done'));
@@ -136,6 +340,112 @@ test('start, greeting, voice, mic and stopped state', async () => {
     f.children[0].close(); await stopping;
     assert.equal(f.manager.running, false);
     assert.equal(f.events.at(-1).state, 'stopped');
+  } finally { f.restore(); }
+});
+
+const MEET = 'https://meet.google.com/abc-defg-hij';
+const logsOf = (f) => f.events.filter((e) => e.type === 'log').map((e) => e.message);
+const speaks = (f) => f.messages().filter((m) => m.type === 'speak');
+async function stopNow(f) { const stopping = f.manager.stop(); f.children[0].close(); await stopping; }
+
+test('Meet captions off holds the greeting; a later on greets once', async () => {
+  const f = setup();
+  try {
+    await f.manager.start(MEET);
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    f.children[0].output({ type: 'captions', on: false });
+    await flush();
+    assert.equal(speaks(f).length, 0);
+    assert.ok(logsOf(f).some((m) => /^captions off ms=\d+$/.test(m)));
+    assert.deepEqual(f.manager.current().find((e) => e.type === 'hearing'), { type: 'hearing', state: 'captions-off', notConfigured: true });
+    f.children[0].output({ type: 'captions', on: true });
+    f.children[0].output({ type: 'captions', on: true });
+    await flush();
+    assert.equal(speaks(f).length, 1);
+    await stopNow(f);
+  } finally { f.restore(); }
+});
+
+test('caption timing lines count from in-call and the summary fires 5 s after a heard line', async () => {
+  const f = setup();
+  try {
+    await f.manager.start(MEET);
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    f.clock.tick(2000);
+    f.children[0].output({ type: 'captions', on: true });
+    f.clock.tick(1000);
+    f.children[0].output({ type: 'heard', id: 1, speaker: 'P', text: 'secret caption words', final: true });
+    f.children[0].output({ type: 'heard', id: 2, speaker: 'P', text: 'secret caption words', final: true });
+    f.clock.tick(5000);
+    await flush();
+    const lines = logsOf(f).filter((m) => /caption/.test(m));
+    assert.deepEqual(lines, ['captions on ms=2000', 'first caption ms=3000', 'captions heard ms=8000 lines=2']);
+    f.children[0].output({ type: 'heard', id: 3, speaker: 'P', text: 'secret caption words', final: true });
+    f.clock.tick(5000);
+    assert.equal(logsOf(f).filter((m) => m.startsWith('captions heard'))[1], 'captions heard ms=13000 lines=1');
+    for (const m of logsOf(f).filter((m) => /^(captions|first caption)/.test(m)))
+      assert.match(m, /^((captions (on|off)|first caption) ms=\d+|captions heard ms=\d+ lines=\d+)$/);
+    assert.ok(!logsOf(f).some((m) => m.includes('secret')));
+    await stopNow(f);
+  } finally { f.restore(); }
+});
+
+test('Stop clears the pending caption summary', async () => {
+  const f = setup();
+  try {
+    await f.manager.start(MEET);
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    f.children[0].output({ type: 'captions', on: true });
+    f.children[0].output({ type: 'heard', id: 1, speaker: 'P', text: 'hello', final: true });
+    const stopping = f.manager.stop();
+    f.clock.tick(5000);
+    f.children[0].close(); await stopping;
+    assert.ok(!logsOf(f).some((m) => m.startsWith('captions heard')));
+  } finally { f.restore(); }
+});
+
+test('a captions line before in-call is dropped', async () => {
+  const f = setup();
+  try {
+    await f.manager.start(MEET);
+    const before = f.events.length;
+    f.children[0].output({ type: 'captions', on: true });
+    await flush();
+    assert.equal(speaks(f).length, 0);
+    assert.ok(!f.events.slice(before).some((e) => e.type === 'hearing'));
+    assert.ok(!logsOf(f).some((m) => m.startsWith('captions on')));
+    await stopNow(f);
+  } finally { f.restore(); }
+});
+
+test('Meet with listen audio greets on in-call and drops a captions line', async () => {
+  const f = setup({ stt: { transcribe: async () => ({ text: '' }) } });
+  try {
+    await f.manager.start(MEET, { listen: 'audio' });
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await flush();
+    assert.equal(speaks(f).length, 1);
+    const before = f.events.length;
+    f.children[0].output({ type: 'captions', on: true });
+    await flush();
+    assert.ok(!f.events.slice(before).some((e) => e.type === 'hearing'));
+    assert.ok(logsOf(f).some((m) => /unknown/.test(m)));
+    await stopNow(f);
+  } finally { f.restore(); }
+});
+
+test('Teams in platform mode greets on in-call and writes no caption timing lines', async () => {
+  const f = setup();
+  try {
+    await f.manager.start('link');
+    assert.equal(f.manager.current().find((e) => e.type === 'hearing').state, 'captions');
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await flush();
+    assert.equal(speaks(f)[0].seq, 0);
+    f.children[0].output({ type: 'heard', id: 1, speaker: 'P', text: 'hello', final: true });
+    f.clock.tick(5000);
+    assert.ok(!logsOf(f).some((m) => /first caption|captions heard/.test(m)));
+    await stopNow(f);
   } finally { f.restore(); }
 });
 
@@ -320,6 +630,26 @@ test('audio log events contain counts and timing but no child or STT canary text
   } finally { f.restore(); }
 });
 
+test('a failed Zoom join cannot expose the invite passcode in the web call log', async () => {
+  const f = setup();
+  const passcode = 'dummy-zoom-passcode';
+  const link = `https://us02web.zoom.us/j/123456789?pwd=${passcode}`;
+  try {
+    await f.manager.start(link, { listen: 'platform' });
+    const child = f.children[0];
+    child.output({ type: 'log', message: `join failed: Could not open ${link}` });
+    child.output({ type: 'log', message: `redirect: https://zoom.us/signin?from=${encodeURIComponent(link)}` });
+    child.output({ type: 'log', message: `client: https://app.zoom.us/wc/join/123456789?pwd='${passcode}` });
+    child.output({ type: 'join-failure', code: 'auth-required', reason: 'other', attempt: 1, of: 3, retrying: false });
+    const logs = f.events.filter((e) => e.type === 'log').map((e) => e.message);
+    assert.ok(logs.includes('join failed: Could not open [redacted]'));
+    assert.ok(logs.includes('redirect: https://zoom.us/signin?from=https%3A%2F%2Fus02web.zoom.us%2Fj%2F123456789%3Fpwd%3D[redacted]'));
+    assert.ok(logs.includes('client: https://app.zoom.us/wc/join/123456789?pwd=[redacted]'));
+    assert.ok(logs.every((line) => !line.includes(passcode)));
+    const stopping = f.manager.stop(); child.close(); await stopping;
+  } finally { f.restore(); }
+});
+
 test('notice failure remains visible after later own hearing lines', async () => {
   const f = setup({ stt: { transcribe: async () => ({ text: '' }) } });
   try {
@@ -328,6 +658,43 @@ test('notice failure remains visible after later own hearing lines', async () =>
     f.children[0].output({ type: 'hearing', state: 'own' });
     assert.equal(f.manager.current().find((e) => e.type === 'hearing').state, 'notice-failed');
     const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+  } finally { f.restore(); }
+});
+
+test('Zoom captions mode forwards notice failure and ignores own-transcription hearing events', async () => {
+  const f = setup();
+  try {
+    await f.manager.start('https://zoom.us/j/123456789', { listen: 'platform' });
+    const child = f.children[0];
+    child.output({ type: 'hearing', state: 'notice-failed' });
+    child.output({ type: 'hearing', state: 'own' });
+    child.output({ type: 'hearing', state: 'no-audio' });
+    assert.deepEqual(f.events.filter((e) => e.type === 'hearing'), [
+      { type: 'hearing', state: 'captions', notConfigured: true },
+      { type: 'hearing', state: 'notice-failed', listen: 'platform' },
+    ]);
+    assert.deepEqual(f.manager.current().find((e) => e.type === 'hearing'),
+      { type: 'hearing', state: 'notice-failed', listen: 'platform' });
+    const stopping = f.manager.stop(); child.close(); await stopping;
+  } finally { f.restore(); }
+});
+
+test('auto hearing sends Zoom invite hosts to resolveListen as Zoom', async (t) => {
+  const scope = require('../../core/src/scope.js');
+  const resolveListen = t.mock.method(scope, 'resolveListen');
+  const file = require.resolve('../call.js');
+  const cached = require.cache[file];
+  delete require.cache[file];
+  let create;
+  try { create = require(file).createCallManager; } finally { require.cache[file] = cached; }
+  const f = setup({ create, listen: 'auto' });
+  try {
+    for (const link of ['https://zoom.us/j/123456789', 'https://us02web.zoom.us/wc/join/123456789']) {
+      await f.manager.start(link);
+      const stopping = f.manager.stop(); f.children.at(-1).close(); await stopping;
+    }
+    assert.deepEqual(resolveListen.mock.calls.map(({ arguments: [options] }) => options),
+      [{ listen: 'auto', platform: 'zoom', sttConfigured: false }, { listen: 'auto', platform: 'zoom', sttConfigured: false }]);
   } finally { f.restore(); }
 });
 
@@ -674,7 +1041,7 @@ test('caption credentials are redacted for brain, events and logs; malformed and
 
 function fakeActions() {
   const a = { requests: [], started: [], ended: 0, subs: new Set() };
-  a.request = async (text, speaker) => { a.requests.push([text, speaker]); return { status: 202, text: 'Server sentence.' }; };
+  a.request = async (...args) => { a.requests.push(args); return { status: 202, text: 'Server sentence.' }; };
   a.startCall = (g) => { a.started.push(g); };
   a.endCall = async () => { a.ended++; };
   a.subscribe = (fn) => { a.subs.add(fn); return () => a.subs.delete(fn); };
@@ -700,7 +1067,7 @@ test('action utterances go to actions.request and the server sentence is spoken;
     assert.deepEqual(actions.started, [1]);
     children[0].stdout.emit('data', `${JSON.stringify({ type: 'heard', id: 1, speaker: 'Eve', text: 'Factory, create a card called Login', final: true })}\n`);
     clock.tick(1500); await flush(); await flush();
-    assert.deepEqual(actions.requests, [['create a card called Login', 'Eve']]);
+    assert.deepEqual(actions.requests, [['create a card called Login', 'Eve', { captionsMode: true }]]);
     const wav = spoken.filter((s) => s.startsWith('{')).map((s) => JSON.parse(s)).find((m) => m.type === 'speak');
     assert.equal(Buffer.from(wav.wav, 'base64').toString(), 'Server sentence.');
     children[0].stdout.emit('data', `${JSON.stringify({ type: 'spoke', seq: wav.seq, result: 'done' })}\n`);
@@ -898,13 +1265,30 @@ function fakeInvestigations(result) {
   return s;
 }
 
+test('audio requests pass captionsMode false to actions and investigations', async () => {
+  for (const [manager, text, expected] of [
+    ['actions', 'create a card called Login', ['Participant', { captionsMode: false }]],
+    ['investigations', 'investigate the login failure', ['Participant', false, { captionsMode: false }]],
+  ]) {
+    const receiver = fakeManager();
+    const f = setup({ stt: { transcribe: async () => ({ text: `Factory, ${text}` }) }, extra: { [manager]: receiver } });
+    try {
+      await f.manager.start(MEET, { listen: 'audio' });
+      f.children[0].output(audio(0));
+      await flush(); f.clock.tick(1200); await flush();
+      assert.deepEqual(receiver.requests, [[text, ...expected]]);
+      await stopNow(f);
+    } finally { f.restore(); }
+  }
+});
+
 test('investigate utterances reach investigations, not the desktop; sentences are spoken once, only in the asking call', async () => {
   const original = process.kill; process.kill = () => {};
   try {
     const investigations = fakeInvestigations({ status: 202, text: 'Approve the investigation on the RFactory page.', investigation: { id: 'i1' } });
     const f = await shareCall({ investigations, desktop: { request: async () => { throw new Error('desktop must not be asked'); } } });
     await f.heard('Factory, open a terminal on notes-api and run the tests');
-    assert.deepEqual(investigations.requests, [['open a terminal on notes-api and run the tests', 'Eve', false]]);
+    assert.deepEqual(investigations.requests, [['open a terminal on notes-api and run the tests', 'Eve', false, { captionsMode: true }]]);
     assert.deepEqual(investigations.started, [[1]]);
     const update = (id, state, reason) => investigations.fire({ type: 'investigation-updated', investigation: { id, state, reason } });
     update('other', 'running');
@@ -985,17 +1369,27 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, brainTurn, sourceSnapshot, sourceStandup, ttsSay } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
     revoke(token) { revoked.push(token); contexts.get(token).controller.abort(); },
+    toolsFor() { return []; },
+    remaining(token) { return 8 - contexts.get(token).rounds; },
+    async call(token, name, args) {
+      const ctx = contexts.get(token);
+      if (ctx.rounds >= 8) { ctx.roundLimited = true; return { error: 'round-limit' }; }
+      ctx.rounds++;
+      ctx.reads.push({ tool: name, ref: args.card_key, ok: true, kind: 'card' });
+      return { result: {} };
+    },
   };
   const f = setup({ sourceSnapshot, sourceStandup, ttsSay, brainTurn: async (snap, options) => {
     turns.push(options);
     const ctx = options.lookup && contexts.get(options.lookup.token);
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
   }, extra: { lookups: {}, endpoint, lookupUrl: 'http://127.0.0.1:1/mcp', project: { repositoryId: 2, github },
+    lookupsFor: () => ({ lookups: {}, githubs: [], jira }), openAi,
     scope: { lookups_enabled: true, ...scope }, record: { append: async (line) => { records.push(line); } } } });
   const said = () => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
   const end = async () => { const stopping = f.manager.stop(); f.children[0].close(); await stopping; f.restore(); };
@@ -1004,6 +1398,128 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, brai
 // a brain turn that only ends when its signal aborts, as the real one does
 const untilAborted = (ctx, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
 const settle = async () => { await flush(); await flush(); await flush(); };
+
+const CLAUDE_CHOICE = { provider: 'anthropic', model: 'default' };
+const OPENAI_CHOICE = { provider: 'openai', model: 'gpt-5-mini' };
+const providerBinding = { projectId: 'repo:2', name: 'Demo', repositories: [{ id: 2, path: 'owner/demo' }] };
+const providerScope = (providers = [CLAUDE_CHOICE, OPENAI_CHOICE]) => ({
+  projects: { allow: [{ id: providerBinding.projectId, providers }] },
+});
+const startWithProviders = (f, choice) => f.manager.start('link', { choice, binding: providerBinding, view: { snapshot: async () => f.snapshot } });
+
+test('an explicit model is the call default, and a one-question override returns to it', async () => {
+  const { destinationHash } = require('../../core/src/brains/destination.js');
+  const configuredClaude = { provider: 'anthropic', model: 'claude-sonnet-4-6' };
+  configuredClaude.approved_hash = destinationHash({ kind: 'anthropic', base_url: 'https://api.anthropic.com', model: configuredClaude.model });
+  const openAiTurns = [];
+  const f = lookupCall({ scope: providerScope([CLAUDE_CHOICE, configuredClaude, OPENAI_CHOICE]),
+    openAi: async (config, _snapshot, options) => { openAiTurns.push([config, options]); return { text: 'FCT-1 is blocked.', model: 'gpt-5-mini-2025-08-07', cost: 0.03 }; } });
+  try {
+    await startWithProviders(f, configuredClaude);
+    assert.deepEqual(f.manager.current().find(({ type }) => type === 'provider'),
+      { type: 'provider', provider: configuredClaude.provider, model: configuredClaude.model });
+    let spokenAt = 0;
+    for (const [i, command] of ['what is blocked?', 'ask OpenAI: what now?', 'what is next?'].entries()) {
+      await f.heard(String(i), `Factory, ${command}`);
+      spokenAt = await finishSpeech(f, spokenAt);
+      assert.equal(f.manager.current().find(({ type }) => type === 'provider').provider, 'anthropic');
+    }
+    assert.deepEqual(f.turns.map(({ model, question }) => [model, question]),
+      [[configuredClaude.model, 'what is blocked?'], [configuredClaude.model, 'what is next?']]);
+    assert.deepEqual(openAiTurns.map(([config, { question }]) => [config, question]), [[OPENAI_CHOICE, 'what now?']]);
+    assert.deepEqual(f.events.filter(({ type }) => type === 'answer').map(({ provider, model }) => [provider, model]),
+      [['anthropic', 'claude-x'], ['openai', 'gpt-5-mini-2025-08-07'], ['anthropic', 'claude-x']]);
+  } finally { await f.end(); }
+});
+
+test('without live lookups, ask Claude is a plain question and a second provider is refused', async () => {
+  const f = lookupCall({ scope: { lookups_enabled: false } });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', 'Factory, ask Claude what is blocked?');
+    const spoken = await finishSpeech(f);
+    assert.equal(f.turns[0].question, 'ask Claude what is blocked?');
+    assert.equal(f.events.find(({ type }) => type === 'answer').provider, undefined);
+    await f.heard('2', 'Factory, second opinion on what is blocked?');
+    await finishSpeech(f, spoken);
+    assert.equal(f.turns.length, 1);
+    assert.match(f.events.filter(({ type }) => type === 'answer').at(-1).text, /second answer provider is not available/);
+  } finally { await f.end(); }
+});
+
+test('second opinion shares deadline, tools and cost, and the other provider still answers after a failure', async () => {
+  const openAiTurns = [];
+  const f = lookupCall({ scope: { ...providerScope(), lookup_budget_usd: 0.4 }, brainTurn: async (ctx) => {
+    ctx.rounds += 7;
+    ctx.reads.push({ tool: 'get_card', kind: 'card', ref: 'FCT-1', ok: true });
+    throw Object.assign(new Error('provider-error'), { cost: 0.1 });
+  }, openAi: async (_config, _snapshot, options) => {
+    openAiTurns.push(options);
+    assert.equal(options.lookup.remaining(), 1);
+    await options.lookup.call('get_card', { card_key: 'FCT-1' });
+    assert.equal(options.lookup.remaining(), 0);
+    assert.deepEqual(await options.lookup.call('get_card', { card_key: 'FCT-2' }), { error: 'round-limit' });
+    options.onCost(0.15);
+    return { text: 'FCT-1 is blocked. Some work is pending. The scope is known.', model: 'gpt-5-mini', cost: 0.15 };
+  } });
+  try {
+    await startWithProviders(f);
+    await f.heard('1', 'Factory, second opinion on what is blocked?'); await finishSpeech(f);
+    assert.equal(f.turns[0].deadline, openAiTurns[0].deadline);
+    assert.equal(f.turns[0].signal, openAiTurns[0].signal);
+    assert.equal(openAiTurns[0].lookup.budgetUsd, 0.3);
+    assert.deepEqual(f.records.map(({ provider, rounds, cost, outcome }) => [provider, rounds, cost, outcome]),
+      [['anthropic', 7, 0.1, 'provider-error'], ['openai', 1, 0.15, 'answered-partial']]);
+    const [, second] = f.events.filter(({ type }) => type === 'answer');
+    assert.equal(second.text, 'FCT-1 is blocked. Some work is pending.');
+    assert.equal(second.sources[0].ref, 'FCT-1');
+    assert.equal(f.manager.current().find(({ type }) => type === 'limits').spent_usd, 0.25);
+  } finally { await f.end(); }
+});
+
+test('a Jira-bound second opinion checks each provider against its own reads and preserves Jira keys', async () => {
+  const questionText = 'Jira issue AB_1-2 is open.';
+  const f = lookupCall({
+    scope: providerScope(),
+    jira: { projects: ['AB_1'] },
+    brainTurn: async (ctx) => {
+      ctx.reads.push({ tool: 'jira_list', kind: 'jira', ref: 'AB_1', ok: true,
+        evidence: [{ id: 'AB_1-2', kind: 'jira', state: 'left', title: 'Jira item' }] });
+      return { text: questionText, model: 'claude-x', cost: 0 };
+    },
+    openAi: async () => ({ text: questionText, model: 'gpt-5-mini', cost: 0 }),
+  });
+  try {
+    await startWithProviders(f);
+    await f.heard('1', 'Factory, second opinion on what is in Jira?');
+    await finishSpeech(f);
+    const context = [...f.contexts.values()][0];
+    assert.deepEqual(context.tools.filter((tool) => tool.startsWith('jira_')), ['jira_issue', 'jira_list']);
+    const answers = f.events.filter(({ type }) => type === 'answer');
+    assert.deepEqual(answers.map(({ provider, text }) => [provider, text]),
+      [['anthropic', questionText], ['openai', "I couldn't confirm that."]]);
+    assert.ok(f.said().some((text) => text.includes('A B underscore 1 2')));
+  } finally { await f.end(); }
+});
+
+test('Stop aborts the OpenAI half of a second opinion and settles its reserved usage', async () => {
+  let openAiSignal;
+  const f = lookupCall({ scope: providerScope(), openAi: async (_config, _snapshot, { signal, onCost }) => {
+    openAiSignal = signal;
+    onCost(0.02);
+    return new Promise(() => {});
+  } });
+  try {
+    await startWithProviders(f);
+    await f.heard('1', 'Factory, second opinion on what is blocked?'); await settle();
+    assert.equal(openAiSignal.aborted, false);
+    const stopped = f.manager.stop(); f.children[0].close(); await stopped; await settle();
+    assert.equal(openAiSignal.aborted, true);
+    assert.deepEqual(f.records.map(({ provider, outcome, cost }) => [provider, outcome, cost]),
+      [['anthropic', 'answered', 0.1], ['openai', 'aborted', 0.02]]);
+    assert.ok(!f.events.some(({ type }) => type === 'answer'));
+  } finally { f.restore(); }
+});
 
 test('a lookup answer is spoken as at most 3 sentences without markdown; the page keeps it whole', async () => {
   const long = 'One is `done`. Two is **open**.\n\nThree is left. Four is blocked. Five is new.';
@@ -1281,12 +1797,70 @@ test('a brain that ignores the signal cannot hang the queue', async () => {
 });
 
 // #52: a call bound to one project
-const bindingFor = (name, ids, writable) => ({ projectId: name.toLowerCase(), name, writable,
+const bindingFor = (name, ids) => ({ projectId: name.toLowerCase(), name,
   repositories: ids.map((id) => ({ id, path: `o/r${id}` })) });
 const viewFor = (title) => ({ snapshot: async () => ({ items: [{ id: 'FCT-1', state: 'blocked', title }], fetched_at: 'today', newest_update: 'today' }),
   standupData: async () => ({ cards: [{ card_key: 'FCT-1', title, status: 'ready' }], conflicting: 0,
     freshness: { state: 'current', last_polled_at: 'today' }, fetched_at: 'today' }) });
 const endCall = async (f) => { const stopping = f.manager.stop(); f.children.at(-1).close(); await stopping; };
+
+test('Meet delivers a completed caption move to scoped pending actions only once', async () => {
+  const binding = bindingFor('Alpha', [1]);
+  const readKeys = [], requests = [], writes = [];
+  const card = { card_key: 'FCT-161', title: 'Disposable test card', status: 'backlog', repository_id: 1 };
+  const view = {
+    snapshot: async () => ({ items: [161, 162].map((n) => ({ id: `FCT-${n}` })) }),
+    getCard: async (key) => {
+      readKeys.push(key);
+      const repositoryId = key === card.card_key ? 1 : 2;
+      return { card: { ...card, card_key: key, repository_id: repositoryId }, repositoryId, inRepository: true };
+    },
+  };
+  const actions = createActionManager({ readSource: view, writer: { apply: async (...args) => writes.push(args) },
+    record: { append: async () => {}, unfinished: () => [] }, redactor: makeRedactor([]),
+    scope: { writes_enabled: true, source: { repository_id: 1 } }, roles: { has: () => false }, enabled: true,
+    brain: { propose: async (_snapshot, { request, captionsMode }) => {
+      requests.push(request);
+      assert.equal(captionsMode, true);
+      const key = /fct[- ](\d+)/i.exec(request)?.[1];
+      return { action: 'move_card', args: { card_key: `FCT-${key}`, status: 'ready' } };
+    } },
+  });
+  await actions.recover();
+  const f = setup({ extra: { actions } });
+  try {
+    await f.manager.start(MEET, { binding, view, listen: 'platform' });
+    await f.heard('move', 'Hey Factory, move card fct 16');
+    assert.deepEqual(requests, []);
+    assert.deepEqual(actions.list().pending, []);
+    await f.heard('move', 'Hey Factory, move card fct 161 to ready');
+    await finishSpeech(f);
+    await f.heard('move', 'Hey Factory, move card fct 162 to ready.');
+    assert.deepEqual(requests, ['move card fct 161 to ready']);
+    const [proposal] = actions.list().pending;
+    assert.deepEqual(proposal.args, { card_key: 'FCT-161', status: 'ready' });
+    assert.equal(proposal.project_id, binding.projectId);
+    assert.match(proposal.hash, /^[a-f0-9]{64}$/);
+    await f.heard('missing', 'Hey Factory, move card fct 999 to ready');
+    await finishSpeech(f, f.messages().filter((m) => m.type === 'speak').length - 1);
+    await f.heard('foreign', 'Hey Factory, move card fct 162 to ready');
+    await flush();
+    assert.ok(requests.includes('move card fct 162 to ready'));
+    assert.deepEqual(readKeys, ['FCT-161', 'FCT-162']);
+    assert.deepEqual(actions.list().pending.map(({ id }) => id), [proposal.id]);
+    assert.deepEqual(writes, []);
+  } finally { await endCall(f); f.restore(); }
+});
+
+test('non-Meet platform captions keep the existing move routing', async () => {
+  const actions = fakeManager();
+  const f = setup({ extra: { actions } });
+  try {
+    await f.manager.start('https://teams.microsoft.com/l/meetup-join/test', { listen: 'platform' });
+    await f.heard('move', 'Hey Factory, move card fct 16');
+    assert.deepEqual(actions.requests, [['move card fct 16', 'Person', { captionsMode: true }]]);
+  } finally { await endCall(f); f.restore(); }
+});
 const said = (f) => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
 async function speakAll(f) {
   const done = new Set();
@@ -1301,7 +1875,7 @@ test('a project call greets by name, keeps its project event, reads its own view
   const f = setup({ sourceSnapshot: async () => { throw new Error('default-source-read'); },
     brainTurn: async (snapshot) => { turns.push(snapshot.items[0].title); return { text: 'Unknown.' }; } });
   try {
-    await f.manager.start('link', { binding: bindingFor('Alpha', [1, 2], true), view: viewFor('Alpha card') });
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1, 2]), view: viewFor('Alpha card') });
     assert.deepEqual([f.manager.generation, f.manager.project], [1, { id: 'alpha', name: 'Alpha' }]);
     assert.deepEqual(f.manager.current().find((e) => e.type === 'project'),
       { type: 'project', id: 'alpha', name: 'Alpha', repositories: [{ id: 1, path: 'o/r1' }, { id: 2, path: 'o/r2' }] });
@@ -1314,7 +1888,7 @@ test('a project call greets by name, keeps its project event, reads its own view
     await endCall(f);
     assert.deepEqual(f.events.slice(-2), [{ type: 'state', state: 'stopped' }, { type: 'ended' }]);
     assert.equal(f.manager.project, null);
-    await f.manager.start('link', { binding: bindingFor('Beta', [3], false), view: viewFor('Beta card') });
+    await f.manager.start('link', { binding: bindingFor('Beta', [3]), view: viewFor('Beta card') });
     assert.equal(f.manager.current().find((e) => e.type === 'project').name, 'Beta');
     assert.doesNotMatch(JSON.stringify(f.manager.current()), /Alpha/);
     await endCall(f);
@@ -1333,7 +1907,7 @@ test('a project call drops a manager event from another call: not delivered, rep
   const actions = fakeManager(), shares = fakeManager(), investigations = fakeManager();
   const f = setup({ extra: { actions, shares, investigations } });
   try {
-    const options = { binding: bindingFor('Alpha', [2], true), view: viewFor('card') };
+    const options = { binding: bindingFor('Alpha', [2]), view: viewFor('card') };
     await f.manager.start('link', options);
     await endCall(f);
     await f.manager.start('link', options);
@@ -1357,35 +1931,39 @@ test('a project call drops a manager event from another call: not delivered, rep
   } finally { f.restore(); }
 });
 
-test('writes: a project without the default repository answers an action as a question', async () => {
-  const actions = fakeManager(), turns = [];
-  const f = setup({ brainTurn: async (snapshot, options) => { turns.push(options.question); return { text: 'Unknown.' }; }, extra: { actions } });
+test('writes: a project without the default repository takes an action like any other', async () => {
+  const actions = fakeManager();
+  const f = setup({ extra: { actions } });
   try {
-    await f.manager.start('link', { binding: bindingFor('Alpha', [3], false), view: viewFor('card') });
-    await f.heard('a', 'Factory, build status of FCT-1?');
+    const options = { binding: bindingFor('Alpha', [3]), view: viewFor('card') };
+    await f.manager.start('link', options);
+    await f.heard('a', 'Factory, create a card called Login');
     await speakAll(f);
-    assert.equal(f.events.find((e) => e.type === 'question').kind, 'question');
-    assert.equal(turns.length, 1);
-    assert.equal(actions.requests.length, 0);
+    assert.equal(actions.requests.length, 1);
+    assert.deepEqual(actions.started, [[1, options]]);
     assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
     await endCall(f);
   } finally { f.restore(); }
 });
 
-test('writes: a project without the default repository refuses investigations, shares and desktop requests; with it they work', async () => {
-  for (const writable of [false, true]) {
+test('writes: every project proposes actions, shares, investigations and desktop requests for its own call', async () => {
+  for (const ids of [[2], [3]]) {
     const actions = fakeManager(), shares = fakeManager(), investigations = fakeManager(), desktop = fakeManager();
     const f = setup({ desktop, extra: { actions, shares, investigations } });
     try {
-      await f.manager.start('link', { binding: bindingFor('Alpha', [writable ? 2 : 3], writable), view: viewFor('card') });
+      const options = { binding: bindingFor('Alpha', ids), view: viewFor('card') };
+      await f.manager.start('link', options);
       for (const [id, text] of [['a', 'create a card called Login'], ['s', 'show the board'], ['i', 'investigate the login failure'], ['d', 'open the settings page']]) {
         await f.heard(id, `Factory, ${text}`);
         await speakAll(f);
       }
-      const managers = [actions, shares, investigations];
-      assert.deepEqual([...managers, desktop].map((m) => m.requests.length), writable ? [1, 1, 1, 1] : [0, 0, 0, 0]);
-      assert.deepEqual(managers.map((m) => m.started.length), writable ? [1, 1, 1] : [0, 0, 0]);
-      assert.equal(said(f).filter((s) => s === "Changes aren't available for this project yet.").length, writable ? 0 : 3); // share, investigation, desktop; the card request became a question
+      assert.deepEqual([actions, shares, investigations, desktop].map((m) => m.requests.length), [1, 1, 1, 1]);
+      assert.deepEqual(actions.started, [[1, options]]);
+      assert.deepEqual(investigations.started, [[1, options]]);
+      assert.equal(shares.started[0][1].binding, options.binding);
+      assert.equal(shares.started[0][1].view, options.view);
+      assert.equal(f.manager.projectCall.binding, options.binding);
+      assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
       await endCall(f);
     } finally { f.restore(); }
   }
@@ -1395,21 +1973,103 @@ test('a project lookup uses that call\'s repositories, GitHub only with the defa
   const made = [], contexts = [], records = [];
   const endpoint = { register: (ctx) => { contexts.push(ctx); return `token-${contexts.length}`; }, revoke: () => {} };
   const f = setup({ brainTurn: async () => ({ text: 'Unknown.', cost: 0 }), extra: { lookups: {}, endpoint, lookupUrl: 'url',
-    lookupsFor: (ids) => { const own = { ids }; made.push(own); return own; }, project: { repositoryId: 2, github: { owner: 'Olaf', repo: 'Demo' } },
+    lookupsFor: (binding) => { const own = { ids: binding.repositories.map((r) => r.id) }; made.push(own);
+      return { lookups: own, githubs: own.ids.includes(2) ? [{ repositoryId: 2, owner: 'Olaf', repo: 'Demo' }] : [] }; },
+    project: { repositoryId: 2, github: { owner: 'Olaf', repo: 'Demo' } },
     scope: { lookups_enabled: true }, record: { append: async (line) => { records.push(line); } } } });
   try {
-    for (const [n, binding] of [bindingFor('Alpha', [1, 2], true), bindingFor('Beta', [3], false)].entries()) {
+    for (const [n, binding] of [bindingFor('Alpha', [1, 2]), bindingFor('Beta', [3])].entries()) {
       await f.manager.start('link', { binding, view: viewFor('card') });
       await f.heard(`q${n}`, 'Factory, what is blocked?');
       await speakAll(f);
-      assert.equal(f.manager.current().find((e) => e.type === 'limits').github, binding.writable ? 'Olaf/Demo' : null);
+      assert.equal(f.manager.current().find((e) => e.type === 'limits').github, binding.repositories.some((r) => r.id === 2) ? 'Olaf/Demo' : null);
       await endCall(f);
     }
     assert.deepEqual(made.map((m) => m.ids), [[1, 2], [3]]);
     assert.deepEqual(contexts.map((c) => c.lookups), made);
     assert.deepEqual(contexts.map((c) => c.tools.includes('read_file')), [true, false]);
-    assert.deepEqual(contexts.map((c) => c.project.github), [{ owner: 'Olaf', repo: 'Demo' }, null]);
+    assert.deepEqual(contexts.map((c) => c.project.github), [{ repositoryId: 2, owner: 'Olaf', repo: 'Demo' }, null]);
     assert.deepEqual(records.map((r) => [r.project_id, r.repository_ids]), [['alpha', [1, 2]], ['beta', [3]]]);
+  } finally { f.restore(); }
+});
+
+test('two bound repositories offer GitHub tools and keep same-number and same-path sources distinct across calls', async () => {
+  const contexts = [], made = [], rows = [];
+  const endpoint = { register: (ctx) => { contexts.push(ctx); return `token-${contexts.length}`; }, revoke: () => {} };
+  const f = setup({ brainTurn: async () => {
+    const reads = contexts.at(-1).reads;
+    for (const repo of ['Owner/One', 'Owner/Two']) for (const [kind, ref] of [['issue', '7'], ['file', 'src/a.js']])
+      reads.push({ tool: kind, ok: true, kind, ref, repo, title: ref });
+    return { text: 'Unknown.', cost: 0 };
+  }, extra: { lookups: {}, endpoint, lookupUrl: 'url', scope: { lookups_enabled: true },
+    project: { repositoryId: 9, github: null }, record: { append: async (row) => rows.push(row) },
+    lookupsFor: (binding) => { const result = { lookups: { call: () => {} }, githubs: binding.projectId === 'alpha'
+      ? [{ repositoryId: 1, owner: 'Owner', repo: 'One' }, { repositoryId: 2, owner: 'Owner', repo: 'Two' }] : [] };
+    made.push(result); return result; } } });
+  try {
+    for (const binding of [bindingFor('Alpha', [1, 2]), bindingFor('Beta', [3])]) {
+      await f.manager.start('link', { binding, view: viewFor('card') });
+      await f.heard(`q${made.length}`, 'Factory, what happened?'); await speakAll(f);
+      const limits = f.manager.current().find((e) => e.type === 'limits');
+      assert.deepEqual(limits.githubs, binding.projectId === 'alpha' ? ['Owner/One', 'Owner/Two'] : []);
+      assert.equal(limits.github, null);
+      const answer = f.events.filter((e) => e.type === 'answer').at(-1);
+      assert.equal(answer.sources.length, 4);
+      assert.deepEqual(answer.sources.map((s) => s.repo), ['Owner/One', 'Owner/One', 'Owner/Two', 'Owner/Two']);
+      await endCall(f);
+    }
+    assert.notEqual(made[0].lookups, made[1].lookups);
+    assert.deepEqual(contexts.map((c) => c.tools.includes('get_issue')), [true, false]);
+    assert.equal(rows.length, 2);
+  } finally { f.restore(); }
+});
+
+test('Jira-bound project call advertises Jira tools, keeps colliding card/Jira sources distinct, and checks facts', async () => {
+  const contexts = [];
+  const endpoint = { register: (ctx) => { contexts.push(ctx); return `token-${contexts.length}`; }, revoke: () => {} };
+  const f = setup({
+    brainTurn: async () => {
+      const reads = contexts.at(-1).reads;
+      reads.push({ tool: 'jira_list', ok: false, ref: '' });
+      reads.push({ tool: 'get_card', ok: true, kind: 'card', ref: 'FCT-1', title: 'Card',
+        evidence: { id: 'FCT-1', kind: 'card', state: 'blocked', title: 'Card' } });
+      reads.push({ tool: 'jira_issue', ok: true, kind: 'jira', ref: 'FCT-1', title: 'Jira item',
+        evidence: { id: 'FCT-1', kind: 'jira', state: 'done', title: 'Jira item' } });
+      reads.push({ tool: 'jira_issue', ok: true, kind: 'jira', ref: 'AB_1-2', title: 'Other Jira item',
+        evidence: { id: 'AB_1-2', kind: 'jira', state: 'left', title: 'Other Jira item' } });
+      return { text: 'Factory card FCT-1 is blocked. Jira issue FCT-1 is done. Jira issue AB_1-2 is open. 1 blocked.', cost: 0 };
+    },
+    extra: {
+      lookups: {}, endpoint, lookupUrl: 'url', scope: { lookups_enabled: true },
+      project: { repositoryId: 9, github: null },
+      lookupsFor: (binding) => ({
+        lookups: { call: () => {} },
+        githubs: [],
+        jira: binding.projectId === 'alpha' ? { projects: ['FCT', 'AB_1'] } : null,
+      }),
+    },
+  });
+  try {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: viewFor('card') });
+    await f.heard('q1', 'Factory, what happened?');
+    await speakAll(f);
+    assert.deepEqual(contexts[0].tools.filter((t) => t.startsWith('jira_')), ['jira_issue', 'jira_list']);
+    const answer = f.events.filter((e) => e.type === 'answer').at(-1);
+    assert.equal(answer.text, 'Factory card FCT-1 is blocked. Jira issue FCT-1 is done. Jira issue AB_1-2 is open. 1 blocked.');
+    assert.ok(said(f).includes('Jira issue F C T 1 is done.'));
+    assert.ok(said(f).includes('Jira issue A B underscore 1 2 is open.'));
+    assert.deepEqual(answer.sources, [
+      { kind: 'card', ref: 'FCT-1', title: 'Card' },
+      { kind: 'jira', ref: 'FCT-1', title: 'Jira item' },
+      { kind: 'jira', ref: 'AB_1-2', title: 'Other Jira item' },
+    ]);
+    await endCall(f);
+
+    await f.manager.start('link', { binding: bindingFor('Beta', [2]), view: viewFor('card') });
+    await f.heard('q2', 'Factory, what happened?');
+    await speakAll(f);
+    assert.deepEqual(contexts[1].tools.filter((t) => t.startsWith('jira_')), []);
+    await endCall(f);
   } finally { f.restore(); }
 });
 
@@ -1477,11 +2137,241 @@ test('a project standup is read from the call\'s own view', async () => {
   const view = viewFor('Own card');
   const f = setup({ sourceStandup: async () => { throw new Error('default-source-read'); } });
   try {
-    await f.manager.start('link', { binding: bindingFor('Alpha', [1], false), view: { ...view, standupData: () => { read.push('view'); return view.standupData(); } } });
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: { ...view, standupData: () => { read.push('view'); return view.standupData(); } } });
     await f.heard('s', 'Factory, standup');
     await speakAll(f);
     assert.deepEqual(read, ['view']);
     assert.ok(f.events.some((e) => e.type === 'answer' && e.counts));
     await endCall(f);
   } finally { f.restore(); }
+});
+
+// #58: standup notes
+function fakeNotes({ count = 0 } = {}) {
+  const m = { listeners: [], started: [], added: [], closed: 0, ended: 0, count: () => count,
+    subscribe(fn) { m.listeners.push(fn); }, startCall(...args) { m.started.push(args); },
+    closeIntake() { m.closed++; }, endCall() { m.ended++; },
+    headline: () => 'I noted 1 decision. The list is on the page.',
+    note(raw, options) { if (m.closed) return { dropped: true }; m.added.push([raw, options]); return { text: 'Noted as a decision.' }; },
+    fire: (event) => m.listeners.forEach((fn) => fn(event)) };
+  return m;
+}
+const noteBrain = (note) => ({ turn: async () => ({ text: 'FCT-1 is blocked.' }), note });
+
+test('a note request speaks the server sentence, passes the call count, and a notes event reaches the page', async () => {
+  const notes = fakeNotes();
+  const asked = [];
+  const f = setup({ extra: { notes, brain: noteBrain(async (snap, options) => { asked.push([snap.items[0].id, options.request]); return { kind: 'decision', text: 'Ship it.' }; }) } });
+  try {
+    await f.manager.start('link');
+    assert.deepEqual(notes.started, [[1, { project: null, writable: false }]]);
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await f.heard('n', 'Factory, note that we ship Friday.', 'Eve');
+    await speakAll(f);
+    assert.deepEqual(asked, [['FCT-1', 'note that we ship Friday.']]);
+    assert.deepEqual(notes.added[0][0], { kind: 'decision', text: 'Ship it.' });
+    assert.equal(notes.added[0][1].generation, 1);
+    assert.equal(notes.added[0][1].speaker, 'Eve');
+    assert.ok(said(f).includes('Noted as a decision.'));
+    notes.fire({ type: 'notes', set: { id: 's1' } });
+    assert.deepEqual(f.events.filter((e) => e.type === 'notes'), [{ type: 'notes', set: { id: 's1' } }]);
+    assert.deepEqual(f.manager.current().filter((e) => e.type === 'notes'), [{ type: 'notes', set: { id: 's1' } }]);
+    await endCall(f);
+    assert.equal(notes.closed, 1);
+    assert.equal(notes.ended, 1);
+  } finally { f.restore(); }
+});
+
+test('a brain answer of none falls through to a question answer', async () => {
+  const notes = fakeNotes();
+  const turns = [];
+  const g = setup({ extra: { notes, brain: { turn: async (snap, o) => { turns.push(o.question); return { text: 'FCT-1 is blocked.' }; },
+    note: async () => ({ note: 'none' }) } } });
+  try {
+    await g.manager.start('link');
+    g.children[0].output({ type: 'state', state: 'in-call' });
+    await g.heard('n', 'Factory, note the blocker count on FCT-1');
+    await speakAll(g);
+    assert.equal(notes.added.length, 0);
+    assert.equal(turns.length, 1);
+    assert.match(said(g).join(' '), /F C T 1 is blocked\./);
+    await endCall(g);
+  } finally { g.restore(); }
+});
+
+test('a brain result after stop adds nothing', async () => {
+  const notes = fakeNotes();
+  const pending = deferred();
+  const f = setup({ extra: { notes, brain: noteBrain(() => pending.promise) } });
+  try {
+    await f.manager.start('link');
+    await f.heard('n', 'Factory, note that we ship Friday.');
+    await flush();
+    await endCall(f);
+    pending.resolve({ kind: 'decision', text: 'Ship it.' }); await flush();
+    assert.equal(notes.added.length, 0);
+    assert.equal(f.messages().filter((m) => m.type === 'speak').length, 0);
+  } finally { f.restore(); }
+});
+
+test('a brain error logs its code only and speaks the failure sentence', async () => {
+  const notes = fakeNotes();
+  const f = setup({ extra: { notes, brain: noteBrain(async () => { throw new Error('brain-timeout: secret detail of the sentence'); }) } });
+  try {
+    await f.manager.start('link');
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await f.heard('n', 'Factory, note that we ship Friday.');
+    await speakAll(f);
+    assert.ok(f.events.some((e) => e.type === 'log' && e.message === 'note failed: brain-timeout'));
+    assert.doesNotMatch(JSON.stringify(f.events), /secret detail/);
+    assert.ok(said(f).includes("Sorry, I couldn't note that."));
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('what did you note speaks the headline and calls no brain', async () => {
+  const notes = fakeNotes();
+  const f = setup({ brainTurn: async () => { throw new Error('turn must not run'); },
+    extra: { notes, brain: noteBrain(async () => { throw new Error('note must not run'); }) } });
+  try {
+    await f.manager.start('link');
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await f.heard('n', 'Factory, what did you note?');
+    await speakAll(f);
+    assert.match(said(f).join(' '), /I noted 1 decision\. The list is on the page\./);
+    assert.equal(f.events.filter((e) => e.type === 'log').length, 0);
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('leave with notes says the headline first and waits 15 seconds; without notes it says only Leaving now', async () => {
+  const withNotes = fakeNotes({ count: 1 });
+  const f = setup({ extra: { notes: withNotes, brain: noteBrain(async () => ({ note: 'none' })) } });
+  try {
+    await f.manager.start('link');
+    await f.heard('l', 'Factory, leave.');
+    await flush();
+    assert.equal(withNotes.closed, 1);
+    assert.equal(said(f)[0], 'I noted 1 decision.');
+    f.clock.tick(14999); await flush();
+    assert.equal(f.messages().filter((m) => m.type === 'leave').length, 0);
+    await speakAll(f);
+    assert.equal(said(f).join(' '), 'I noted 1 decision. The list is on the page. Leaving now.');
+    assert.equal(f.messages().at(-1).type, 'leave');
+    f.children[0].close(); await f.manager.stop();
+  } finally { f.restore(); }
+  const none = fakeNotes();
+  const g = setup({ extra: { notes: none } });
+  try {
+    await g.manager.start('link');
+    await g.heard('l', 'Factory, leave.');
+    await flush();
+    assert.deepEqual(said(g), ['Leaving now.']);
+    g.clock.tick(5000); await flush();
+    assert.equal(g.messages().at(-1).type, 'leave');
+    g.children[0].close(); await g.manager.stop();
+  } finally { g.restore(); }
+});
+
+test('a note dictated while the bot says goodbye is not added', async () => {
+  const notes = fakeNotes({ count: 1 });
+  const f = setup({ extra: { notes, brain: noteBrain(async () => ({ kind: 'decision', text: 'Late.' })) } });
+  try {
+    await f.manager.start('link');
+    await f.heard('l', 'Factory, leave.');
+    await f.heard('n', 'Factory, note that it is late.');
+    await flush();
+    assert.equal(notes.added.length, 0);
+    f.children[0].close(); await f.manager.stop();
+  } finally { f.restore(); }
+});
+
+test('with notes null a note request is handled exactly as today', async () => {
+  const turns = [];
+  const f = setup({ brainTurn: async (snap, o) => { turns.push(o.question); return { text: 'FCT-1 is blocked.' }; } });
+  try {
+    await f.manager.start('link');
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    await f.heard('n', 'Factory, note that we ship Friday.');
+    await speakAll(f);
+    assert.deepEqual(turns, ['note that we ship Friday.']);
+    assert.equal(f.events.find((e) => e.type === 'question' && e.id === 'n').kind, 'question');
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('in a project call a notes event from another generation is not forwarded; a new call replays no earlier set', async () => {
+  const notes = fakeNotes();
+  const f = setup({ extra: { notes, actions: fakeManager() } });
+  try {
+    await f.manager.start('link', { binding: { ...bindingFor('Alpha', [2]), writable: false }, view: viewFor('card') });
+    assert.deepEqual(notes.started[0], [1, { project: { id: 'alpha', name: 'Alpha', repositories: [{ id: 2, path: 'o/r2' }] }, writable: false }]);
+    notes.fire({ type: 'notes', set: { id: 'old' }, generation: 99 });
+    notes.fire({ type: 'notes', set: { id: 'mine' }, generation: 1 });
+    assert.deepEqual(f.events.filter((e) => e.type === 'notes').map((e) => e.set.id), ['mine']);
+    assert.deepEqual(f.manager.current().filter((e) => e.type === 'notes').map((e) => e.set.id), ['mine']);
+    await endCall(f);
+    notes.fire({ type: 'notes', set: { id: 'late' }, generation: 1 });
+    assert.equal(f.events.filter((e) => e.type === 'notes').length, 1);
+    await f.manager.start('link', { binding: { ...bindingFor('Beta', [1, 2]), writable: true }, view: viewFor('card') });
+    assert.deepEqual(notes.started[1], [2, { project: { id: 'beta', name: 'Beta',
+      repositories: [{ id: 1, path: 'o/r1' }, { id: 2, path: 'o/r2' }] }, writable: true }]);
+    assert.deepEqual(f.manager.current().filter((e) => e.type === 'notes'), []);
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('the call project id reaches all three proposal managers', async () => {
+  const actions = fakeManager(), shares = fakeManager(), investigations = fakeManager();
+  const f = setup({ extra: { actions, shares, investigations } });
+  try {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: viewFor('card') });
+    for (const manager of [actions, investigations, shares]) {
+      assert.equal(manager.started[0][1].binding.projectId, 'alpha');
+    }
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('workspace typed turns stay read-only and private to their requester', async (t) => {
+  const pending = deferred();
+  const inputs = [];
+  let id;
+  const f = setup({
+    brainTurn: async (_snap, options) => {
+      inputs.push(options);
+      return pending.promise;
+    },
+    extra: {
+      scope: { meeting_workspaces: { origin: 'https://rfactory.example', members: { alpha: ['one@example.com', 'two@example.com'] } } },
+      meetings: { start: (key) => { id = key; }, finish() {} },
+    },
+  });
+  t.after(f.restore);
+  await f.manager.start('https://meet.google.com/abc-defg-hij', {
+    binding: { projectId: 'alpha', name: 'Alpha', repositories: [] },
+    view: { snapshot: async () => f.snapshot },
+  });
+  assert.equal(f.spoken[0], 'https://meet.google.com/abc-defg-hij\n');
+  assert.deepEqual(f.messages()[0], { type: 'meeting-workspace', url: `https://rfactory.example/meetings/${id}` });
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'Move FCT-1 to Ready').error, 'stale-meeting');
+  const child = f.children[0];
+  child.output({ type: 'state', state: 'in-call' });
+  const first = f.manager.askMeeting(id, 'ONE@example.com', 'Move FCT-1 to Ready');
+  assert.equal(first.state, 'queued');
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'another question').error, 'question-pending');
+  await flush();
+  assert.equal(f.manager.meetingState(id, 'one@example.com').question.state, 'working');
+  assert.equal(f.manager.meetingState(id, 'two@example.com').question, undefined);
+  pending.resolve({ text: 'Private answer.' });
+  await flush();
+  assert.equal(inputs[0].privateTurn, true);
+  assert.equal(f.manager.meetingState(id, 'one@example.com').question.answer, 'Private answer.');
+  assert.equal(f.manager.meetingState(id, 'two@example.com').question, undefined);
+  assert.doesNotMatch(JSON.stringify(f.events), /Move FCT-1|Private answer/);
+  assert.equal(f.messages().filter(({ type }) => type === 'speak').length, 0);
+  const stopping = f.manager.stop();
+  child.close();
+  await stopping;
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });

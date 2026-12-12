@@ -34,8 +34,11 @@ function createRecord({ dir, clock = Date, redactor }) {
     return result;
   }
 
-  function files() {
-    try { return fs.readdirSync(dir).filter((f) => FILE.test(f)).sort(); } catch { return []; }
+  function files(strict = false) {
+    try { return fs.readdirSync(dir).filter((f) => FILE.test(f)).sort(); } catch (error) {
+      if (strict && error.code !== 'ENOENT') throw error;
+      return [];
+    }
   }
 
   function prune() {
@@ -45,17 +48,34 @@ function createRecord({ dir, clock = Date, redactor }) {
     }
   }
 
-  function lastEntries() {
+  function lastEntries(kind) {
     const last = new Map();
-    for (const f of files()) {
+    for (const f of files(kind !== undefined)) {
       for (const line of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
         if (!line) continue;
         let e;
         try { e = JSON.parse(line); } catch { continue; } // incomplete final line
-        if (e && e.id !== undefined) last.set(e.id, e);
+        if (e && e.id !== undefined && (kind === undefined || e.kind === kind)) last.set(e.id, e);
       }
     }
     return [...last.values()];
+  }
+
+  // shortcut: reads the whole day file, stream it when a day passes a few MB
+  async function readDay(day, after = 0) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('bad-day');
+    let text;
+    try { text = await fs.promises.readFile(path.join(dir, `${day}.jsonl`), 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    }
+    const out = [];
+    text.split('\n').forEach((raw, i) => {
+      const line = i + 1;
+      if (line <= after || !raw) return;
+      try { out.push({ line, entry: JSON.parse(raw) }); } catch { /* incomplete last line */ }
+    });
+    return out;
   }
 
   function unfinished() { return lastEntries().filter((e) => !e.kind && e.state === 'executing'); }
@@ -64,7 +84,12 @@ function createRecord({ dir, clock = Date, redactor }) {
   function unfinishedInvestigations() { return lastEntries().filter((e) => ['investigation', 'investigate'].includes(e.kind) &&
     ['starting', 'running', 'stopping', 'uncertain'].includes(e.state)); }
 
-  return { append, prune, unfinished, unfinishedShares, unfinishedInvestigations };
+  return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
+    notePublications: () => lastEntries('notes-publication'),
+    meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
+    meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&
+      entry.meeting_id === meeting.id && entry.project_id === meeting.projectId &&
+      entry.id === pending.setId && entry.hash === pending.hash) };
 }
 
 module.exports = { createRecord };

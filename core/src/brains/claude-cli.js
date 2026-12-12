@@ -9,6 +9,15 @@ const { checkFacts } = require('../facts.js');
 const SYSTEM_PROMPT = path.join(__dirname, 'claude-system-prompt.txt');
 const QA_SYSTEM_PROMPT = path.join(__dirname, 'claude-qa-system-prompt.txt');
 const ACTION_SYSTEM_PROMPT = path.join(__dirname, 'claude-action-system-prompt.txt');
+const CAPTIONS_ACTION_GUIDANCE = [
+  'The request comes from live captions and may split or mishear card keys, statuses, and repository names',
+  '(e.g. "car" -> "card", "fct 161" -> "FCT-161", "already" -> "to ready", "a factory demo" -> "aifactory-demo").',
+  'Match against snapshot keys, allowed statuses, and repositories only when one target clearly fits.',
+  'For create_card in a multi-repository project where no repository matches or two or more fit equally well,',
+  'omit repository_id instead of returning {"action":"none"} so the server asks which repository.',
+  'Return {"action":"none"} only when the request is unclear or asks for an unsupported action.',
+].join(' ');
+const NOTE_SYSTEM_PROMPT = path.join(__dirname, 'claude-note-system-prompt.txt');
 const DESKTOP_SYSTEM_PROMPT = path.join(__dirname, 'claude-desktop-system-prompt.txt');
 const SUMMARY_SYSTEM_PROMPT = path.join(__dirname, 'claude-summary-system-prompt.txt');
 const LOOKUP_SYSTEM_PROMPT = path.join(__dirname, 'claude-lookup-system-prompt.txt');
@@ -71,7 +80,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
   }
 
   // #51: one answer with read-only MCP lookups; the endpoint behind lookup.url enforces the tools and the scope
-  async function lookupTurn(cwd, prompt, { deadline, lookup, signal }) {
+  async function lookupTurn(cwd, prompt, { deadline, lookup, signal, model }) {
     const config = path.join(cwd, 'mcp.json');
     fs.writeFileSync(config, JSON.stringify({ mcpServers: { rfactory: {
       type: 'http', url: lookup.url, headers: { Authorization: `Bearer ${lookup.token}` },
@@ -81,7 +90,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     const args = [...ARGV.slice(0, -1), LOOKUP_SYSTEM_PROMPT, '--mcp-config', config,
       '--allowedTools', lookup.tools.map((name) => `mcp__rfactory__${name}`).join(','),
       '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-      '--max-budget-usd', String(lookup.budgetUsd)];
+      '--max-budget-usd', String(lookup.budgetUsd), ...(model ? ['--model', model] : [])];
     // the CLI exits 1 with its JSON on stdout when it stops on budget or an API failure
     const { stdout, failed } = await run(args, { cwd, input: prompt, timeout, signal }).catch((error) => {
       if (error.stdout === undefined) throw error;
@@ -109,7 +118,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     }
   }
 
-  async function answerTurn(snapshot, { deadline = clock() + 55000, question, lookup, signal }) {
+  async function answerTurn(snapshot, { deadline = clock() + 55000, question, lookup, signal, model }) {
     await checkDestination(deadline, lookup && signal);
 
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
@@ -118,7 +127,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
       const prompt = JSON.stringify({ ...safe, items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
         ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
       })), ...(question === undefined ? {} : { question: { content: { untrusted: true, text: redactor.toModel(question) } } }) });
-      if (lookup) return await lookupTurn(cwd, prompt, { deadline, lookup, signal });
+      if (lookup) return await lookupTurn(cwd, prompt, { deadline, lookup, signal, model });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');
       const { stdout, stderr } = await run(question === undefined ? ARGV : [...ARGV.slice(0, -1), QA_SYSTEM_PROMPT],
@@ -131,19 +140,21 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   }
 
-  async function propose(snapshot, { deadline = clock() + 55000, request, desktop = false } = {}) {
+  async function propose(snapshot, { deadline = clock() + 55000, request, desktop = false, captionsMode = false, repositories } = {}) {
     await checkDestination(deadline);
 
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
     try {
       const safe = redactor.toModel(snapshot);
-      const prompt = JSON.stringify({ ...safe, items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
+      const prompt = JSON.stringify({ ...safe, ...(repositories ? { repositories: repositories.map(({ id, path }) => ({ id, name: path.split('/').at(-1) })) } : {}),
+        items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
         ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
       })), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');
-      const { stdout, stderr } = await run([...ARGV.slice(0, -1), desktop ? DESKTOP_SYSTEM_PROMPT : ACTION_SYSTEM_PROMPT],
-        { cwd, input: prompt, timeout });
+      const args = [...ARGV.slice(0, -1), desktop ? DESKTOP_SYSTEM_PROMPT : ACTION_SYSTEM_PROMPT,
+        ...(captionsMode && !desktop ? ['--append-system-prompt', CAPTIONS_ACTION_GUIDANCE] : [])];
+      const { stdout, stderr } = await run(args, { cwd, input: prompt, timeout });
       let response;
       try { response = JSON.parse(stdout); }
       catch { throw new Error('brain-error'); }
@@ -158,6 +169,36 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
           Object.keys(proposal).length === 2) return { action: proposal.action, args: proposal.args };
       } catch { /* A non-JSON result is not a proposal. */ }
       return { action: 'none' };
+    } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+  }
+
+  // #58: shape one dictated note; the server checks the result (core/src/notes.js)
+  async function note(snapshot, { deadline = clock() + 55000, request } = {}) {
+    await checkDestination(deadline);
+
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
+    try {
+      const safe = redactor.toModel(snapshot);
+      const prompt = JSON.stringify({ ...safe, items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
+        ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
+      })), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
+      const timeout = Math.min(40000, deadline - clock() - 2000);
+      if (timeout <= 0) throw new Error('brain-timeout');
+      const { stdout, stderr } = await run([...ARGV.slice(0, -1), NOTE_SYSTEM_PROMPT], { cwd, input: prompt, timeout });
+      let response;
+      try { response = JSON.parse(stdout); }
+      catch { throw new Error('brain-error'); }
+      if (response.is_error || typeof response.result !== 'string') throw new Error(`brain-error: ${redactor.logSafe(stderr)}`);
+      try {
+        const raw = JSON.parse(response.result);
+        if (raw && !Array.isArray(raw) && typeof raw === 'object') {
+          const keys = Object.keys(raw);
+          if (keys.length === 1 && raw.note === 'none') return { note: 'none' };
+          if (keys.every((key) => ['kind', 'text', 'owner', 'due', 'cards'].includes(key)) &&
+            typeof raw.kind === 'string' && typeof raw.text === 'string') return raw;
+        }
+      } catch { /* A non-JSON result is not a note. */ }
+      return { note: 'none' };
     } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   }
 
@@ -182,7 +223,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     return `claude-cli (${destination}), approval ${scope.brain.approved_hash ? 'ok' : 'missing'}`;
   }
 
-  return { turn, propose, summarize, label };
+  return { turn, propose, note, summarize, label };
 }
 
 module.exports = { createClaudeBrain, ARGV };

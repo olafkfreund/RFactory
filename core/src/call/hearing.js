@@ -1,6 +1,10 @@
 'use strict';
 
-const WAKE = /(?:^[\s"'“‘(]*|[.!?…]\s+)(?:(?<greet>hey|hi|hello)(?:,\s*|\s+)|(?:hey|hi|hello|ok|okay)(?:[,!.]+\s*|\s+))?factor(?:y|ies)\b/gi;
+function wakePattern(greetings) {
+  return new RegExp(String.raw`(?:^[\s"'“‘(]*|[.!?…]\s+)(?:(?<greet>${greetings})(?:,\s*|\s+)|(?:hey|hi|hello|ok|okay)(?:[,!.]+\s*|\s+))?factor(?:y|ies)\b`, 'gi');
+}
+const WAKE = wakePattern('hey|hi|hello');
+const CAPTION_WAKE = wakePattern('hey|hi|hello|k|kay');
 const SEP = /^\s*(?:[,.!?:;…–—]|-+(?:\s|$))/;
 // a possessive or hyphenated name ("Factory's", "factory-floor") ends the request before it but never wakes
 const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
@@ -9,20 +13,30 @@ const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|goodbye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
 const ACTION = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
+const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
+const MOVE_FRAGMENT = /^(?: card)? [a-z][a-z0-9]* ?\d+(?: to)?$/;
 // a share request starts with a display verb and names the board or screen
 const SHARE = /^(?=[\s\S]*\b(?:board|screen)\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:show|display|share|bring(?:\s+up|\s+(?:the|your)\s+(?:board|screen)\s+up)|pull\s+up|put(?:\s+(?:the|your)\s+(?:board|screen))?\s+up)\b/i;
 // an investigation request starts with investigate / find out / look into / "open a terminal ... and ..."
 const INVESTIGATE = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:investigate|find out|look into|open an? terminal\b.*\band\b)/i;
 const STANDUP = /\bstand[ -]?up\b/i;
+const ASK = '^[\\s,.:;-]*(?:please[,\\s]+)?(?:(?:can|could|would|will) you\\s+(?:please\\s+)?)?';
+// a note request names what to record; a noun use ("a note-taking card", "blocker count") is not one
+const NOTE = new RegExp(`${ASK}(?:(?:take|make|add)\\s+a\\s+note(?![-\\w])(?:\\s*[:,]|\\s+(?:that|to|of|about)\\b|\\s*$)|note(?![-\\w])|decision(?:\\s*[:,]|\\s+(?:is|was)\\b)|we(?:\\s+have|['’]ve)?\\s+decided\\b|action(?:\\s+item)?\\s+for\\s+\\w|blocker(?:\\s*[:,]|\\s+(?:is|on)\\b))`, 'i');
+// the headline request is the whole utterance
+const NOTES = new RegExp(`${ASK}(?:what\\s+did\\s+you\\s+note(?:\\s+down)?|read\\s+(?:me\\s+)?(?:back\\s+)?the\\s+notes|what\\s+are\\s+the\\s+notes)(?:\\s+(?:please|so far))?\\s*[?.!]*$`, 'i');
+const ASK_PROVIDER = /^(?:please\s+)?ask\s+(open\s*ai|claude)\b[\s,:-]*(.*)$/i;
+const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)?second opinion\b(?:\s+(?:on|about))?[\s,:?-]*(.*)$/i;
 
 // keep old caption labels for rollback; the bot's own speech never wakes it (#62)
 const SELF_NAMES = Object.freeze(['You', 'Factory (AI)', 'RFactory Bot (AI)', 'RFactory Bot']);
 
-function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNames = SELF_NAMES }) {
+function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNames = SELF_NAMES, notes = false,
+  captionsMode = false, recoverCaptionMoves = false }) {
   const blocks = new Map();
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
 
-  function heard({ id, speaker, text, settled = false }) {
+  function heard({ id, speaker, text, settled = false, source }) {
     if (typeof speaker === 'string') {
       let label = speaker.trim().toLowerCase();
       while (true) {
@@ -47,10 +61,11 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
     block.speaker = speaker;
     clock.clearTimeout(block.timer);
 
-    if (new RegExp(WAKE.source, WAKE.flags).test(text)) {
+    const pattern = captionsMode && source !== 'audio' ? CAPTION_WAKE : WAKE;
+    if (new RegExp(pattern).test(text)) {
       const dispatch = () => {
         block.timer = null;
-        const wake = new RegExp(WAKE.source, WAKE.flags);
+        const wake = new RegExp(pattern);
         let match = wake.exec(block.text);
         let i = 0;
         while (match) {
@@ -61,14 +76,21 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
             .replace(/^[\s,.:;!?…–—-]+/, '').trim();
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
-          // a slot answers once: later text that extends it (word completion, punctuation, growth) is the same request
-          // a slot keeps every request it answered, so restoring earlier wording replays nothing
-          const history = block.slots[i] || (block.slots[i] = []);
-          if (accepted && addressed && n && !history.some((seen) => n.startsWith(seen) || seen.startsWith(n))) {
-            history.push(n);
+          const slot = block.slots[i] ??= { history: [], moved: false };
+          const kind = LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : 'question';
+          const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
+          const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
+          // Remember dispatched text only. An incomplete move may be completed after the quiet window.
+          if (accepted && n && canDispatchMove && !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n))) {
+            slot.history.push(n);
+            if (move) slot.moved = true;
+            const ask = ASK_PROVIDER.exec(addressed);
+            const second = SECOND_OPINION.exec(addressed);
+            const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : 'openai', text: ask[2] }
+              : second ? { secondOpinion: true, text: second[1] } : null;
             onAddressed({
-              kind: LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : 'question',
-              text: addressed, speaker: block.speaker, id,
+              kind,
+              text: addressed, speaker: block.speaker, id, ...(providerRequest ? { providerRequest } : {}),
             });
           }
           i++;

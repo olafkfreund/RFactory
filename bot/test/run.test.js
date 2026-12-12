@@ -4,7 +4,15 @@ const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const fs = require('fs');
 const path = require('path');
+const { runInNewContext } = require('node:vm');
 const { run } = require('../run.js');
+const { ZOOM } = require('../node_modules/@vibeconferencing/calls/providers/zoom-selectors.js');
+const { chromium } = require('playwright-core');
+
+const chrome = process.env.RF_TEST_CHROME;
+if (process.env.RFACTORY_REQUIRE_BROWSER === '1') {
+  assert.ok(chrome && fs.existsSync(chrome), 'RF_TEST_CHROME must point to Chrome');
+}
 
 const tick = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 const SECRET = 'ghp_' + 'a'.repeat(36);
@@ -28,17 +36,18 @@ function setup(over = {}) {
     leave: async () => { calls.leave++; calls.order.push('leave'); },
     chat: { send: async (t) => { calls.chat.push(t); calls.order.push('chat'); if (over.chatFails) throw new Error('chat boom ' + SECRET); } },
     camera: { setOn: async (on) => { calls.camera.push(on); calls.order.push(`camera ${on}`); return over.setOn?.(on); } },
-    _inner: { page: over.page === undefined ? { evaluate: async () => (over.mic === undefined ? false : over.mic) } : over.page,
-      mediaPage: {}, getParticipants: async () => over.participants || [] },
+    _inner: Object.assign(new EventEmitter(), { page: over.page === undefined ? { evaluate: async () => (over.mic === undefined ? false : over.mic) } : over.page,
+      mediaPage: {}, getParticipants: async () => over.participants || [] }),
   });
   const deps = {
+    startupTiming: over.startupTiming,
     clock: { setTimeout: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; }, clearTimeout: (t) => { t.cleared = true; }, now: () => over.now?.value ?? 0 },
     mkdtemp: over.mkdtemp || (async (p) => p + 'X' + (calls.hosts.length || '')),
     rm: async (p) => { calls.rm.push(p); calls.order.push('rm'); await over.rm?.(p); },
-    ...(over.readFile ? { readFile: over.readFile } : {}),
+    readFile: over.readFile || (async (file) => fs.readFileSync(file)),
     playwrightHost: async (o) => {
       calls.hostOpts = o;
-      const host = { context: { pages: () => over.pages || [] }, close: async () => {
+      const host = { context: over.context || { pages: () => over.pages || [] }, close: async () => {
         calls.close++; calls.order.push('close'); await over.close?.();
       } };
       calls.hosts.push({ host, opts: o });
@@ -69,13 +78,180 @@ async function joined(over) {
   return s;
 }
 
+test('Meet guest helper clicks "Continue as guest", fills an empty name, never clicks join, stops when join settles', async () => {
+  const actions = [], pages = [];
+  let releaseJoin, guestVisible = true, nameValue = '';
+  const page = {
+    getByRole: (_role, { name }) => ({ first: () => ({
+      isVisible: async () => name.test('Continue as guest') && guestVisible,
+      click: async (opts) => { assert.deepStrictEqual(opts, { timeout: 1000 }); actions.push('guest'); guestVisible = false; },
+    }) }),
+    locator: (sel) => ({ first: () => {
+      assert.match(sel, /aria-label\*="name" i/);
+      return {
+        isVisible: async () => !guestVisible,
+        isEnabled: async () => true,
+        inputValue: async () => nameValue,
+        fill: async (v, opts) => { assert.deepStrictEqual(opts, { timeout: 1000 }); nameValue = v; actions.push(`fill:${v}`); },
+      };
+    } }),
+  };
+  const s = setup({ pages, join: () => new Promise((resolve) => { releaseJoin = resolve; }) });
+  const advance = async () => {
+    const timer = s.timers.filter((t) => t.ms === 500 && !t.cleared).at(-1);
+    assert.ok(timer, 'guest helper is polling');
+    timer.cleared = true; timer.fn(); await tick();
+  };
+  s.stdin.write('https://meet.google.com/abc-defg-hij\n'); await tick();
+  try {
+    assert.deepStrictEqual(actions, []);              // no page yet: keeps polling
+    pages.push(page);
+    await advance();
+    // variant B, then (same poll) variant A's empty name is filled
+    assert.deepStrictEqual(actions, ['guest', 'fill:Factory (AI)']);
+    await advance(); await advance();
+    assert.deepStrictEqual(actions, ['guest', 'fill:Factory (AI)']); // a filled name is left alone; join is the library's
+    nameValue = 'Someone typed'; await advance();
+    assert.deepStrictEqual(actions.length, 2);         // only an empty field is filled
+    releaseJoin(s.call); await tick();
+    assert.ok(s.timers.filter((t) => t.ms === 500).at(-1).cleared);
+  } finally { releaseJoin?.(s.call); s.stdin.end(); await s.done; }
+});
+
+test('the guest helper does not run for a Teams link, and a throwing page never breaks the join', async () => {
+  const page = { getByRole: () => { throw new Error('boom'); }, locator: () => { throw new Error('boom'); } };
+  const t = setup({ pages: [page] });
+  t.stdin.write('https://meet.google.com/abc-defg-hij\n'); await tick();
+  assert.deepStrictEqual(t.states().at(-1), 'in-call');
+  t.stdin.end(); await t.done;
+  let polled = false;
+  const s = setup({ pages: [{ getByRole: () => { polled = true; }, locator: () => { polled = true; } }] });
+  s.stdin.write('https://teams.microsoft.com/l/meetup-join/x\n'); await tick();
+  assert.strictEqual(polled, false);
+  s.stdin.end(); await s.done;
+});
+
+test('the Meet captions watcher waits for admission and does not restart after leave', async () => {
+  let releaseJoin, finishLookup, polls = 0;
+  const locator = {
+    or: () => locator,
+    filter: () => locator,
+    elementHandles: () => { polls++; return new Promise((resolve) => { finishLookup = resolve; }); },
+  };
+  const page = { evaluate: async () => false, getByRole: () => locator, getByText: () => locator };
+  const s = await joined({ page, join: () => new Promise((resolve) => { releaseJoin = resolve; }) });
+  try {
+    assert.equal(polls, 0);
+    releaseJoin(s.call); await tick();
+    assert.equal(polls, 1);
+    s.msg({ type: 'leave' }); await s.done;
+    finishLookup([]); await tick();
+    assert.equal(s.timers.some((timer) => timer.ms === 1000), false);
+  } finally { releaseJoin?.(s.call); finishLookup?.([]); s.stdin.end(); await s.done; }
+});
+
+test('Chromium dismisses the uniquely named Meet captions dialog after the grace period',
+  { skip: !chrome || !fs.existsSync(chrome) }, async () => {
+    const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    try {
+      const page = await browser.newPage();
+      const button = '<button class="dismiss">Dismiss dialog</button>';
+      const render = (label, body, extra = '') => page.setContent(`
+        <div role="dialog" aria-label="Settings"><button>Close</button></div>
+        <div id="captions" role="dialog" aria-label="${label}">${body}</div>${extra}
+        <script>document.addEventListener('click', ({target}) => {
+          document.body.dataset.clicked = target.textContent;
+          if (target.matches('.dismiss')) target.closest('#captions').hidden = true;
+        });</script>`);
+      await render('CAPTIONS and  translation', `<button>Turn off captions</button>${button}
+        <button hidden>Close</button><button disabled>Close</button>`);
+      const now = { value: 0 };
+      const s = await joined({ page, now });
+      const poll = () => s.timers.filter((t) => t.ms === 1000).at(-1);
+      async function advance(ms) {
+        for (let i = 0; i < 100 && !poll(); i++) await new Promise((r) => setTimeout(r, 10));
+        now.value = ms;
+        assert.ok(poll(), 'watcher is polling');
+        await poll().fn();
+      }
+      async function assertOpen() {
+        assert.equal(await page.locator('#captions').isVisible(), true);
+        assert.equal(await page.locator('body').getAttribute('data-clicked'), null);
+      }
+      async function assertDismissed() {
+        assert.equal(await page.locator('#captions').isVisible(), false);
+        assert.equal(await page.locator('body').getAttribute('data-clicked'), 'Dismiss dialog');
+        assert.ok(await page.getByRole('dialog', { name: 'Settings' }).isVisible());
+      }
+      try {
+        await advance(0);
+        await advance(2000);
+        await assertOpen();
+        await advance(3000);
+        await assertDismissed();
+
+        const title = '<h2>Captions and translation</h2>';
+        await render('', title + button);
+        await advance(4000);
+        await page.locator('#captions').evaluate((dialog) => { dialog.hidden = true; });
+        await advance(5000);
+        await page.locator('#captions').evaluate((dialog) => { dialog.hidden = false; });
+        await advance(7000);
+        await assertOpen();
+        await advance(10000);
+        await assertDismissed();
+
+        await render('Captions and translation', title + button);
+        await advance(11000);
+        await page.locator('.dismiss').evaluate((control) => control.replaceWith(control.cloneNode(true)));
+        await advance(14000);
+        await assertOpen();
+        await page.locator('#captions').evaluate((dialog) => {
+          const replacement = dialog.cloneNode(false);
+          replacement.append(...dialog.childNodes);
+          dialog.replaceWith(replacement);
+        });
+        await advance(17000);
+        await assertOpen();
+        await advance(20000);
+        await assertDismissed();
+
+        for (const [body, extra] of [
+          ['<button>Turn off captions</button>', ''],
+          [button + '<button>Close</button>', ''],
+          [button, '<div role="dialog" aria-label="Captions and translation"><button>Close</button></div>'],
+        ]) {
+          await render('Captions and translation', body, extra);
+          const start = now.value + 1000;
+          await advance(start);
+          await advance(start + 3000);
+          await assertOpen();
+        }
+      } finally { s.stdin.end(); await s.done; }
+    } finally { await browser.close(); }
+  });
+
+test('the Meet captions dialog watcher is off in audio mode and for other platforms', async () => {
+  let polls = 0;
+  const page = { evaluate: async () => false, getByRole: () => { polls++; } };
+  const audio = await audioJoined({ page });
+  const teams = await joined({ page, platform: 'teams' });
+  for (const s of [audio, teams]) {
+    s.stdin.end(); await s.done;
+  }
+  assert.strictEqual(polls, 0);
+});
+
 test('joining and lobby via onState, then in-call; options as planned', async () => {
   const s = await joined();
   assert.deepStrictEqual(s.states(), ['joining', 'lobby', 'in-call']);
   assert.strictEqual(s.calls.joinOpts.name, 'Factory (AI)');
   assert.strictEqual(s.calls.joinOpts.timeoutMs, 300000);
   assert.ok(s.calls.hostOpts.userDataDir.endsWith('X'));
+  assert.deepStrictEqual(s.calls.chat, []);
+  s.call._inner.emit('captions-ready');
   assert.deepStrictEqual(s.calls.chat, ["Factory (AI) is listening; say 'Hey Factory' and a question. Source (AGPL-3.0): https://github.com/olafkfreund/RFactory"]);
+  assert.deepStrictEqual(s.out.find((m) => m.type === 'captions'), { type: 'captions', on: true });
   assert.deepStrictEqual(s.out.find((m) => m.type === 'mic'), { type: 'mic', muted: false });
   assert.deepStrictEqual(s.calls.camera, []);
   s.stdin.end(); await s.done;
@@ -92,6 +268,61 @@ function avatarPage(calls, confirmations = [true], errors = 0) {
   } };
 }
 
+test('pairing IPC acknowledges only a successful render after camera confirmation, without exposing codes', async () => {
+  const codeId = 'a1234567-1234-1234-1234-123456789abc';
+  const pairing = [];
+  const page = { evaluate: async (fn, value) => {
+    const source = fn.toString();
+    if (source.includes('Turn off camera')) return true;
+    if (source.includes('setPairingCode')) {
+      pairing.push(value);
+      if (value === 'EEEEEE') throw new Error('Evaluation failed for EEEEEE');
+      return value === 'B3CD45';
+    }
+    return false;
+  } };
+  const s = await joined({ env: { RFACTORY_AVATAR: 'm01' }, page });
+  const results = () => s.out.filter(({ type }) => type === 'pairing-result');
+  const issue = async (code) => { s.msg({ type: 'pairing-code', code, code_id: codeId }); await tick(); };
+  try {
+    await issue('A2CD34');
+    assert.deepStrictEqual(pairing, []);
+    assert.deepStrictEqual(results(), [{ type: 'pairing-result', code_id: codeId, displayed: false }]);
+    s.timers.find((timer) => timer.ms === 3000).fn();
+    await tick();
+    assert.deepStrictEqual(s.out.find(({ type }) => type === 'pairing-display'), { type: 'pairing-display', ready: true });
+    await issue('B3CD45');
+    await issue('EEEEEE');
+    s.msg({ type: 'pairing-clear' });
+    await tick();
+    assert.deepStrictEqual(pairing, ['B3CD45', 'EEEEEE', null]);
+    assert.deepStrictEqual(results().map(({ displayed }) => displayed), [false, true, false]);
+    assert.strictEqual(s.speaks.length, 0);
+    assert.doesNotMatch(JSON.stringify([s.calls.chat, s.out]), /A2CD34|B3CD45|EEEEEE/);
+  } finally { s.stdin.end(); await s.done; }
+});
+
+test('a bot with no avatar cannot acknowledge a displayed pairing code', async () => {
+  const s = await joined();
+  try {
+    const code_id = 'a1234567-1234-1234-1234-123456789abc';
+    s.msg({ type: 'pairing-code', code: 'A2CD34', code_id });
+    await tick();
+    assert.ok(!s.out.some(({ type }) => type === 'pairing-display'));
+    assert.deepStrictEqual(s.out.find(({ type }) => type === 'pairing-result'),
+      { type: 'pairing-result', code_id, displayed: false });
+  } finally { s.stdin.end(); await s.done; }
+});
+
+test('a join error quoting a Teams link does not log its URL or passcode', async () => {
+  const link = 'https://teams.microsoft.com/meet/123?p=sample-passcode-only';
+  const s = setup({ platform: 'teams', join: async () => { throw new Error(`Cannot navigate to ${link}`); } });
+  s.stdin.write(`${link}\n`);
+  assert.strictEqual(await s.done, 1);
+  assert.match(s.logs(), /Cannot navigate to \[redacted\]/);
+  assert.doesNotMatch(JSON.stringify(s.out), /sample-passcode-only/);
+});
+
 test('a Teams link reaches join unchanged and the avatar camera is not checked by a Meet label', async () => {
   const link = 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_x/0?context=%7b%7d';
   const calls = { order: [] };
@@ -100,13 +331,16 @@ test('a Teams link reaches join unchanged and the avatar camera is not checked b
   await tick();
   try {
     assert.strictEqual(s.calls.joinOpts.link, link);
+    assert.strictEqual(s.calls.chat.length, 1);
+    s.call._inner.emit('captions-ready');
+    assert.ok(!s.out.some((m) => m.type === 'captions'));
     assert.deepStrictEqual(s.calls.camera, [true]); // a Meet-label check would have refused (confirmation false)
     s.timers.find((t) => t.ms === 3000).fn(); await tick();
     assert.ok(s.timers.some((t) => t.ms === 5000)); // past the camera check, polling
   } finally { s.stdin.end(); await s.done; }
 });
 
-test('avatar injects after chat, retries a refused camera, then polls render errors', async () => {
+test('avatar does not wait for the chat line, retries a refused camera, then polls render errors', async () => {
   const calls = { order: [] };
   const s = await joined({ env: { RFACTORY_AVATAR: 'm01' }, page: avatarPage(calls, [false, true], 30), order: calls.order });
   try {
@@ -119,7 +353,9 @@ test('avatar injects after chat, retries a refused camera, then polls render err
     s.timers.find((t) => t.ms === 5000).fn(); await tick();
     assert.deepStrictEqual(s.calls.camera, [true, true, false]);
     assert.ok(s.logs().includes('avatar failed: render'));
-    assert.ok(s.calls.order.indexOf('chat') < calls.order.indexOf('inject'));
+    assert.deepStrictEqual(s.out.filter(({ type }) => type === 'pairing-display').map(({ ready }) => ready), [true, false]);
+    assert.ok(calls.order.includes('inject'));
+    assert.deepStrictEqual(s.calls.chat, []);
   } finally { s.stdin.end(); await s.done; }
 });
 
@@ -154,6 +390,7 @@ test('three camera refusals turn it off; injection failure is logged without end
       }
       assert.deepStrictEqual(s.calls.camera, failedInjection ? [false] : [true, true, true, false]);
       assert.ok(s.logs().includes(failedInjection ? 'avatar failed: inject boom' : 'avatar failed: camera refused'));
+      assert.ok(!s.out.some(({ type }) => type === 'pairing-display'));
       s.msg({ type: 'speak', seq: 7, wav: 'AAAA' }); await tick();
       s.speaks[0].resolve({ cancelled: false }); await tick();
       assert.strictEqual(s.out.find((m) => m.type === 'spoke').result, 'done');
@@ -181,6 +418,7 @@ test('the injected commit appears in both chat and the avatar source line', asyn
   const calls = { order: [], scripts: [] };
   const s = await joined({ env: { RFACTORY_AVATAR: 'm01', RFACTORY_COMMIT: 'abc' }, page: avatarPage(calls) });
   try {
+    s.call._inner.emit('captions-ready');
     assert.ok(s.calls.chat[0].includes('/tree/abc'));
     assert.ok(calls.scripts[0].includes('github.com/olafkfreund/RFactory/tree/abc'));
   } finally { s.stdin.end(); await s.done; }
@@ -302,6 +540,55 @@ test('heard passes id, speaker, text, final as-is', async () => {
   s.stdin.end(); await s.done;
 });
 
+test('captions-state reports off but ignores a non-boolean state', async () => {
+  const s = await joined();
+  s.call._inner.emit('captions-state', { on: false });
+  s.call._inner.emit('captions-state', { on: 'true' });
+  assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions'), [{ type: 'captions', on: false }]);
+  assert.deepStrictEqual(s.calls.chat, []);
+  s.stdin.end(); await s.done;
+});
+
+test('the first caption reports on before heard and sends chat once', async () => {
+  const s = await joined();
+  s.call.emit('caption', { text: 'first' });
+  s.call.emit('caption', { text: 'second' });
+  assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions'), [{ type: 'captions', on: true }]);
+  assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions' || m.type === 'heard').map((m) => m.type),
+    ['captions', 'heard', 'heard']);
+  assert.strictEqual(s.calls.chat.length, 1);
+  s.stdin.end(); await s.done;
+});
+
+test('captions-state on and captions-ready send the chat line once', async () => {
+  const s = await joined();
+  s.call._inner.emit('captions-state', { on: true });
+  s.call._inner.emit('captions-ready');
+  assert.strictEqual(s.calls.chat.length, 1);
+  assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions'),
+    [{ type: 'captions', on: true }, { type: 'captions', on: true }]);
+  s.stdin.end(); await s.done;
+});
+
+test('a caption after an explicit off state does not turn captions on', async () => {
+  const s = await joined();
+  s.call._inner.emit('captions-state', { on: false });
+  s.call.emit('caption', { text: 'leftover' });
+  assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions'), [{ type: 'captions', on: false }]);
+  assert.deepStrictEqual(s.calls.chat, []);
+  s.stdin.end(); await s.done;
+});
+
+test('caption signals after Stop do not send captions or chat', async () => {
+  const s = await joined();
+  s.msg({ type: 'leave' }); await tick();
+  s.call._inner.emit('captions-ready');
+  s.call.emit('caption', { text: 'late' });
+  assert.ok(!s.out.some((m) => m.type === 'captions'));
+  assert.deepStrictEqual(s.calls.chat, []);
+  s.stdin.end(); await s.done;
+});
+
 test('a 3 s WAV (over 64 KiB base64) is accepted and played; seq 0 is the greeting', async () => {
   const s = await joined();
   const wav = Buffer.alloc(22050 * 2 * 3, 1).toString('base64');
@@ -341,9 +628,12 @@ test('MutedError and a rejected done give spoke failed', async () => {
 
 test('the chat line is sent once and its failure only logged', async () => {
   const s = await joined({ chatFails: true });
+  s.call._inner.emit('captions-ready');
+  await tick();
   assert.strictEqual(s.calls.chat.length, 1);
   assert.ok(s.logs().includes('chat line failed'));
   assert.ok(!s.logs().includes(SECRET));
+  assert.ok(!s.timers.some((t) => t.ms === 10000));
   assert.deepStrictEqual(s.states(), ['joining', 'lobby', 'in-call']);
   s.stdin.end(); await s.done;
 });
@@ -554,6 +844,19 @@ test('page report uses last real page, caps and redacts text; audio never reads 
   }
 });
 
+test('failed Zoom join redacts the invite passcode in both the error and page report', async () => {
+  const passcode = 'dummy-zoom-passcode';
+  const link = `https://zoom.us/j/123456789?pwd=%27${passcode}`;
+  const rewritten = ZOOM.webClientJoinUrl(link);
+  const redirect = 'https://zoom.us/signin?from=' + encodeURIComponent(link);
+  const pages = [{ url: () => redirect, evaluate: async () => `Could not open ${redirect}` }];
+  const s = setup({ pages, join: async () => { throw joinError('auth-required', `Could not open ${rewritten}`); } });
+  s.stdin.write(`${link}\n`);
+  assert.equal(await s.done, 1);
+  assert.match(s.logs(), /join failed: .*\/wc\/join\/123456789\?pwd=\[redacted\] page: ".*%3Fpwd%3D\[redacted\]"/);
+  assert.ok(!JSON.stringify(s.out).includes(passcode));
+});
+
 test('page read failure and two second limit yield an empty page report', async () => {
   for (const evaluate of [async () => { throw new Error('page failed'); }, () => new Promise(() => {})]) {
     const s = setup({ pages: [{ url: () => 'https://last', evaluate }], joinQueue: [joinError('auth-required')] });
@@ -751,8 +1054,11 @@ test('an echo cut discards a dropped short stretch, so it is never joined across
 test('audio installs before join, starts after join and does not forward captions', async () => {
   const s = await audioJoined();
   s.call.emit('caption', { text: 'private' });
+  s.call._inner.emit('captions-ready');
   assert.deepStrictEqual(s.order.slice(0, 3), ['install', 'bind', 'tap start']);
   assert.ok(s.calls.chat[0].includes("transcribes this call on RFactory's own servers"));
+  assert.strictEqual(s.calls.chat.length, 1);
+  assert.ok(!s.out.some((m) => m.type === 'captions'));
   assert.ok(!s.out.some((m) => m.type === 'heard'));
   s.stdin.end(); await s.done;
 });
@@ -860,6 +1166,18 @@ test('roster, no-audio and notice retry follow their timers', async () => {
   s.stdin.end(); await s.done;
 });
 
+test('Zoom captions mode reports a failed chat notice after one retry', async () => {
+  const s = setup({ platform: 'zoom', chatFails: true, env: { RFACTORY_LISTEN: 'platform' } });
+  s.stdin.write('https://zoom.us/wc/join/123456789\n');
+  await tick();
+  assert.equal(s.calls.chat.length, 1);
+  s.timers.find((timer) => timer.ms === 10000 && !timer.cleared).fn();
+  await tick();
+  assert.equal(s.calls.chat.length, 2);
+  assert.deepEqual(s.out.filter((m) => m.type === 'hearing'), [{ type: 'hearing', state: 'notice-failed' }]);
+  s.stdin.end(); await s.done;
+});
+
 test('audio leave during join discards the bridge without starting the tap', async () => {
   let release, onAudio;
   const order = [];
@@ -877,6 +1195,28 @@ test('audio leave during join discards the bridge without starting the tap', asy
 });
 
 
+test('Zoom rejoin text only signals removal when the Leave and End controls are absent', async () => {
+  for (const label of ['leave', 'end', null]) {
+    const results = [];
+    const document = { body: { innerText: 'Can you rejoin?' },
+      querySelector: (selectors) => selectors.toLowerCase().split(', ').includes(`button[aria-label="${label}" i]`) ? {} : null };
+    const page = { evaluate: async (fn) => {
+      if (fn.name !== 'pageLeft') return false;
+      const left = runInNewContext(`(${fn})()`, { document });
+      results.push(left);
+      return left;
+    } };
+    const s = setup({ page, platform: 'zoom' });
+    s.stdin.write('https://zoom.us/j/123456789\n');
+    try {
+      await tick();
+      await s.timers.find((timer) => timer.ms === 4000 && !timer.cleared).fn();
+      assert.deepStrictEqual(results, [label === null]);
+      assert.equal(s.states().at(-1), label ? 'in-call' : 'removed', label);
+    } finally { s.stdin.end(); await s.done; }
+  }
+});
+
 test('a removal shown by the page stops the bot within one 4 s check (Teams reports none itself)', async () => {
   let removed = false;
   const page = { evaluate: async (fn) => (fn && fn.name === 'pageLeft' ? removed : false), waitForFunction: async () => {} };
@@ -889,4 +1229,46 @@ test('a removal shown by the page stops the bot within one 4 s check (Teams repo
   assert.ok(s.states().includes('removed'));
   assert.strictEqual(s.calls.leave, 1);
   assert.strictEqual(s.calls.close, 1);
+});
+
+test('Meet startup timing observes one join click per attempt and emits only fixed markers', async () => {
+  for (const signal of ['[electron-meet] Clicking join: Ask to join',
+    '[electron-meet] Accepted call-recording disclosure (clicked "Join now") — recording/transcription consented on the user\'s behalf',
+    '[rfactory] guest join click']) {
+    const stages = [];
+    const page = { url: () => 'https://meet.google.com/test' };
+    const context = Object.assign(new EventEmitter(), { pages: () => [page] });
+    const observe = (text, origin = page) => context.emit('console', { type: () => 'log', text: () => text, page: () => origin });
+    const s = setup({ context, startupTiming: (stage, attempt) => stages.push([stage, attempt]),
+      join: async () => {
+        observe(signal, { url: page.url });
+        observe('unrelated sensitive content');
+        assert.deepStrictEqual(stages, [['chrome-start', 1], ['browser-ready', 1]]);
+        observe(signal); observe(signal);
+        return s.call;
+      } });
+    s.stdin.write('https://meet.google.com/example\n');
+    await tick();
+    assert.deepStrictEqual(stages, [['chrome-start', 1], ['browser-ready', 1], ['join-click', 1], ['admitted', 1]]);
+    assert.strictEqual(context.listenerCount('console'), 0);
+    s.msg({ type: 'leave' }); await s.done;
+  }
+});
+
+test('workspace URL appears once in the captions notice or as a late link', async () => {
+  const url = 'https://rfactory.example/meetings/3e5208e3-0de6-4a35-86c1-64935b8d8b00';
+  for (const late of [false, true]) {
+    const f = await joined();
+    if (late) { f.call._inner.emit('captions-ready'); await tick(); }
+    f.msg({ type: 'meeting-workspace', url: 'https://other.example/credential?token=secret' });
+    f.msg({ type: 'meeting-workspace', url });
+    f.msg({ type: 'meeting-workspace', url });
+    f.call._inner.emit('captions-ready');
+    await tick();
+    assert.equal(f.calls.chat.length, late ? 2 : 1);
+    assert.equal(f.calls.chat.filter((line) => line.includes(url)).length, 1);
+    assert.equal(f.calls.chat.some((line) => line.includes('other.example')), false);
+    f.stdin.end();
+    await f.done;
+  }
 });

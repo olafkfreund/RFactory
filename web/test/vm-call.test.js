@@ -24,13 +24,15 @@ function fake(over = {}) {
 test('vm spawn: lines go both ways like a child process; the first line is buffered until the stream opens', async () => {
   const f = fake({ failOpens: 2 });
   const child = createVmSpawn({ runner: f.runner, scope: 's', retryMs: 0, heartbeatMs: 5, sleep: async () => {} })();
-  child.stdin.write('https://meet.google.com/a-b-c\n');
+  const first = 'https://meet.google.com/a-b-c\n';
+  const workspace = '{"type":"meeting-workspace","url":"https://rfactory.example/meetings/123"}\n';
+  child.stdin.write(first + workspace);
   child.stdin.write('{"type":"leave"}\n');
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   await tick();
   assert.equal(child.desktop_id, 'ab12');
-  assert.equal(f.written.join(''), 'https://meet.google.com/a-b-c\n{"type":"leave"}\n');
+  assert.equal(f.written.join(''), first + workspace + '{"type":"leave"}\n');
   f.sock.push('{"type":"state","state":"in-call"}\n');
   await tick();
   assert.equal(out, '{"type":"state","state":"in-call"}\n');
@@ -127,7 +129,8 @@ test('vm spawn: the chosen avatar (opts.env.RFACTORY_AVATAR) reaches runner.crea
 
 test('vm spawn: RFACTORY_LISTEN and RFACTORY_LANGUAGE reach runner.create; none sends no key', async () => {
   const seen = [];
-  for (const env of [{ RFACTORY_LISTEN: 'audio', RFACTORY_LANGUAGE: 'de' }, {}]) {
+  for (const env of [{ RFACTORY_LISTEN: 'audio', RFACTORY_LANGUAGE: 'de', OPENAI_API_KEY: 'fixture-key',
+    OPENAI_BASE_URL: 'https://api.openai.com/v1', RFACTORY_SCOPE_FILE: '/private/scope' }, {}]) {
     const f = fake();
     const create = f.runner.create;
     f.runner.create = async (b) => { seen.push(b); return create(b); };
@@ -138,6 +141,7 @@ test('vm spawn: RFACTORY_LISTEN and RFACTORY_LANGUAGE reach runner.create; none 
   }
   assert.equal(seen[0].listen, 'audio');
   assert.equal(seen[0].language, 'de');
+  assert.deepEqual(Object.keys(seen[0]).sort(), ['call_id', 'language', 'listen', 'platform', 'scope']);
   assert.ok(!('listen' in seen[1]) && !('language' in seen[1]));
 });
 
@@ -160,4 +164,20 @@ test('vm spawn: close waits for the VM to be destroyed, also one still being cre
     await tick();
     assert.equal(closes, 1);
   }
+});
+
+test('Meet timing links the accepted generation to the runner handoff without exposing its call ID', async () => {
+  const f = fake();
+  const rows = [];
+  let tag;
+  f.runner.create = async ({ call_id }) => {
+    tag = require('node:crypto').createHash('sha256').update(call_id).digest('hex').slice(0, 16);
+    return { status: 200, body: { desktop_id: 'ab12' } };
+  };
+  const c = createVmSpawn({ runner: f.runner, scope: 's', startupTiming: true, timingLog: (line) => rows.push(JSON.parse(line)) })();
+  c.acceptStartup(3, 'meet');
+  c.stdin.write(LINK + '\n');
+  await tick();
+  assert.deepEqual(rows, ['accepted', 'create-requested'].map((stage) => ({ type: 'startup-timing', stage, generation: 3, call_tag: tag })));
+  c.kill();
 });

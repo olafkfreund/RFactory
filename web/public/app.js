@@ -47,7 +47,7 @@ function renderItem(doc, item) {
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', item.id, 'card-key'));
   const title = item.title || '(no title)';
-  if (typeof item.url === 'string' && ISSUE_URL.test(item.url)) {
+  if (sourceKinds.get(doc) !== 'jira' && typeof item.url === 'string' && ISSUE_URL.test(item.url)) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
@@ -141,23 +141,57 @@ function render(doc, data, now = Date.now()) {
     fill(doc, s, data.items.filter((i) => i.state === s));
   }
   fill(doc, 'unknown', data.unknown);
+  const jira = sourceKinds.get(doc) === 'jira';
   const newest = data.newest_update
-    ? `newest card update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
-    : 'no card updates';
+    ? `newest ${jira ? 'issue' : 'card'} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
+    : (jira ? 'no issue updates' : 'no card updates');
   const stale = data.newest_update && now - Date.parse(data.newest_update) > STALE_DAYS * 86400000;
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The board above is still current.` : '');
-  doc.getElementById('destination').textContent = `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
+  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${jira ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = jira
+    ? 'Summary by the server; counts are taken from Jira.'
+    : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
   if (card) card.hidden = false;
 }
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const scoped = (doc, url) => (projectIds.has(doc) ? `${url}?project=${encodeURIComponent(projectIds.get(doc))}` : url);
-const UNAVAILABLE = "This project isn't available in Meet";
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira'): no review, no call, no approval lists
+const scoped = (doc, url) => (projectIds.has(doc)
+  ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
+  : url);
+const scopeWith = (projectId, url) => (projectId !== undefined
+  ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectId)}`
+  : url);
+const UNAVAILABLE = "This project isn't available for calls";
+const PROVIDER_UNAVAILABLE = 'The selected provider is not available for this project.';
+const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI' };
+const providerStatuses = new WeakMap();
+
+function formatProvider(provider, model) {
+  if (!Object.hasOwn(PROVIDER_LABELS, provider)) return '';
+  const name = PROVIDER_LABELS[provider];
+  return model && model !== 'default' ? `${name} (${model})` : name;
+}
+
+function validProviders(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { provider, model } = entry;
+    if (!Object.hasOwn(PROVIDER_LABELS, provider) || typeof model !== 'string' || !model.trim()) continue;
+    const key = `${provider}:${model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ provider, model });
+  }
+  return out;
+}
 
 async function run(doc) {
   const status = doc.getElementById('status');
@@ -170,7 +204,7 @@ async function run(doc) {
     if (!response.ok) status.textContent = `Failed: ${data.error}`;
     else { render(doc, data); status.textContent = ''; }
   } catch { status.textContent = 'Failed: network'; }
-  loadReview(doc);
+  if (!sourceKinds.has(doc)) loadReview(doc);
   button.disabled = false;
 }
 
@@ -343,9 +377,17 @@ const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Ma
 function renderAction(doc, a, store, now) {
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', a.card_key || 'new card', 'card-key'));
+  if (a.evidence) {
+    li.appendChild(el(doc, 'div', `Verdict: ${a.evidence.verdict}`, 'evidence'));
+    for (const s of a.evidence.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
+    li.appendChild(el(doc, 'div', `Source: CFactory card, read ${a.proposed_at}`, 'evidence'));
+    if (a.evidence.note) li.appendChild(el(doc, 'div', a.evidence.note, 'evidence'));
+    li.appendChild(el(doc, 'div', 'Pull request: not checked.', 'evidence'));
+  }
   li.appendChild(el(doc, 'span', a.description || `${a.action} ${a.card_key || ''}`.trim(), 'action-text'));
   li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args: a.args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
+  if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
   li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by} (display name, not verified)`, 'evidence'));
   if (a.state === 'pending') {
     const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
@@ -387,13 +429,17 @@ function handleAction(doc, event, now) {
   renderActions(doc, now);
 }
 
+// the reply to approve, reject or stop, for actions, shares and investigations
+const decided = (r, body) => r.status === 409 && body.error === 'not-this-project' ? "This belongs to another project's call."
+  : body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
+
 async function decide(doc, a, verb) {
   const status = doc.getElementById('actions-status');
   try {
     const r = await fetch(scoped(doc, `/api/actions/${encodeURIComponent(a.id)}/${verb}`), { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify({ hash: a.hash }) });
     const body = await r.json();
-    status.textContent = body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
+    status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
 }
 
@@ -407,6 +453,408 @@ async function loadActions(doc) {
     for (const a of [...data.history, ...data.pending]) store.items.set(a.id, a);
     renderActions(doc);
   } catch { /* panels stay hidden */ }
+}
+
+// Notes (#58): one store per document; each load replaces the stored sets, and a live event replaces the running set.
+const notesStores = new WeakMap();
+const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map() }); return notesStores.get(doc); };
+const ACTION_HEADERS = { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' };
+const NOTE_KINDS = [
+  ['decision', 'Decisions'],
+  ['action', 'Action items'],
+  ['blocker', 'Blockers'],
+  ['discussed', 'Cards discussed'],
+];
+
+function safeHttpsUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+async function postNote(doc, tail, payload = {}) {
+  const status = doc.getElementById('notes-status');
+  try {
+    const r = await fetch(scoped(doc, `/api/notes/${tail}`), { method: 'POST',
+      headers: ACTION_HEADERS, body: JSON.stringify(payload) });
+    const body = await r.json().catch(() => ({}));
+    if (status) status.textContent = body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
+  } catch {
+    if (status) status.textContent = 'Failed: network';
+  }
+  notesStoreOf(doc).editing = false;
+  await loadNotes(doc);
+}
+
+function renderNote(doc, set, n, store) {
+  const li = el(doc, 'li', undefined, 'card');
+  li.appendChild(el(doc, 'span', n.text, 'action-text'));
+  if (n.owner) li.appendChild(el(doc, 'div', `owner: ${n.owner}`, 'evidence'));
+  if (n.due) li.appendChild(el(doc, 'div', `due: ${n.due}`, 'evidence'));
+  if (Array.isArray(n.cards) && n.cards.length) li.appendChild(el(doc, 'div', `cards: ${n.cards.join(', ')}`, 'evidence'));
+  if (Array.isArray(n.unknown_cards) && n.unknown_cards.length) li.appendChild(el(doc, 'div', `not on the board: ${n.unknown_cards.join(', ')}`, 'evidence'));
+  if (n.redacted) li.appendChild(el(doc, 'div', 'redacted', 'evidence'));
+  const proposals = (set.proposals || []).filter((p) => p.note_id === n.id);
+  for (const p of proposals) {
+    const target = p.card_key || p.title || '';
+    li.appendChild(el(doc, 'div', `${p.action}${target ? ` ${target}` : ''}: ${p.state}`, 'evidence'));
+  }
+  const ev = n.close_evidence;
+  if (ev) {
+    for (const s of ev.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
+    li.appendChild(el(doc, 'div', 'the stage results contradict this', 'evidence'));
+  }
+  if (store.canApprove && set.state === 'open') {
+    const row = el(doc, 'div', undefined, 'action-buttons');
+    const button = (label, fn) => {
+      const b = el(doc, 'button', label, 'btn');
+      b.setAttribute('type', 'button');
+      b.addEventListener('click', fn);
+      row.appendChild(b);
+    };
+    const sid = encodeURIComponent(set.id);
+    const nid = encodeURIComponent(n.id);
+    const form = el(doc, 'div', undefined, 'call-form');
+    form.hidden = true;
+    const kindSelect = el(doc, 'select');
+    for (const [k] of NOTE_KINDS) {
+      const opt = el(doc, 'option', k);
+      opt.value = k;
+      kindSelect.appendChild(opt);
+    }
+    kindSelect.value = n.kind;
+    kindSelect.setAttribute('aria-label', 'Kind');
+    const textInput = el(doc, 'input', undefined, 'call-input');
+    textInput.setAttribute('type', 'text');
+    textInput.value = n.text || '';
+    textInput.setAttribute('aria-label', 'Text');
+    const ownerInput = el(doc, 'input', undefined, 'call-input');
+    ownerInput.setAttribute('type', 'text');
+    ownerInput.value = n.owner || '';
+    ownerInput.setAttribute('aria-label', 'Owner');
+    const dueInput = el(doc, 'input', undefined, 'call-input');
+    dueInput.setAttribute('type', 'text');
+    dueInput.value = n.due || '';
+    dueInput.setAttribute('aria-label', 'Due');
+    const saveBtn = el(doc, 'button', 'Save', 'btn');
+    saveBtn.setAttribute('type', 'button');
+    saveBtn.addEventListener('click', () => {
+      const body = { kind: kindSelect.value, text: textInput.value };
+      if (kindSelect.value === 'action') { body.owner = ownerInput.value; body.due = dueInput.value; }
+      return postNote(doc, `${sid}/${nid}/edit`, body);
+    });
+    form.appendChild(kindSelect);
+    form.appendChild(textInput);
+    form.appendChild(ownerInput);
+    form.appendChild(dueInput);
+    form.appendChild(saveBtn);
+    button('Edit', () => { form.hidden = !form.hidden; store.editing = !form.hidden; if (form.hidden) renderNotes(doc); });
+    button('Remove', () => postNote(doc, `${sid}/${nid}/remove`));
+    if (!set.ended_at && set.writable && set.intake !== false) {
+      if (n.kind === 'action') button('Propose card', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'card' }));
+      if (n.owner && proposals.some((p) => (p.what === 'card' || p.action === 'create_card') && p.card_key)) {
+        button('Propose owner', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'owner' }));
+      }
+      if (Array.isArray(n.cards) && n.cards.length === 1) {
+        if (ev) button('Propose close anyway', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close', confirm: ev.evidence_hash }));
+        else button('Propose close', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close' }));
+      }
+    }
+    li.appendChild(row);
+    li.appendChild(form);
+  }
+  return li;
+}
+
+const PUB_OUTCOME_TEXT = {
+  succeeded: 'Publication succeeded.',
+  pending: 'Publication pending.',
+  conflict: 'Publication conflict.',
+  refused: 'Publication refused.',
+  unconfirmed: 'Publication unconfirmed.',
+  'no-write': 'No write occurred.',
+};
+
+function pubResultText(res, selectedRepoId) {
+  if (res.outcome === 'conflict' && res.repository_id && res.repository_id !== selectedRepoId) {
+    return PUB_OUTCOME_TEXT.conflict;
+  }
+  return res.text || PUB_OUTCOME_TEXT[res.outcome] || PUB_OUTCOME_TEXT.unconfirmed;
+}
+
+function renderPublication(doc, li, set, store) {
+  const activeProject = projectIds.get(doc);
+  const setProjectId = set.project?.id;
+  const sid = encodeURIComponent(set.id);
+  const existing = store.pub.get(set.id);
+  const pub = (existing && existing.projectId === activeProject)
+    ? existing
+    : { projectId: activeProject, open: false, busy: false, repositories: null, selectedRepoId: '', preview: null, operationId: null, result: null, error: '' };
+  store.pub.set(set.id, pub);
+
+  const isStale = () => projectIds.get(doc) !== activeProject || store.pub.get(set.id) !== pub ||
+    (setProjectId && activeProject && setProjectId !== activeProject);
+  const runPub = async (fn) => {
+    if (pub.busy) return;
+    if (isStale()) { pub.error = 'Project changed; reload notes before publishing.'; renderNotes(doc); return; }
+    pub.busy = true;
+    pub.error = '';
+    renderNotes(doc);
+    try {
+      await fn();
+    } finally {
+      pub.busy = false;
+      if (!isStale()) renderNotes(doc);
+    }
+  };
+
+  const box = el(doc, 'div', undefined, 'publication');
+  if (!pub.open) {
+    const openBtn = el(doc, 'button', 'Repository publication', 'btn');
+    openBtn.setAttribute('type', 'button');
+    openBtn.disabled = pub.busy;
+    openBtn.addEventListener('click', () => runPub(async () => {
+      try {
+        const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication`));
+        const body = await r.json().catch(() => ({}));
+        if (isStale()) return;
+        if (!r.ok) { pub.error = body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`); return; }
+        pub.open = true;
+        pub.repositories = Array.isArray(body.repositories) ? body.repositories : [];
+        pub.selectedRepoId = '';
+        pub.preview = null;
+        pub.operationId = null;
+        pub.result = null;
+      } catch {
+        if (!isStale()) pub.error = 'Failed: network';
+      }
+    }));
+    box.appendChild(openBtn);
+  } else {
+    box.appendChild(el(doc, 'h3', 'Repository publication', 'panel-title'));
+    const repos = pub.repositories || [];
+    if (!repos.length) {
+      box.appendChild(el(doc, 'div', 'No repositories available.', 'evidence'));
+    } else {
+      const row = el(doc, 'div', undefined, 'action-buttons');
+      const select = el(doc, 'select');
+      select.setAttribute('aria-label', 'Repository');
+      const blank = el(doc, 'option', 'Select a repository');
+      blank.value = '';
+      select.appendChild(blank);
+      for (const repo of repos) {
+        const opt = el(doc, 'option', repo.name || repo.id);
+        opt.value = String(repo.id);
+        select.appendChild(opt);
+      }
+      select.value = pub.selectedRepoId;
+      select.disabled = pub.busy;
+      select.addEventListener('change', () => {
+        if (pub.busy) return;
+        if (isStale()) { pub.error = 'Project changed; reload notes before publishing.'; renderNotes(doc); return; }
+        pub.selectedRepoId = select.value;
+        pub.preview = null;
+        pub.operationId = null;
+        pub.result = null;
+        pub.error = '';
+        renderNotes(doc);
+      });
+      const previewBtn = el(doc, 'button', 'Preview', 'btn');
+      previewBtn.setAttribute('type', 'button');
+      previewBtn.disabled = pub.busy || !pub.selectedRepoId;
+      previewBtn.addEventListener('click', () => {
+        if (!pub.selectedRepoId) return;
+        return runPub(async () => {
+          try {
+            const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/preview`), {
+              method: 'POST',
+              headers: ACTION_HEADERS,
+              body: JSON.stringify({ repository_id: pub.selectedRepoId }),
+            });
+            const body = await r.json().catch(() => ({}));
+            if (isStale()) return;
+            if (!r.ok) {
+              if (typeof body.operation_id === 'string' && typeof body.outcome === 'string') {
+                pub.preview = null;
+                pub.operationId = body.operation_id;
+                pub.result = body;
+              } else pub.error = body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`);
+              return;
+            }
+            if (body.repository_id !== pub.selectedRepoId || !body.operation_id || !body.hash) {
+              pub.error = 'Failed: invalid preview response';
+              return;
+            }
+            pub.preview = body;
+            pub.operationId = body.operation_id;
+            pub.result = null;
+          } catch {
+            if (!isStale()) pub.error = 'Failed: network';
+          }
+        });
+      });
+      row.appendChild(select);
+      row.appendChild(previewBtn);
+      box.appendChild(row);
+    }
+
+    if (pub.preview && !pub.result) {
+      box.appendChild(el(doc, 'div', `Repository: ${pub.preview.repository}`, 'evidence'));
+      box.appendChild(el(doc, 'div', `Visibility: ${pub.preview.visibility}`, 'evidence'));
+      box.appendChild(el(doc, 'div', `Path: ${pub.preview.path}`, 'evidence'));
+      box.appendChild(el(doc, 'pre', pub.preview.markdown, 'action-payload'));
+      const confirmBtn = el(doc, 'button', 'Confirm publication', 'btn');
+      confirmBtn.setAttribute('type', 'button');
+      confirmBtn.disabled = pub.busy;
+      confirmBtn.addEventListener('click', () => runPub(async () => {
+        const { operation_id, repository_id, hash } = pub.preview;
+        try {
+          const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/confirm`), {
+            method: 'POST',
+            headers: ACTION_HEADERS,
+            body: JSON.stringify({ operation_id, repository_id, hash }),
+          });
+          const body = await r.json().catch(() => ({}));
+          if (isStale()) return;
+          if (body && typeof body.outcome === 'string') pub.result = body;
+          else if (!r.ok && r.status === 409) pub.result = { outcome: 'conflict', text: body.text || (body.error ? `Conflict: ${body.error}` : PUB_OUTCOME_TEXT.conflict) };
+          else if (!r.ok && r.status < 500) pub.result = { outcome: 'refused', text: body.text || (body.error ? `Refused: ${body.error}` : `Failed: ${r.status}`) };
+          else pub.result = { outcome: 'unconfirmed', text: body.text || `Publication unconfirmed (${r.status}).` };
+          if (typeof body.operation_id === 'string') pub.operationId = body.operation_id;
+          if (pub.result.outcome === 'no-write') pub.preview = null;
+        } catch {
+          if (!isStale()) pub.result = { outcome: 'unconfirmed', text: 'Publication unconfirmed: network error.' };
+        }
+      }));
+      box.appendChild(confirmBtn);
+    }
+
+    if (pub.result) {
+      box.appendChild(el(doc, 'div', pubResultText(pub.result, pub.selectedRepoId), 'evidence'));
+      const href = pub.result.outcome === 'succeeded' ? safeHttpsUrl(pub.result.pull_request_url) : null;
+      if (href) {
+        const link = el(doc, 'a', 'View pull request', 'btn');
+        link.setAttribute('href', href);
+        box.appendChild(link);
+      }
+      if ((pub.result.outcome === 'pending' || pub.result.outcome === 'unconfirmed') && pub.operationId) {
+        const statusBtn = el(doc, 'button', 'Check status', 'btn');
+        statusBtn.setAttribute('type', 'button');
+        statusBtn.disabled = pub.busy;
+        statusBtn.addEventListener('click', () => runPub(async () => {
+          try {
+            const r = await fetch(scopeWith(activeProject, `/api/notes/${sid}/publication/status?operation_id=${encodeURIComponent(pub.operationId)}`));
+            const body = await r.json().catch(() => ({}));
+            if (isStale()) return;
+            if (body && typeof body.outcome === 'string') pub.result = body;
+            else if (!r.ok && r.status < 500) pub.result = { outcome: 'refused', text: body.text || (body.error ? `Failed: ${body.error}` : `Failed: ${r.status}`) };
+            else pub.error = body.text || `Status check failed (${r.status}).`;
+            if (pub.result?.outcome === 'no-write') pub.preview = null;
+          } catch {
+            if (!isStale()) pub.error = 'Failed: network';
+          }
+        }));
+        box.appendChild(statusBtn);
+      }
+    }
+  }
+  if (pub.error) box.appendChild(el(doc, 'div', pub.error, 'evidence'));
+  li.appendChild(box);
+}
+
+function renderNotes(doc) {
+  const panel = doc.getElementById('notes');
+  const ul = doc.getElementById('notes-list');
+  if (!panel || !ul) return;
+  const store = notesStoreOf(doc);
+  if (store.editing) return; // a poll or a live event must not close an open edit form; Save or Edit renders again
+  clear(ul);
+  for (const set of store.sets) {
+    const li = el(doc, 'li', undefined, 'card');
+    const proj = set.project ? ` · ${set.project.name || set.project.id}` : '';
+    li.appendChild(el(doc, 'div', `${day(set.started_at)}${proj} · ${set.state}`, 'action-text'));
+    for (const [kind, title] of NOTE_KINDS) {
+      li.appendChild(el(doc, 'h3', title, 'panel-title'));
+      const list = el(doc, 'ul');
+      const items = (set.notes || []).filter((n) => n.kind === kind);
+      for (const n of items) list.appendChild(renderNote(doc, set, n, store));
+      if (!items.length) list.appendChild(el(doc, 'li', 'None', 'none'));
+      li.appendChild(list);
+    }
+    const sid = encodeURIComponent(set.id);
+    if (set.ended_at) {
+      if (store.canApprove && set.state === 'open') {
+        if (set.markdown) {
+          li.appendChild(el(doc, 'pre', set.markdown, 'action-payload'));
+          const audience = set.meeting_id
+            ? 'Project workspace members can read the approved recap for 30 days after the call.'
+            : 'Destination: this RFactory page. Every signed-in member of this deployment can read and download these notes until 24 hours after the call.';
+          li.appendChild(el(doc, 'div', audience, 'evidence'));
+          li.appendChild(el(doc, 'div', 'A downloaded file leaves RFactory.', 'evidence'));
+        } else {
+          li.appendChild(el(doc, 'div', 'Waiting for a card action to finish.', 'evidence'));
+        }
+      }
+      if (set.state === 'approved') {
+        if (set.approved_by) li.appendChild(el(doc, 'div', `Approved by ${set.approved_by}`, 'evidence'));
+        const a = el(doc, 'a', 'Download', 'btn');
+        a.setAttribute('href', scoped(doc, `/api/notes/${sid}/download`));
+        li.appendChild(a);
+        if (set.can_publish === true) renderPublication(doc, li, set, store);
+        else store.pub.delete(set.id);
+      } else {
+        store.pub.delete(set.id);
+      }
+      if (store.canApprove && (set.state === 'open' || set.state === 'approved')) {
+        const row = el(doc, 'div', undefined, 'action-buttons');
+        if (set.state === 'open' && set.markdown) {
+          const b = el(doc, 'button', 'Approve', 'btn');
+          b.setAttribute('type', 'button');
+          b.addEventListener('click', () => postNote(doc, `${sid}/approve`, { hash: set.hash }));
+          row.appendChild(b);
+        }
+        const d = el(doc, 'button', 'Discard', 'btn');
+        d.setAttribute('type', 'button');
+        d.addEventListener('click', () => postNote(doc, `${sid}/discard`));
+        row.appendChild(d);
+        li.appendChild(row);
+      }
+    }
+    ul.appendChild(li);
+  }
+  panel.hidden = !store.on;
+}
+
+function handleNotes(doc, event) {
+  const s = event.set;
+  if (!s || typeof s.id !== 'string') return;
+  const store = notesStoreOf(doc);
+  ++store.seq; // a poll that started before this event must not overwrite it
+  const idx = store.sets.findIndex((x) => x.id === s.id);
+  if (idx >= 0) store.sets[idx] = s;
+  else store.sets = [s, ...store.sets.filter((x) => x.ended_at)];
+  store.on = true;
+  renderNotes(doc);
+}
+
+async function loadNotes(doc) {
+  const store = notesStoreOf(doc);
+  const seq = ++store.seq;
+  try {
+    const r = await fetch(scoped(doc, '/api/notes'));
+    if (!r.ok) return r.status !== 404; // 404 when notes are off: the panel stays hidden and nothing polls
+    const data = await r.json();
+    if (store.seq !== seq) return;
+    store.on = true;
+    store.canApprove = !!data.can_approve;
+    store.sets = Array.isArray(data.sets) ? data.sets : [];
+    renderNotes(doc);
+  } catch { /* panel stays hidden */ }
 }
 
 // Share: one store per document, keyed by share id; call-level refusals use the key 'unavailable'.
@@ -466,7 +914,7 @@ async function decideShare(doc, tail, hash, id) {
     const r = await fetch(scoped(doc, `/api/shares/${tail}`), { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify(hash ? { hash } : named) });
     const body = await r.json();
-    status.textContent = body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
+    status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
 }
 
@@ -542,7 +990,7 @@ async function decideInvestigation(doc, tail, payload) {
     const r = await fetch(scoped(doc, `/api/investigations/${tail}`), { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify(payload) });
     const body = await r.json();
-    status.textContent = body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
+    status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
 }
 
@@ -563,6 +1011,7 @@ async function loadInvestigations(doc) {
 // #51: lookup sources. GitHub links go to the bound repository (from the limits event) and nowhere else;
 // a card opens the page's own card review (CFactory has no card page).
 const lookupRepos = new WeakMap();
+const lookupGithubs = new WeakMap(); // #52: every bound repository of a project call
 
 function sourceUrl(repo, { kind, ref }) {
   const value = String(ref);
@@ -578,7 +1027,7 @@ function sourceUrl(repo, { kind, ref }) {
 
 function renderSource(doc, source) {
   const row = el(doc, 'div', undefined, 'who');
-  const name = source.kind === 'issue' || source.kind === 'pr' ? `${source.kind} #${source.ref}` : `${source.kind} ${source.ref}`;
+  const name = source.kind === 'issue' || source.kind === 'pr' ? `${source.kind} #${source.ref}` : `${source.kind === 'jira' ? 'Jira' : source.kind} ${source.ref}`;
   const label = source.title && source.title !== source.ref && source.title !== `#${source.ref}` ? `${name}: ${source.title}` : name;
   if (source.kind === 'card' && /^[A-Z][A-Z0-9]+-\d+$/.test(String(source.ref))) {
     const btn = el(doc, 'button', label, 'card-key');
@@ -587,7 +1036,10 @@ function renderSource(doc, source) {
     row.appendChild(btn);
     return row;
   }
-  const url = sourceUrl(lookupRepos.get(doc), source);
+  const githubs = lookupGithubs.get(doc);
+  // a source naming its own repository links only when that repository is bound
+  const repo = source.repo ? (githubs && githubs.includes(source.repo) ? source.repo : null) : lookupRepos.get(doc);
+  const url = sourceUrl(repo, source);
   if (!url) { row.textContent = label; return row; }
   const a = el(doc, 'a', label);
   a.setAttribute('href', url);
@@ -599,11 +1051,123 @@ function renderSource(doc, source) {
 
 function renderLimits(doc, event) {
   lookupRepos.set(doc, event.github);
+  lookupGithubs.set(doc, Array.isArray(event.githubs) ? event.githubs : null);
   const line = doc.getElementById('call-limits');
   if (!line) return;
   line.textContent = event.exhausted ? 'lookup budget used'
     : `Lookups: $${Number(event.spent_usd).toFixed(2)} of $${Number(event.budget_usd).toFixed(2)} · ${event.answer_seconds} s per answer · ${event.lookups_per_question} lookups per question`;
   line.hidden = false;
+}
+
+const grantRefresh = new WeakMap();
+const localTime = (timestamp) => new Date(timestamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+function wireElevation(doc) {
+  const get = (id) => doc.getElementById(id);
+  if (!get('call-elevation')) return;
+  let grantState, revision = 0, mutatingGrant = false, inCall = false;
+  async function refreshGrant(callState) {
+    if (callState) inCall = callState === 'in-call';
+    const request = ++revision;
+    let state;
+    try {
+      const response = await fetch(scoped(doc, '/api/call/grant'));
+      if (response.ok) state = await response.json();
+    } catch { /* The controls stay unavailable until status is known. */ }
+    if (request !== revision) return;
+    grantState = state;
+    get('call-elevation').hidden = !state;
+    if (!state) return;
+    const { grant, scheduled, pending, can_approve, can_verify, display_ready } = state;
+    get('grant-status').textContent = grant
+      ? `Elevated · ${grant.scope} · approved by ${grant.granted_by} · expires ${localTime(grant.expires_at)}`
+      : pending && can_verify ? 'A code is displayed on the bot’s camera tile.'
+        : scheduled ? (display_ready ? 'Scheduled call · elevated access is inactive.' : 'The bot’s camera tile is unavailable for pairing.')
+          : 'Pairing is available during a scheduled call.';
+    get('grant-request').hidden = !can_approve || !scheduled || !display_ready || !!grant;
+    get('grant-request-button').textContent = pending ? 'Request new code' : 'Request code';
+    get('grant-verify').hidden = !can_verify || !scheduled || !display_ready || !!grant;
+    if (get('grant-verify').hidden) get('grant-code').value = '';
+    get('grant-revoke').hidden = !can_approve || !grant;
+  }
+
+  async function loadSchedule() {
+    const response = await fetch(scoped(doc, '/api/call/schedules'));
+    if (!response.ok) return;
+    const { slots, can_approve } = await response.json();
+    get('call-schedule').hidden = false;
+    get('schedule-add').hidden = !can_approve;
+    const list = get('schedule-slots');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    if (!slots.length) list.appendChild(el(doc, 'li', 'No upcoming meetings.', 'none'));
+    for (const slot of slots) {
+      const row = el(doc, 'li', undefined, 'card');
+      row.appendChild(el(doc, 'span', `${slot.label} · ${localTime(slot.starts_at)} – ${localTime(slot.ends_at)}`));
+      if (can_approve) {
+        const remove = el(doc, 'button', 'Delete', 'btn');
+        remove.type = 'button';
+        remove.addEventListener('click', () => changeSchedule('DELETE', `/${encodeURIComponent(slot.id)}`));
+        row.appendChild(remove);
+      }
+      list.appendChild(row);
+    }
+  }
+
+  async function mutate(url, method, payload) {
+    const response = await fetch(scoped(doc, url), { method,
+      headers: { 'Content-Type': 'application/json', 'x-rfactory-action': '1' },
+      ...(payload ? { body: JSON.stringify(payload) } : {}) });
+    return response.ok ? '' : (await response.json()).error || 'request-failed';
+  }
+
+  async function changeSchedule(method, tail, payload) {
+    let message;
+    try {
+      const error = await mutate(`/api/call/schedules${tail}`, method, payload);
+      message = error ? `Failed: ${error}` : method === 'POST' ? 'Meeting added.' : 'Meeting removed.';
+      await Promise.all([loadSchedule(), refreshGrant()]);
+    } catch { message = 'Could not update the meeting schedule.'; }
+    get('schedule-status').textContent = message;
+  }
+
+  async function changeGrant(verb, payload) {
+    if (!grantState?.can_approve || mutatingGrant) return;
+    mutatingGrant = true;
+    const buttons = ['grant-request-button', 'grant-verify-button', 'grant-revoke'].map(get);
+    for (const button of buttons) button.disabled = true;
+    get('grant-error').textContent = '';
+    try {
+      const error = await mutate(`/api/call/grant/${verb}`, 'POST', { ...payload, generation: grantState.generation });
+      if (error) get('grant-error').textContent = error === 'invalid-code' ? 'That code did not match.' : `Failed: ${error}`;
+    } catch { get('grant-error').textContent = 'Could not update elevated access.'; }
+    await refreshGrant();
+    mutatingGrant = false;
+    for (const button of buttons) button.disabled = false;
+  }
+
+  get('grant-request-button').addEventListener('click', () => changeGrant('request', { scope: get('grant-scope').value }));
+  get('grant-verify').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = get('grant-code');
+    const code = input.value;
+    input.value = '';
+    if (grantState?.can_verify) return changeGrant('verify', { code });
+  });
+  get('grant-revoke').addEventListener('click', () => {
+    if (grantState?.grant) return changeGrant('revoke', { grant_id: grantState.grant.grant_id });
+  });
+  get('schedule-add').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = get('schedule-link');
+    const link = input.value.trim();
+    input.value = '';
+    return changeSchedule('POST', '', { link, starts_at: new Date(get('schedule-start').value).getTime(),
+      ends_at: new Date(get('schedule-end').value).getTime() });
+  });
+  grantRefresh.set(doc, refreshGrant);
+  setInterval(() => { if (inCall) return refreshGrant(); }, 5000);
+  refreshGrant();
+  loadSchedule().catch(() => {});
 }
 
 // One call event at a time; every string lands via textContent.
@@ -612,21 +1176,31 @@ function handleCall(doc, event, now = Date.now()) {
   if (event.type === 'action-pending' || event.type === 'action-updated') return handleAction(doc, event, now);
   if (typeof event.type === 'string' && event.type.startsWith('share-')) return handleShare(doc, event);
   if (event.type === 'investigation-updated') return handleInvestigation(doc, event);
+  if (event.type === 'notes') return handleNotes(doc, event);
   if (event.type === 'limits') return renderLimits(doc, event);
+  if (event.type === 'grant-updated') return grantRefresh.get(doc)?.();
   if (event.type === 'state') {
     set('call-state-text', event.code ? `${event.state} (${event.code})` : event.state);
     const live = ['joining', 'lobby', 'in-call'].includes(event.state);
     doc.getElementById('call-join').disabled = live;
     doc.getElementById('call-leave').disabled = !live;
     if (doc.getElementById('call-listen')) doc.getElementById('call-listen').disabled = live;
+    if (event.state === 'stopped') loadNotes(doc);
+    grantRefresh.get(doc)?.(event.state);
   } else if (event.type === 'mic') set('call-mic', event.muted ? 'the bot may not be heard (mic muted, local observation)' : 'mic open (local observation)');
   else if (event.type === 'hearing') {
     const states = { captions: `Hearing: captions${event.notConfigured ? ' (own transcription not configured)' : ''}`,
+      'captions-off': `Hearing: captions are not on yet; Factory cannot hear${event.notConfigured ? ' (own transcription not configured)' : ''}`,
       own: 'Hearing: own transcription', 'no-audio': 'Hearing: own transcription (no audio received)',
-      'notice-failed': 'Hearing: own transcription (call notice failed)' };
+      'notice-failed': `Hearing: ${event.listen === 'platform' ? 'captions' : 'own transcription'} (call notice failed)` };
     if (states[event.state] && doc.getElementById('call-hearing')) set('call-hearing', states[event.state]);
   }
   else if (event.type === 'voice') set('call-voice', `voice: ${event.voice}`);
+  else if (event.type === 'provider') {
+    const status = providerStatuses.get(doc);
+    const provider = formatProvider(event.provider, event.model);
+    if (status && provider) status.textContent = `Question provider: ${provider}`;
+  }
   else if (event.type === 'greeting') set('call-error', event.result === 'done' ? 'greeting played (not confirmed heard)' : `greeting ${event.result}; the bot may not be heard`);
   else if (['question', 'answer', 'log'].includes(event.type)) {
     const li = el(doc, 'li');
@@ -634,7 +1208,7 @@ function handleCall(doc, event, now = Date.now()) {
       li.appendChild(el(doc, 'div', `${event.speaker} (display name, not verified) asked, ${event.kind}:`, 'who'));
       li.appendChild(el(doc, 'div', event.text));
     } else if (event.type === 'answer') {
-      li.appendChild(el(doc, 'div', 'RFactory answered:', 'who'));
+      li.appendChild(el(doc, 'div', `${formatProvider(event.provider, event.model) || 'RFactory'} answered:`, 'who'));
       li.appendChild(el(doc, 'div', event.text, 'answer'));
       for (const source of event.sources || []) li.appendChild(renderSource(doc, source));
       const s = event.snapshot;
@@ -648,6 +1222,7 @@ function handleCall(doc, event, now = Date.now()) {
 }
 
 function wireCall(doc) {
+  wireElevation(doc);
   const error = doc.getElementById('call-error');
   doc.getElementById('call-join').addEventListener('click', async () => {
     error.textContent = '';
@@ -663,13 +1238,64 @@ function wireCall(doc) {
 }
 
 // #52: the call on a project's page. /api/call/status says whose call runs; the event stream is opened for this project's only.
+async function loadMeetings(doc, projectId) {
+  const section = doc.getElementById('call-meetings');
+  if (!section || !projectId) return;
+  const isMeeting = (href) => typeof href === 'string' && /^\/meetings\/[0-9a-f-]{36}$/.test(href);
+  try {
+    const r = await fetch(`/api/meetings?project=${encodeURIComponent(projectId)}`);
+    if (!r.ok) { section.hidden = true; return; }
+    const { meetings, active_href: activeHref } = await r.json();
+    const active = doc.getElementById('active-meeting');
+    active.hidden = !isMeeting(activeHref);
+    if (!active.hidden) active.setAttribute('href', activeHref);
+    const list = doc.getElementById('recent-meetings');
+    list.replaceChildren();
+    for (const meeting of meetings ?? []) {
+      if (!isMeeting(meeting.href)) continue;
+      const row = list.appendChild(el(doc, 'li'));
+      const link = row.appendChild(el(doc, 'a', `${day(meeting.started_at)}, ${clock(meeting.started_at)}`));
+      link.setAttribute('href', meeting.href);
+      row.appendChild(el(doc, 'span', ` · ${meeting.state.replaceAll('-', ' ')}`, 'fine'));
+    }
+    section.hidden = !list.firstChild && active.hidden;
+  } catch { section.hidden = true; }
+}
+
 function wireProjectCall(doc, project) {
+  if (project) wireElevation(doc);
   const get = (id) => doc.getElementById(id);
   const error = get('call-error');
+  const providers = validProviders(project?.providers);
+  let picker;
+  if (providers.some(({ provider, model }) => provider !== 'anthropic' || model !== 'default')) {
+    const form = el(doc, 'div', undefined, 'call-form');
+    const label = el(doc, 'label', 'Question provider');
+    label.setAttribute('for', 'call-provider');
+    form.appendChild(label);
+    picker = form.appendChild(el(doc, 'select'));
+    picker.setAttribute('id', 'call-provider');
+    for (const [index, { provider, model }] of providers.entries()) {
+      const option = picker.appendChild(el(doc, 'option', formatProvider(provider, model)));
+      option.value = String(index);
+    }
+    const defaultIndex = providers.findIndex(({ provider, model }) => provider === 'anthropic' && model === 'default');
+    picker.value = String(Math.max(0, defaultIndex));
+    get('call-projects').appendChild(form);
+    const status = el(doc, 'p', '', 'fine');
+    status.setAttribute('role', 'status');
+    get('call-projects').appendChild(status);
+    providerStatuses.set(doc, status);
+  }
   let stream = null;
   let generation; // the call this page saw: Leave names it, so it cannot end a later one
-  const close = () => { stream?.close(); stream = null; };
+  const close = () => {
+    stream?.close(); stream = null;
+    const status = providerStatuses.get(doc);
+    if (status) status.textContent = '';
+  };
   async function refresh() {
+    void loadMeetings(doc, project?.id);
     let status;
     try {
       const r = await fetch('/api/call/status');
@@ -678,7 +1304,7 @@ function wireProjectCall(doc, project) {
     } catch { return; }
     const mine = !!project && status.running && status.project?.id === project.id;
     const busy = status.running && !mine;
-    get('call-busy').textContent = busy ? `Meet is busy with a call for ${status.project?.name || 'another project'}` : '';
+    get('call-busy').textContent = busy ? `A call is already running for ${status.project?.name || 'another project'}` : '';
     if (mine) {
       generation = status.generation;
       if (!stream) open();
@@ -693,7 +1319,11 @@ function wireProjectCall(doc, project) {
     stream.onmessage = (m) => {
       try {
         const event = JSON.parse(m.data);
-        if (['ended', 'busy', 'idle'].includes(event.type)) { close(); refresh(); } // or the browser would reconnect for ever
+        if (['ended', 'busy', 'idle'].includes(event.type)) {
+          grantRefresh.get(doc)?.(event.type);
+          close();
+          refresh();
+        } // or the browser would reconnect for ever
         else handleCall(doc, event);
       } catch { /* drop a malformed event */ }
     };
@@ -704,13 +1334,18 @@ function wireProjectCall(doc, project) {
       const r = await fetch('/api/call', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) {
         const code = String((await r.json()).error);
-        error.textContent = code.startsWith('project-') ? UNAVAILABLE : `Failed: ${code}`;
+        error.textContent = code.startsWith('project-') ? UNAVAILABLE
+          : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : `Failed: ${code}`;
       }
     } catch { error.textContent = 'Failed: network'; }
     await refresh();
   }
-  get('call-join').addEventListener('click', () => project && send('POST',
-    { link: get('call-link').value.trim(), listen: get('call-listen').value, project_id: project.id }));
+  get('call-join').addEventListener('click', () => {
+    if (!project) return;
+    const choice = picker && picker.value !== '' ? providers[Number(picker.value)] : undefined;
+    if (picker && !choice) { error.textContent = PROVIDER_UNAVAILABLE; return; }
+    return send('POST', { link: get('call-link').value.trim(), listen: get('call-listen').value, project_id: project.id, ...choice });
+  });
   get('call-leave').addEventListener('click', () => send('DELETE', { generation }));
   setInterval(refresh, 5000);
   return refresh();
@@ -719,6 +1354,7 @@ function wireProjectCall(doc, project) {
 function loadPanels(doc) {
   loadShares(doc);
   loadInvestigations(doc);
+  loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
   loadActions(doc).then(() => setInterval(() => renderActions(doc), 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
@@ -726,7 +1362,14 @@ function loadPanels(doc) {
 
 // /p/<slug> names the page's project; the picker lists the others. Without projects (/api/config), the page of before.
 async function openPage(doc, location, config) {
-  if ((await config)?.projects !== true) { wireCall(doc); return loadPanels(doc); }
+  const loaded = await config;
+  if (loaded?.source === 'github' || loaded?.source === 'jira') {
+    sourceKinds.set(doc, loaded.source);
+    doc.getElementById('call').hidden = true;
+    doc.getElementById('run').addEventListener('click', () => run(doc));
+    return run(doc);
+  }
+  if (loaded?.projects !== true) { wireCall(doc); return loadPanels(doc); }
   let list = [];
   try {
     const r = await fetch('/api/projects');
@@ -776,6 +1419,6 @@ if (typeof document !== 'undefined') {
 if (typeof module !== 'undefined') {
   module.exports = {
     render, renderItem, ago, handleCall, renderActions, loadActions, renderFooter, loadShares, loadInvestigations,
-    renderReview, loadReview, renderReviewCard, loadReviewCard, sourceUrl, openPage,
+    renderNotes, loadNotes, renderReview, loadReview, renderReviewCard, loadReviewCard, sourceUrl, openPage, loadMeetings,
   };
 }

@@ -19,4 +19,7 @@ test('Containerfile copies every relative require of the web desktop path', () =
   }
   assert.ok(isCopied('desktop/runner/protocol.js'));
   assert.ok(isCopied('web/investigations.js'));
+  assert.ok(isCopied('web/meetings.js'));
+  assert.ok(isCopied('web/public/meeting.html'));
+  assert.ok(isCopied('web/public/meeting.js'));
 });
