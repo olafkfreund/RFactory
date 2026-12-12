@@ -759,6 +759,12 @@ test('Confluence approval-only restart cannot adopt a matching page; lost POST r
     const restarted = h.manager(reopen());
     const expected = stage === 'approved' ? 'no-write' : 'succeeded';
     assert.equal((await restarted.status(request)).outcome,expected);
+    const listing = await restarted.recovery(request);
+    if (stage === 'dispatch') {
+      assert.deepEqual(listing.map(({operation_id,page_id,link}) => [operation_id,page_id,link]),
+        [[request.operationId,'30','https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30']]);
+      assert.deepEqual(await restarted.recovery({...request,email:'other@example.org'}),[]);
+    } else assert.deepEqual(listing,[]);
     assert.equal((await restarted.confirm(request)).outcome,expected);
     assert.equal(h.calls.filter(x=>x==='POST').length,stage === 'approved' ? 0 : 1);
     assert.equal(h.storage,'<pre>&lt;ac:macro&gt;&amp; hello</pre>');
@@ -801,4 +807,31 @@ test('Confluence rejects divergent approval, invalid XML, changed redaction, and
     assert.notEqual((await manager.confirm(request)).outcome,'succeeded');
     assert.ok(!h.calls.includes('POST'));
   }
+});
+
+test('Confluence recovery batches meeting lookups and authorizes each journal entry', async t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'confluence-meeting-scan-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({dir,redactor});
+  const binding = {...require('../../core/test/fixtures/confluence-notes-rest.json').binding,approver_email:OWNER};
+  const projectId = 'repo:2';
+  const binding_hash = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  for (const id of ['legacy','mine','foreign','deleted']) {
+    await record.append({id,kind:'notes',meeting_id:id === 'legacy' ? null : id});
+    await record.append({id:'op-'+id,set_id:id,kind:'confluence-publication',state:'dispatch',by:OWNER,
+      project_id:projectId,binding_hash,title:'Standup '+id});
+  }
+  const notes = createNotesManager({record,redactor,roles:{has:() => true},confluenceFor:() => ({binding}),
+    mayUseMeeting:() => true,meetings:{get:id => ({mine:{projectId},foreign:{projectId:'repo:9'}})[id]}});
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs,'readFileSync', (file,...args) => {
+    if (path.dirname(file) === dir) reads++;
+    return read(file,...args);
+  });
+  const listing = await notes.confluence.recovery({projectId,email:OWNER,resolveProject:async () => ({projectId})});
+  assert.deepEqual(listing.map(entry => entry.set_id),['legacy','mine']);
+  assert.ok(reads > 0 && reads <= 2, 'expected at most two reads of one daily journal, saw '+reads);
 });

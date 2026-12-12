@@ -1230,9 +1230,29 @@ test('notes repository publication: capability gate, explicit selection, preview
     title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net'}]};
   await loadNotes(doc);
   assert.ok(!cfButton('Publish to Confluence') && !cfButton('Confirm Confluence publication'));
+  cfStatus = Response.json({outcome:'refused'},{status:403});
   await cfButton('Check Confluence status').listeners.click();
+  assert.ok(!cfButton('Check Confluence status'));
+  await loadNotes(doc);
+  assert.ok(cfButton('Check Confluence status'), 'a fresh owner listing restores status after 403');
+
+  let finishStatus;
+  cfStatus = new Promise(resolve => { finishStatus = resolve; });
+  const checking = cfButton('Check Confluence status').listeners.click();
   assert.equal(calls.at(-1).method,'GET');
   assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=restored&project=proj-a');
+  const verified = {page_id:'30',link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'};
+  Object.assign(notesResponse.confluence_recovery[0], verified);
+  await loadNotes(doc);
+  const hasVerifiedLink = () => list.all().some(n => n.tag === 'a' && n.attrs.href === verified.link);
+  assert.ok(hasVerifiedLink(), 'poll after journal success shows the verified link while status is in flight');
+  finishStatus(Response.json({outcome:'succeeded',...verified}));
+  await checking;
+  await loadNotes(doc);
+  assert.ok(hasVerifiedLink());
+  notesResponse.confluence_recovery = [];
+  await loadNotes(doc);
+  assert.ok(!hasVerifiedLink());
   // With can_publish:true, Repository publication appears and loads repositories on click
   notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };
   await loadNotes(doc);

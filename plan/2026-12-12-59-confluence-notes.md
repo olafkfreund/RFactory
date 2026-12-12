@@ -123,6 +123,9 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 - Steps 4–5 review: use the project notes list to expose outstanding dispatch and uncertain rows after restart. Only the current bound owner with project membership and the approver role sees the operation ID, set ID, project ID, title and bound site. The recovery control only requests status.
 - Steps 4–5 review: reject body framing on status and drain rejected requests. Clear stale operation IDs after a definite refusal or missing status. Verify the destination fields, audience notice, uncertain message and approver gate on the notes panel.
 
+- Steps 4–5 restart re-review: retain succeeded recovery rows for the journal retention window. Return the verified page ID and link only after checking the current owner, binding, project, role and meeting access. Resolve meeting IDs in one journal pass per listing.
+- Step 5 restart re-review: a fresh authorized listing restores a refused status check. The panel can display the verified link from a listing even while the status response is in flight.
+
 ## Evidence
 
 - Context7 returned the v2 page contract from its Confluence Cloud documentation and Atlassian OpenAPI indexes. Atlassian's scoped-token guidance confirmed the Basic authentication gateway. Exact tenant permission tuple and allow/deny recordings are blocked on owner-authorized read-only access. Live create recording remains pending the owner's separate OK.

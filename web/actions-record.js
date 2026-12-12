@@ -100,6 +100,7 @@ function createRecord({ dir, clock = Date, redactor, io = fs.promises }) {
   return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
     confluencePublications: () => lastEntries('confluence-publication'),
     notePublications: () => lastEntries('notes-publication'),
+    meetingsForNotes: () => new Map(lastEntries('notes').map(entry => [entry.id, entry.meeting_id])),
     meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
     meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&
       entry.meeting_id === meeting.id && entry.project_id === meeting.projectId &&

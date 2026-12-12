@@ -20,7 +20,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   const isApprover = (email) => roles.has(email, 'approver');
   const publications = createPublications({ publication, record, find, isApprover });
   const confluence = createConfluencePublications({ confluenceFor, record, find, isApprover, redactor,
-    visible: (id, project, email) => mayUseMeeting(project, email) && allowedOnLegacyRoute(id, project, email) });
+    visible: (id, project, email, meetingIds) => mayUseMeeting(project, email) && allowedOnLegacyRoute(id, project, email, meetingIds) });
   const counts = (set) => Object.fromEntries(['decision', 'action', 'blocker', 'discussed']
     .map((kind) => [kind, set.notes.filter((note) => note.kind === kind).length]));
   const busy = (set) => set.proposals.some((p) => p.state === 'submitting' || p.state === 'pending');
@@ -41,10 +41,10 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     return !!set && (!set.meetingId || mayUseMeeting(projectId, email));
   }
 
-  function allowedOnLegacyRoute(setId, projectId, email) {
+  function allowedOnLegacyRoute(setId, projectId, email, meetingIds) {
     const set = running?.id === setId ? running : ended.get(setId);
     try {
-      const meetingId = set ? set.meetingId : record.meetingForNote?.(setId);
+      const meetingId = set ? set.meetingId : meetingIds ? meetingIds.get(setId) : record.meetingForNote?.(setId);
       if (!meetingId) return true;
       const meeting = meetings?.get(meetingId);
       return meeting?.projectId === projectId && mayUseMeeting(projectId, email);

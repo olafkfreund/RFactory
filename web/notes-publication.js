@@ -243,10 +243,10 @@ function createConfluencePublications({confluenceFor, record, find, isApprover, 
   const previews = new WeakMap(), claims = new Set();
   const rows = () => record.confluencePublications();
   const digest = binding => sha256(JSON.stringify(binding));
-  function access(r) {
+  function access(r, meetingIds) {
     const target = confluenceFor(r.projectId);
     return target && target.binding.approver_email === r.email?.toLowerCase() && isApprover(r.email) &&
-      visible(r.setId,r.projectId,r.email) ? target : null;
+      visible(r.setId,r.projectId,r.email,meetingIds) ? target : null;
   }
   async function current(r) {
     if (!access(r)) return false;
@@ -292,13 +292,22 @@ function createConfluencePublications({confluenceFor, record, find, isApprover, 
     if (!target || !isApprover(r.email) || target.binding.approver_email !== r.email?.toLowerCase()) return [];
     const bindingHash = digest(target.binding);
     const candidates = rows().filter(row => row.project_id === r.projectId && row.by === target.binding.approver_email &&
-      row.binding_hash === bindingHash && ['dispatch','uncertain'].includes(row.state) && find(row.set_id,r.projectId)?.state !== 'approved');
+      row.binding_hash === bindingHash && ['dispatch','uncertain','succeeded'].includes(row.state) && find(row.set_id,r.projectId)?.state !== 'approved');
     if (!candidates.length) return [];
-    try { if ((await r.resolveProject(r.projectId))?.projectId !== r.projectId) return []; } catch { return []; }
+    let meetingIds;
+    try {
+      if ((await r.resolveProject(r.projectId))?.projectId !== r.projectId) return [];
+      meetingIds = record.meetingsForNotes();
+    } catch { return []; }
     return candidates.flatMap(row => {
-      const live = access({...r, setId:row.set_id});
-      return live && digest(live.binding) === bindingHash ? [{set_id:row.set_id, project_id:r.projectId,
-        operation_id:row.id, title:row.title, site:live.binding.site}] : [];
+      const live = access({...r, setId:row.set_id}, meetingIds);
+      if (!live || digest(live.binding) !== bindingHash) return [];
+      const entry = {set_id:row.set_id, project_id:r.projectId, operation_id:row.id, title:row.title, site:live.binding.site};
+      if (row.state === 'succeeded') {
+        const verified = success(entry.site,row.page_id);
+        if (verified.link) return [{...entry, page_id:verified.page_id, link:verified.link}];
+      }
+      return [entry];
     });
   }
   async function status(r) {

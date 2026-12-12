@@ -871,6 +871,13 @@ function renderPublication(doc, li, set, store) {
   li.appendChild(box);
 }
 
+function confluencePageLink(site, result) {
+  if (typeof result?.page_id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.page_id) ||
+      !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(site)) return null;
+  const link = site+'/wiki/pages/viewpage.action?pageId='+result.page_id;
+  return link === result.link ? link : null;
+}
+
 function renderConfluence(doc, li, setId, store, recovery) {
   const project = projectIds.get(doc);
   let state = store.confluence.get(setId);
@@ -911,10 +918,9 @@ function renderConfluence(doc, li, setId, store, recovery) {
           state.message = failed;
           if (body.outcome === 'no-write' || body.outcome === 'refused' || body.error === 'forbidden' ||
               (response.status >= 400 && response.status < 500 && body.outcome !== 'uncertain')) state.id = null;
-          if (response.ok && body.outcome === 'succeeded' && /^[1-9]\d{0,19}$/.test(body.page_id) &&
-              /^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(state.site)) {
-            const link = state.site+'/wiki/pages/viewpage.action?pageId='+body.page_id;
-            if (body.link === link) { state.link = link; state.message = ''; }
+          if (response.ok && body.outcome === 'succeeded') {
+            state.link = confluencePageLink(state.site, body);
+            if (state.link) state.message = '';
           }
         }
       } catch {
@@ -926,19 +932,20 @@ function renderConfluence(doc, li, setId, store, recovery) {
     });
     li.appendChild(b);
   }
+  const verifiedLink = (state.id && confluencePageLink(recovery?.site, recovery)) || state.link;
   if (state.preview) {
     const p = state.preview;
     for (const text of [p.title,p.site,'Space ID '+p.space_id,'Parent page ID '+p.parent_page_id,p.audience])
       li.appendChild(el(doc,'div',text,'evidence'));
     li.appendChild(el(doc,'pre',p.markdown,'action-payload'));
     button('Confirm Confluence publication','confirm');
-  } else if (state.link) {
+  } else if (verifiedLink) {
     const link = el(doc,'a','Open Confluence page','btn');
-    link.setAttribute('href',state.link);
+    link.setAttribute('href',verifiedLink);
     li.appendChild(link);
   } else if (state.id) button('Check Confluence status','status');
   else if (!recovery) button('Publish to Confluence','preview');
-  if (state.message) li.appendChild(el(doc,'div',state.message,'evidence'));
+  if (state.message && !verifiedLink) li.appendChild(el(doc,'div',state.message,'evidence'));
 }
 
 function renderNotes(doc) {
@@ -1042,6 +1049,10 @@ async function loadNotes(doc) {
     store.on = true;
     store.canApprove = !!data.can_approve;
     store.recovery = Array.isArray(data.confluence_recovery) ? data.confluence_recovery : [];
+    for (const entry of store.recovery) {
+      const state = store.confluence.get(entry.set_id);
+      if (state && !state.id && state.recoveryId === entry.operation_id) store.confluence.delete(entry.set_id);
+    }
     store.sets = Array.isArray(data.sets) ? data.sets : [];
     renderNotes(doc);
   } catch { /* panel stays hidden */ }
