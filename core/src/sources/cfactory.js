@@ -171,6 +171,27 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const repo = (await repoList()).repositories.find((r) => r.id === ids[0]);
       return repo?.intake_project ?? repo?.project;
     },
+    async issueCreationTarget(repositoryId, card) {
+      if (!ids.includes(repositoryId)) return null;
+      const { connections, default_repository_id } = await call('cfactory_list_git_connections');
+      if (!Array.isArray(connections)) return null;
+      // A pending attempt on a default-bound card can still point to an older default.
+      if (card && (card.repository_id == null
+        ? card.issue_create_attempt !== null || default_repository_id !== repositoryId
+        : card.repository_id !== repositoryId)) return null;
+      const code = connections.find(c => c.repositories?.some(r => r.id === repositoryId));
+      const repo = code?.repositories.find(r => r.id === repositoryId);
+      if (!repo || repo.connection_id !== code.id) return null;
+      const mixed = code.work_item_connection_id !== null;
+      const side = mixed ? connections.find(c => c.id === code.work_item_connection_id) : code;
+      const project = mixed ? repo.work_item_project : repo.project;
+      if (!side || !Number.isSafeInteger(side.id) || !['github', 'gitlab'].includes(side.provider) ||
+          typeof project !== 'string' || !parseIssueRef(project + '#1') ||
+          project !== (repo.intake_project ?? repo.project)) return null;
+      const url = URL.parse(side.base_url);
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+      return { project, provider: side.provider, base_url: side.base_url, connection_id: side.id };
+    },
     async snapshot() {
       const deadline = Date.now() + timeoutMs;
       const { cards, conflicting } = await scopedCards(deadline);

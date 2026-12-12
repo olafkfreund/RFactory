@@ -74,12 +74,19 @@ At the pinned CFactory revision, Card.issue_create_attempt reads a private attri
 
 The diff review extended step 1 to `core/src/sources/cfactory.js` and `core/test/cfactory.test.js`. Action reads verify the complete GitHub or GitLab issue project against the resolved repository, including subgroup paths. Description dispatch rechecks the proposal generation and expiry after discovery. Both preview texts undergo multiline credential checks. Description proposals reject padded criteria before hashing because CFactory strips that whitespace. The spoken sync warning includes any work-start outcome.
 
+The re-review extended the creation preview to resolve CFactory's work-item destination from the read-only connection list. A single connection creates in the repository project. A mixed connection creates in the repository's work-item project on the referenced connection. The repository binding still uses the intake path when configured. A mismatch or unavailable destination refuses the proposal. The payload binds the repository id, connection id, provider, base URL and exact creation project. Approval compares the rebound repository path, and after tool discovery the writer verifies the resolved destination again before sending. A returned issue in a different project leaves the save unconfirmed.
+
+CFactory can resume an attempt using its previously pinned repository, even if the tenant default has since changed. For an unlinked update that could open an issue, an inherited default therefore needs both an explicitly absent pending attempt and a matching current default. A public read that omits the attempt cannot establish this for a default-bound card. Preview validation also checks a newline-only join so it detects configured passphrases whose spaces survive line wrapping.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
 - 1: `node --test core/test/actions.test.js core/test/cfactory-write.test.js core/test/claude-cli.test.js web/test/actions.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 390 passed, 0 failed.
 - 1 red: `node --test --test-name-pattern='^review:' web/test/actions.test.js core/test/cfactory.test.js` → all 8 diff-review regressions failed on HEAD before the fixes.
 - 1: `node --test core/test/actions.test.js core/test/cfactory.test.js core/test/cfactory-write.test.js core/test/claude-cli.test.js core/test/redact.test.js web/test/actions.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 461 passed, 0 failed.
+- 1 red: `node --test --test-name-pattern='^re-review:' core/test/actions.test.js core/test/cfactory.test.js core/test/cfactory-write.test.js web/test/actions.test.js` → all 7 initial re-review regressions failed on 848e33a before production edits.
+- 1 red: `node --test --test-name-pattern='an inherited default' core/test/cfactory.test.js` → 1 failed before the default-bound recovery guard. The resolver returned the current default for an unknown pending attempt.
+- 1: `node --test core/test/actions.test.js core/test/cfactory.test.js core/test/cfactory-write.test.js core/test/claude-cli.test.js core/test/redact.test.js web/test/actions.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 469 passed, 0 failed after the re-review fixes.
 - O1: core/test/cfactory-write.test.js
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js

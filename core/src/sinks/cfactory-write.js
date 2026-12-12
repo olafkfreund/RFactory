@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
 const { makeRedactor } = require('../redact.js');
 const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
 
@@ -78,13 +78,13 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
   return { getClient, invoke, safe, reset: () => { connected = undefined; } };
 }
 
-function confirmsDescription(action, args, before, card) {
+function confirmsDescription(action, args, before, card, target) {
   if (action === 'update_card' && card.card_key !== args.card_key) return false;
   if (action === 'create_card' && !(typeof card.card_key === 'string' && /^FCT-[1-9]\d*$/.test(card.card_key))) return false;
   if (before?.issue_ref) return card.issue_ref === before.issue_ref && card.description === args.description;
   if (card.issue_ref === null) return card.description === args.description;
-  if (!parseIssueRef(card.issue_ref)) return false;
-  if ((args.status || before?.status) !== 'ready' && (!before || before.issue_create_attempt === null)) return false;
+  if (!target || parseIssueRef(card.issue_ref)?.project !== target.project) return false;
+  if (!mayCreateDescriptionIssue(args, before)) return false;
   const criteria = args.acceptance_criteria ?? before?.acceptance_criteria ?? [];
   if (!Array.isArray(criteria) || !criteria.every(item => typeof item === 'string')) return false;
   const lines = [`_Planned on the CFactory board as \`${card.card_key}\`._`, '', args.description];
@@ -102,7 +102,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
-    async apply(action, args, before, checkBeforeSend) {
+    async apply(action, args, before, checkBeforeSend, creation) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
       const descriptionWrite = Object.hasOwn(args, 'description');
       const deadline = Date.now() + timeoutMs;
@@ -120,6 +120,12 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
               const type = tools.find(tool => tool.name === TOOLS[action])?.inputSchema?.properties?.description?.type;
               if (!(type === 'string' || (Array.isArray(type) && type.includes('string'))))
                 return { outcome: 'failed', detail: 'The tool does not support card descriptions. Nothing was sent.', card: null };
+              if (mayCreateDescriptionIssue(args, before)) {
+                if (expired || Date.now() >= deadline) throw new Error('write-timeout');
+                let verified = false;
+                try { verified = !!creation?.target && await creation.verify() === true; } catch { /* fail closed */ }
+                if (!verified) return { outcome: 'refused', reason: 'destination-changed' };
+              }
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             }
             if (checkBeforeSend) {
@@ -152,7 +158,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         if (result.reason === 'description_not_saved') return { outcome: 'failed', reason: result.reason, detail: 'The issue description could not be saved. Check the card and any linked issue.', card: null };
         return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: 'CFactory refused the description write.', card: null };
       }
-      if (descriptionWrite && !confirmsDescription(action, args, before, result)) return uncertain;
+      if (descriptionWrite && !confirmsDescription(action, args, before, result, creation?.target)) return uncertain;
       if (typeof result.error === 'string')
         return result.error === 'Internal error'
           ? uncertain

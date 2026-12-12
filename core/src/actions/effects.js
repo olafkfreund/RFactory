@@ -9,17 +9,21 @@ const stateOf = (card, stage) => card?.stage_runs?.[stage]?.status;
 const DESCRIPTION_UNCONFIRMED = 'The description save is unconfirmed. Check the card and any linked issue.';
 const DESCRIPTION_CONFLICT = 'Check the current text on the card and any linked issue, then make a fresh proposal.';
 
-function descriptionDestination(card, status) {
-  const sync = 'if GitHub or GitLab sync is enabled.';
-  if (card?.issue_ref) return `The description is included. CFactory can update the linked issue ${sync}`;
-  if (status === 'ready' || card?.issue_create_attempt)
-    return `The description is included. CFactory can open an issue with it ${sync}`;
-  if (card && card.issue_create_attempt === undefined)
-    return `The description is included. A pending issue-create attempt can open an issue with it ${sync}`;
-  return 'The description is included on the card only.';
+function mayCreateDescriptionIssue(args, card) {
+  return !!args.description && !card?.issue_ref && ((args.status || card?.status) === 'ready' ||
+    !!card?.issue_create_attempt || (!!card && card.issue_create_attempt === undefined));
 }
 
-function deriveEffects(action, args, cardBefore) {
+function descriptionDestination(args, card, target) {
+  const sync = 'if GitHub or GitLab sync is enabled.';
+  if (card?.issue_ref) return `The description is included. CFactory can update the linked issue ${sync}`;
+  const destination = target ? ` on ${target.base_url} in ${target.project}` : '';
+  if (!mayCreateDescriptionIssue(args, card)) return 'The description is included on the card only.';
+  const opener = (args.status || card?.status) === 'ready' || card?.issue_create_attempt ? 'CFactory' : 'A pending issue-create attempt';
+  return `The description is included. ${opener} can open an issue with it${destination} ${sync}`;
+}
+
+function deriveEffects(action, args, cardBefore, creationTarget) {
   const tier = args.tier || cardBefore?.tier;
   const status = args.status || cardBefore?.status;
   const stage = STAGE[action] || (action === 'run_card'
@@ -40,7 +44,7 @@ function deriveEffects(action, args, cardBefore) {
   const work = startsWork ? action === 'run_card'
     ? `This starts ${stages.map((name) => ({ plan: 'planning', code: 'a build', test: 'tests' })[name]).join(', then ')}.`
     : `This starts ${stage === 'plan' ? 'planning' : stage === 'test' ? 'testing' : 'a build'} in ${SERVICE[stage]}.` : '';
-  const issue = Object.hasOwn(args, 'description') ? descriptionDestination(cardBefore, status) : github ? `${action === 'create_card' ? 'This opens or updates' : 'This updates'} its GitHub issue.` : '';
+  const issue = Object.hasOwn(args, 'description') ? descriptionDestination(args, cardBefore, creationTarget) : github ? `${action === 'create_card' ? 'This opens or updates' : 'This updates'} its GitHub issue.` : '';
   return { startsWork, stages, github, text: [`${verb} ${label}${movement}.`, work, issue].filter(Boolean).join(' ') };
 }
 
@@ -48,4 +52,4 @@ function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { deriveEffects, describe, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };

@@ -195,3 +195,8 @@ test('descriptions name the conditional destination and retain the work warning'
   assert.match(effects('update_card', {}, card), /pending issue-create attempt/);
   assert.match(effects('create_card', { status: 'ready', tier: 'low' }, null), /starts a build.*open an issue.*GitHub or GitLab/);
 });
+
+test('re-review: newline inside a configured passphrase preserves the following space', () => {
+  const { previewableText } = require('../src/actions/allowlist.js');
+  assert.equal(previewableText('demo only\n phrase', makeRedactor(['demo only phrase'])), false);
+});

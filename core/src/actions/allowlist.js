@@ -31,7 +31,8 @@ function previewableText(value, redactor) {
 // A dictated line break can split a configured credential even before the log wrap width.
 function unchangedAcrossLineBreaks(value, redactor) {
   const joined = value.replace(/\n[ \t]*/g, '');
-  return redactor.toModel(joined) === joined;
+  const withoutNewlines = value.replaceAll('\n', '');
+  return redactor.toModel(joined) === joined && redactor.toModel(withoutNewlines) === withoutNewlines;
 }
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {

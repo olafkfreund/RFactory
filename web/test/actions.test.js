@@ -769,21 +769,25 @@ test('conflict and unconfirmed results use fixed copy in history, response and s
   }
 });
 
+function descriptionWriter(t, client) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'description-writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
+  return createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]), client });
+}
+
 for (const cause of ['ended', 'expired']) {
   test('review: description discovery finishes after the call ' + cause, async t => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
-    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'description-writer-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const writeKeyFile = path.join(dir, 'key');
-    fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
     const entered = deferred(), discovery = deferred();
     const calls = [];
-    const writer = createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]), client: {
+    const writer = descriptionWriter(t, {
       listTools() { entered.resolve(); return discovery.promise; },
       callTool(req) { calls.push(req); return { isError: true }; },
-    } });
+    });
     const f = await descriptionFixture({ writer });
     const action = await proposal(f);
     const approving = approve(f, action);
@@ -842,3 +846,53 @@ test('review: spoken description sync warning includes the work outcome', async 
     assert.equal(f.events.at(-1).action.text, result.text);
   }
 });
+
+test('re-review: approval rejects a renamed repository with the same numeric id', async () => {
+  const f = setup({ rebind: async () => ({ ...binding, repositories: [{ id: 1, path: 'owner/renamed' }] }) });
+  await f.manager.recover();
+  await f.manager.startCall(1, { binding, view: projectView(f) });
+  const result = await approve(f, await proposal(f));
+  assert.equal(result.status, 409);
+  assert.match(result.text, /fresh proposal/);
+  assert.equal(f.calls.length, 0);
+});
+
+for (const action of ['create_card', 'update_card']) {
+  test('re-review: ' + action + ' previews and binds the verified issue creation target', async t => {
+    const args = action === 'create_card' ? { title: 'New', status: 'ready', repository_id: 1 } : { card_key: 'FCT-9' };
+    const sent = [];
+    const writer = descriptionWriter(t, {
+      listTools: async () => ({ tools: [{ name: 'cfactory_' + action, inputSchema: { properties: { description: { type: 'string' } } } }] }),
+      callTool: async request => {
+        sent.push(request.arguments);
+        return { content: [{ text: JSON.stringify({ card_key: 'FCT-9', issue_ref: 'owner/first#5',
+          description: '_Planned on the CFactory board as `FCT-9`._\n\n' + newDescription }) }] };
+      },
+    });
+    const f = await descriptionFixture({ writer, rebind: async () => binding,
+      propose: async () => ({ action, args: { ...args, description: newDescription } }) });
+    Object.assign(f.card, { issue_ref: null, status: 'backlog' }); // absent attempt is unknown
+    const target = { project: 'owner/first', connection_id: 9, provider: 'gitlab', base_url: 'https://gitlab.example' };
+    let current = { ...target, project: 'other/repo' };
+    const view = { ...projectView(f), issueCreationTarget: async () => current };
+    await f.manager.startCall(2, { binding, view });
+    assert.equal((await f.manager.request('propose it', 'Caller')).status, 409);
+    current = target;
+    const proposed = await proposal(f);
+    assert.deepEqual(proposed.issue_creation_target, target);
+    assert.match(proposed.effects.text, /gitlab\.example.*owner\/first/);
+    const { hash, ...payload } = proposed;
+    assert.equal(hashPayload(payload), hash);
+    assert.notEqual(hashPayload({ ...payload, issue_creation_target: { ...target, connection_id: 8 } }), hash);
+    assert.equal(sent.length, 0);
+    current = { ...target, connection_id: 8 };
+    const result = await approve(f, proposed);
+    assert.equal(result.status, 409);
+    assert.match(result.text, /fresh proposal/);
+    assert.equal(sent.length, 0);
+    current = target;
+    const confirmed = await approve(f, await proposal(f));
+    assert.equal(confirmed.action.state, 'done');
+    assert.deepEqual(sent, [proposed.args]);
+  });
+}

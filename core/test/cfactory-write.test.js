@@ -241,6 +241,9 @@ const local = { ...before, description };
 const generated = '_Planned on the CFactory board as `FCT-9`._\n\n' + description;
 const criteriaBody = generated + '\n\n## Acceptance Criteria\n\n- [ ] First\n- [ ] Second';
 
+const creationTarget = { project: 'org/repo', provider: 'github', base_url: 'https://api.github.com', connection_id: 1 };
+const verifiedCreation = { target: creationTarget, verify: async () => true };
+
 test('description writes confirm exact card, issue and full visible body', async t => {
   for (const [action, args, prior, saved] of [
     ['create_card', createArgs, null, local],
@@ -254,7 +257,7 @@ test('description writes confirm exact card, issue and full visible body', async
     ['update_card', { ...updateArgs, acceptance_criteria: [] }, { ...card, tier: null, acceptance_criteria: ['Old'] }, { ...linked, description: generated }],
   ]) {
     const f = setup(t, reply(saved), listDescriptions);
-    assert.equal((await f.writer.apply(action, args, prior)).outcome, 'done');
+    assert.equal((await f.writer.apply(action, args, prior, undefined, verifiedCreation)).outcome, 'done');
     assert.deepEqual(f.calls, [{ name: 'cfactory_' + action, arguments: args }]);
   }
 });
@@ -270,7 +273,7 @@ test('missing or mismatched description confirmations are uncertain after one se
       .map(value => ['create_card', { ...createArgs, status: 'ready', acceptance_criteria: ['First', 'Second'] }, null, { ...linked, description: value }]),
   ]) {
     const f = setup(t, reply(saved), listDescriptions);
-    const result = await f.writer.apply(action, args, prior);
+    const result = await f.writer.apply(action, args, prior, undefined, verifiedCreation);
     assert.equal(result.outcome, 'uncertain');
     assert.match(result.detail, /description save is unconfirmed.*card and any linked issue/);
     assert.equal(f.calls.length, 1);
@@ -305,7 +308,7 @@ test('description write reports typed refusals, card-only persistence and ambigu
     [() => { throw Error('lost response'); }, 'uncertain', undefined, /description save is unconfirmed/],
   ]) {
     const f = setup(t, response, listDescriptions);
-    const result = await f.writer.apply('update_card', updateArgs, before);
+    const result = await f.writer.apply('update_card', updateArgs, before, undefined, verifiedCreation);
     assert.equal(result.outcome, outcome);
     assert.equal(result.reason, reason);
     assert.match(result.detail, message);
@@ -323,4 +326,20 @@ test('discovery crossing the original deadline refuses before the timer fires', 
   });
   assert.equal((await f.writer.apply('update_card', updateArgs, before)).outcome, 'failed');
   assert.deepEqual(f.calls, []);
+});
+
+test('re-review: an otherwise exact issue-creating reply from another project is uncertain', async t => {
+  const f = setup(t, reply({ ...linked, issue_ref: 'foreign/repo#5', description: generated }), listDescriptions);
+  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined, verifiedCreation);
+  assert.equal(result.outcome, 'uncertain');
+  assert.equal(f.calls.length, 1);
+});
+
+test('re-review: issue creation destination is checked after discovery, before sending', async t => {
+  let discovered = false;
+  const f = setup(t, reply(local), async () => { discovered = true; return listDescriptions(); });
+  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined,
+    { target: creationTarget, verify: async () => { assert.ok(discovered); return false; } });
+  assert.equal(f.calls.length, 0);
+  assert.equal(result.outcome, 'refused');
 });
