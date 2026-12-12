@@ -22,6 +22,15 @@
   dropBar();
   new MutationObserver(dropBar).observe(document.documentElement, { childList: true, subtree: true });
 
+  const renderCard = (c) => {
+    const card = el('div', 'rf-card');
+    card.append(el('div', 'rf-key', c.key), el('div', 'rf-title', c.title));
+    const s = c.stages || {};
+    card.append(el('div', 'rf-meta',
+      `P${c.priority ?? '-'} · ${c.tier ?? '-'} · plan ${s.plan ?? 'none'} · code ${s.code ?? 'none'} · test ${s.test ?? 'none'}`));
+    return card;
+  };
+
   function render(data, opts = {}) {
     root.replaceChildren();
     const stale = Boolean(opts.stale);
@@ -29,6 +38,17 @@
       root.append(el('div', stale ? 'rf-banner rf-stale' : 'rf-banner',
         `Factory (AI) · Investigation · read-only · ${data.repo} @ ${data.sha.slice(0, 7)} · as of ${hhmm(data.at)}${stale ? ' · stale' : ''}`));
       root.append(el('pre', 'rf-log', data.lines.join('\n')));
+      return;
+    }
+    if (opts.view === 'card') {
+      const c = data.card || {};
+      root.append(el('div', stale ? 'rf-banner rf-stale' : 'rf-banner',
+        `Factory (AI) · CFactory card · read-only · as of ${hhmm(data.at)}${stale ? ' · stale' : ''}`));
+      root.append(el('div', 'rf-project', data.project));
+      const col = el('section', 'rf-column');
+      col.append(el('h2', '', String(c.column || '').replace('_', ' ')));
+      col.append(renderCard(c));
+      root.append(col);
       return;
     }
     root.append(el('div', stale ? 'rf-banner rf-stale' : 'rf-banner',
@@ -39,14 +59,7 @@
       const info = data.columns?.[name] || { total: 0, shown: 0, omitted: 0 };
       const col = el('section', 'rf-column');
       col.append(el('h2', '', `${name.replace('_', ' ')} (${info.total})`));
-      for (const c of (data.cards || []).filter((x) => x.column === name)) {
-        const card = el('div', 'rf-card');
-        card.append(el('div', 'rf-key', c.key), el('div', 'rf-title', c.title));
-        const s = c.stages || {};
-        card.append(el('div', 'rf-meta',
-          `P${c.priority ?? '-'} · ${c.tier ?? '-'} · plan ${s.plan ?? 'none'} · code ${s.code ?? 'none'} · test ${s.test ?? 'none'}`));
-        col.append(card);
-      }
+      for (const c of (data.cards || []).filter((x) => x.column === name)) col.append(renderCard(c));
       if (info.omitted > 0) col.append(el('div', 'rf-more', `+${info.omitted} more`));
       cols.append(col);
     }

@@ -57,7 +57,8 @@ function createShareDesktop({ runner, desktopId, clock = globalThis }) {
       schedule();
     },
     async updateView(shareId, data, { stale } = {}) {
-      await send('view-data', { share_id: shareId, data, ...(open?.shareId === shareId && open.view === 'log' ? { view: 'log' } : {}),
+      const kind = open?.shareId === shareId && open.view !== 'board' ? open.view : undefined;
+      await send('view-data', { share_id: shareId, data, ...(kind ? { view: kind } : {}),
         ...(typeof stale === 'boolean' ? { stale } : {}) });
     },
     // url and hosts are the protocol's required fields; the view needs neither, so the adapter sends none.
