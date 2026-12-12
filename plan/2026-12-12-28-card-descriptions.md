@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 28
 spec: spec/2026-12-12-28-card-descriptions.md
 coders:
