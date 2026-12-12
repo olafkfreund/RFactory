@@ -1603,8 +1603,23 @@ test('local Git renders inert branch text and runs only the standup', async t =>
   assert.equal(p.byId.call.hidden, true);
   assert.equal(p.streams.length, 0);
   assert.match(p.byId.age.textContent, /newest branch update/);
+  assert.equal(p.byId['done-count'].textContent, '1');
+  for (const state of ['in_progress', 'left', 'blocked', 'unknown']) assert.equal(p.byId[state + '-count'].textContent, '0');
+  assert.match(p.byId.destination.textContent, /inferred/);
   assert.equal(p.byId.summary.textContent, reply.summary);
   assert.match(p.byId.done.textContent, /<img src=x>/);
   assert.match(p.byId.done.textContent, /<script>tip<\/script>/);
   assert.ok(!p.byId.done.all().some(n => ['a', 'script', 'img'].includes(n.tag)));
+});
+
+test('local Git shows branch freshness without updates and fixed source errors', async t => {
+  const response = [200, { ...base, items: [], unknown: [] }];
+  const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
+    routes: { '/api/standup': response } });
+  assert.match(p.byId.age.textContent, /no branch updates/);
+  for (const error of ['source-error', 'source-timeout']) {
+    response.splice(0, 2, 502, { error });
+    await p.click('run');
+    assert.equal(p.byId.status.textContent, 'Failed: ' + error);
+  }
 });

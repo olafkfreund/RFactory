@@ -7,11 +7,11 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const { createLocalGitSource } = require('../src/sources/local-git.js');
 
-function fixture(t) {
+function fixture(t, repoPath) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-git-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const repo = path.join(root, 'clone');
-  fs.mkdirSync(repo);
+  const repo = repoPath ?? path.join(root, 'clone');
+  if (!repoPath) fs.mkdirSync(repo);
   const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
     GIT_COMMITTER_EMAIL: 'fixture@example.test' };
@@ -34,6 +34,8 @@ function fixture(t) {
 test('merged, recent and stale branches use ancestry then recency', async t => {
   const { git, commit, source } = fixture(t);
   assert.deepEqual((await source.snapshot()).items, []);
+  const merged = commit('recently merged', 1);
+  git('update-ref', 'refs/remotes/origin/main', merged);
   git('branch', 'merged');
   for (const [name, days] of [['recent', 1], ['stale', 8], ['cutoff', 7], ['future', -1]]) {
     git('checkout', '-qb', name, 'main');
@@ -41,7 +43,7 @@ test('merged, recent and stale branches use ancestry then recency', async t => {
   }
   const { items, truncated, newest_update } = await source.snapshot();
   assert.deepEqual(items.map(i => [i.title, i.state]), [
-    ['recent', 'in_progress'], ['cutoff', 'in_progress'], ['stale', 'left'], ['merged', 'done'], ['future', 'unknown'],
+    ['merged', 'done'], ['recent', 'in_progress'], ['cutoff', 'in_progress'], ['stale', 'left'], ['future', 'unknown'],
   ]);
   assert.equal(truncated, false);
   assert.equal(newest_update, '2026-01-09T00:00:00.000Z');
@@ -52,10 +54,12 @@ function observe(t, replace) {
   const original = cp.spawn;
   const calls = [];
   t.mock.method(cp, 'spawn', (exe, args, options) => {
-    assert.equal(exe, 'git');
-    const entry = { args, options, stdout: [] };
+    assert.equal(exe, '/bin/sh');
+    assert.deepEqual(args.slice(0, 3), ['-c', 'ulimit -v 131072 || exit 125; exec git "$@"', 'local-git']);
+    const gitArgs = args.slice(3);
+    const entry = { args: gitArgs, options, stdout: [] };
     calls.push(entry);
-    const child = replace?.(args, options) ?? original(exe, args, options);
+    const child = replace?.(gitArgs, options) ?? original(exe, args, options);
     child.stdout.on('data', chunk => entry.stdout.push(chunk));
     child.once('close', code => { entry.code = code; });
     return child;
@@ -245,4 +249,89 @@ test('a squash merge without ancestry still uses the activity window', async t =
   const tip = commit('squashed');
   git('update-ref', 'refs/remotes/origin/main', tip);
   assert.equal((await source.snapshot()).items[0].state, 'in_progress');
+});
+
+test('ancestry through a large non-tip commit inherits a bounded address space', async t => {
+  const { root, git, source, commit } = fixture(t);
+  git('branch', 'previous');
+  const file = path.join(root, 'message');
+  fs.writeFileSync(file, 'ancestor\n\n' + 'x'.repeat(2 * 1024 * 1024));
+  git('commit', '--allow-empty', '-qF', file);
+  assert.ok(Number(git('cat-file', '-s', 'HEAD')) > 2 * 1024 * 1024);
+  git('update-ref', 'refs/remotes/origin/main', commit('small tip'));
+  const wrapper = path.join(root, 'git');
+  fs.writeFileSync(wrapper, `#!/bin/sh
+for arg do
+  if [ "$arg" = merge-base ]; then ulimit -v > "$(dirname "$0")/limit"; fi
+done
+PATH=\${PATH#*:} exec git "$@"
+`, { mode: 0o700 });
+  const saved = process.env.PATH;
+  process.env.PATH = root + ':' + saved;
+  try {
+    assert.equal((await source.snapshot()).items[0].state, 'done');
+    assert.equal(fs.readFileSync(path.join(root, 'limit'), 'utf8').trim(), '131072');
+  } finally { process.env.PATH = saved; }
+});
+
+test('refuses core.worktree in isolated config even with core.bare=false', async t => {
+  const { git, repo, root, source } = fixture(t);
+  const calls = observe(t);
+  git('config', 'core.bare', 'false');
+  for (const worktree of [repo, root]) {
+    git('config', 'core.worktree', worktree);
+    calls.length = 0;
+    await assert.rejects(source.snapshot(), { message: 'source-error' });
+    assert.deepEqual(calls.map(c => c.options.env.GIT_DIR), ['/dev/null', '/dev/null']);
+  }
+});
+
+for (const expired of [false, true]) test('pack scan stops at ' + (expired ? 'deadline' : 'entry cap'), async t => {
+  const { scope } = fixture(t);
+  let visited = 0;
+  const calls = observe(t);
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  t.mock.method(require('node:fs/promises'), 'opendir', async () => ({
+    async *[Symbol.asyncIterator]() {
+      while (visited < 4100) {
+        visited++;
+        if (expired && visited === 2) clock = 11000;
+        yield { name: 'pack-' + visited };
+      }
+    },
+  }));
+  await assert.rejects(createLocalGitSource({ scope }).snapshot(), { message: expired ? 'source-timeout' : 'source-error' });
+  assert.equal(visited, expired ? 2 : 4097);
+  assert.equal(calls.length, 0);
+});
+
+test('vendor Git version accepts a complete numeric token', async t => {
+  const { source } = fixture(t);
+  let version = '2.46.0 (Apple Git-154)';
+  observe(t, (args, options) => {
+    if (args.includes('--version')) return fake(options, 'console.log(process.argv[1])', 'git version ' + version);
+  });
+  assert.deepEqual((await source.snapshot()).items, []);
+  for (version of ['2.44.9 (vendor)', '2.46.0junk']) await assert.rejects(source.snapshot(), { message: 'source-error' });
+});
+
+test('short canonical clone paths are scrubbed from branch IDs, titles and subjects', async t => {
+  // Reserve an exclusive two-character temp name so the entire path is under eight characters.
+  let repo;
+  const start = require('node:crypto').randomInt(36 ** 2);
+  for (let i = 0; i < 36 ** 2; i++) {
+    const candidate = '/tmp/' + ((start + i) % (36 ** 2)).toString(36).padStart(2, '0');
+    try { fs.mkdirSync(candidate, { mode: 0o700 }); repo = candidate; break; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  assert.ok(repo, 'could not reserve a short temporary path');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const { git, commit, source } = fixture(t, repo);
+  git('checkout', '-qb', 'work' + repo);
+  commit('at ' + repo + ', again ' + repo);
+  const { items: [item] } = await source.snapshot();
+  assert.equal(item.title, 'work[redacted]');
+  assert.equal(item.id, 'branch:work[redacted]');
+  assert.ok(item.evidence.includes('at [redacted], again [redacted]'));
 });

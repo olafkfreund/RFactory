@@ -9,12 +9,18 @@ const REMOTE = 'refs/remotes/origin/';
 const DEFAULT = REMOTE + 'HEAD';
 const ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const forbidden = /^(?:(?:include|includeif|filter|alias)\.|core\.(?:fsmonitor|hookspath|sshcommand)$|diff\.[\s\S]*\.textconv$|remote\.[\s\S]*\.promisor$|extensions\.(?:partialclone|worktreeconfig)$)/i;
+const forbidden = /^(?:(?:include|includeif|filter|alias)\.|core\.(?:fsmonitor|hookspath|sshcommand|worktree)$|diff\.[\s\S]*\.textconv$|remote\.[\s\S]*\.promisor$|extensions\.(?:partialclone|worktreeconfig)$)/i;
 const fixed = ['--no-pager', '--no-optional-locks', '--no-replace-objects', '-c', 'safe.directory=',
   '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.helper='];
 function check(value) { if (!value) throw new Error('source-error'); }
 
-async function layout(repo) {
+function timeLeft(deadline) {
+  const ms = deadline - performance.now();
+  if (ms <= 0) throw new Error('source-timeout');
+  return ms;
+}
+
+async function layout(repo, deadline) {
   check(await fs.realpath(repo) === repo);
   const dir = path.join(repo, '.git');
   const stat = file => fs.lstat(path.join(dir, file)).catch(error => {
@@ -26,7 +32,11 @@ async function layout(repo) {
     check(!entry || entry.isDirectory());
     if (entry && file === 'objects/pack') {
       const entries = await fs.opendir(path.join(dir, file));
-      for await (const child of entries) check(!child.name.endsWith('.promisor'));
+      let count = 0;
+      for await (const child of entries) {
+        timeLeft(deadline);
+        check(++count <= 4096 && !child.name.endsWith('.promisor'));
+      }
     }
   }
   for (const file of ['commondir', 'shallow', 'info/grafts', 'objects/info/alternates', 'objects/info/http-alternates']) {
@@ -34,16 +44,16 @@ async function layout(repo) {
   }
 }
 
-function commands(repo, timeoutMs) {
-  const deadline = performance.now() + timeoutMs;
+function commands(repo, deadline) {
   let remaining = 2 * 1024 * 1024;
   return async function run(args, { isolated = false, input, ancestry = false } = {}) {
-    const ms = deadline - performance.now();
-    if (ms <= 0) throw new Error('source-timeout');
+    const ms = timeLeft(deadline);
     const env = { PATH: process.env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
       ...(isolated ? { GIT_DIR: '/dev/null' } : { GIT_CEILING_DIRECTORIES: path.dirname(repo) }) };
-    const child = cp.spawn('git', isolated ? args : [...fixed, ...args], {
+    // Debian's /bin/sh sets RLIMIT_AS (KiB). Only positional parameters carry Git arguments.
+    const gitArgs = isolated ? args : [...fixed, ...args];
+    const child = cp.spawn('/bin/sh', ['-c', 'ulimit -v 131072 || exit 125; exec git "$@"', 'local-git', ...gitArgs], {
       cwd: isolated ? '/' : repo, env, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     return new Promise((resolve, reject) => {
@@ -103,9 +113,10 @@ function records(bytes, metadata) {
   return result;
 }
 
-async function collect(repo, days, now, run) {
-  await layout(repo);
-  const version = /^git version (\d+)\.(\d+)\.(\d+)(?:\.[\w.-]+)?$/.exec(line(await run(['--version'], { isolated: true })));
+async function collect(repo, days, now, deadline) {
+  await layout(repo, deadline);
+  const run = commands(repo, deadline);
+  const version = /^git version (\d+)\.(\d+)\.(\d+)(?:\.[\w.-]+)?(?: [^\r\n]+)?$/.exec(line(await run(['--version'], { isolated: true })));
   check(version && (+version[1] > 2 || (+version[1] === 2 && +version[2] >= 45)));
   const config = await run(['--no-pager', 'config', '--file', path.join(repo, '.git/config'),
     '--no-includes', '--null', '--name-only', '--list'], { isolated: true });
@@ -149,9 +160,11 @@ async function collect(repo, days, now, run) {
       : ms === null ? ['unknown', 'unknown-time', 'Tip time is unavailable or in the future.']
       : ms >= (Math.floor(+now / 1000) - days * 86400) * 1000 ? ['in_progress', 'recent-tip', 'Unmerged tip within the activity window.']
       : ['left', 'old-tip', 'Unmerged tip predates the activity window.'];
-    items.push({ id: 'branch:' + name, title: name, kind: 'branch', url: '', assignees: [], state, rule,
+    // layout() requires the configured path and real path to match.
+    const title = name.replaceAll(repo, '[redacted]');
+    items.push({ id: 'branch:' + title, title, kind: 'branch', url: '', assignees: [], state, rule,
       source_state: merged ? 'merged' : 'unmerged', basis: 'inferred', updated_at: ms === null ? null : new Date(ms).toISOString(),
-      evidence: [reason, subject] });
+      evidence: [reason, subject.replaceAll(repo, '[redacted]')] });
   }
   return { items, fetched_at: now.toISOString(), newest_update: items[0]?.updated_at ?? null, truncated: sorted.length > 100 };
 }
@@ -161,7 +174,7 @@ function createLocalGitSource({ scope, now = () => new Date(), timeoutMs = 10000
   check(scope.writes_enabled === false);
   const { repo_path, active_days = 7 } = scope.source;
   return { kind: 'local-git', async snapshot() {
-    try { return await collect(repo_path, active_days, now(), commands(repo_path, Math.min(10000, timeoutMs))); }
+    try { return await collect(repo_path, active_days, now(), performance.now() + Math.min(10000, timeoutMs)); }
     catch (error) { throw new Error(error.message === 'source-timeout' ? 'source-timeout' : 'source-error'); }
   } };
 }

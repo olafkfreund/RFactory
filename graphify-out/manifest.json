@@ -156,8 +156,8 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797078728.755541,
-    "seen": 1797079051.8485582,
+    "mtime": 1797079138.3501687,
+    "seen": 1797079595.4708714,
     "ast_hash": "813be12c91abfae5449f58cf64b85682",
     "semantic_hash": ""
   },
@@ -846,8 +846,8 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797078923.7937224,
-    "seen": 1797079051.8491275,
+    "mtime": 1797079138.3519335,
+    "seen": 1797079595.471417,
     "ast_hash": "ffa51833cf6f63dfc8317c01f1319d2d",
     "semantic_hash": ""
   },
@@ -876,9 +876,9 @@
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797078975.781532,
-    "seen": 1797079051.8491464,
-    "ast_hash": "a15d22999d69dcab153b27e4e671174e",
+    "mtime": 1797079455.0331569,
+    "seen": 1797079595.4714365,
+    "ast_hash": "e24828baa4a3f9c02950b5960b66fb3d",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797078959.3006344,
-    "seen": 1797079051.8491786,
-    "ast_hash": "f126c9fd788c371d37f85e84014e7234",
+    "mtime": 1797079455.0323513,
+    "seen": 1797079595.4714684,
+    "ast_hash": "be27699639810fd8cd3091e2dfa63d77",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -3372,9 +3372,9 @@
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
-    "mtime": 1797079022.9022012,
-    "seen": 1797079051.8495154,
-    "ast_hash": "f48e40180360906b0c2f9cdbe27bb0d3",
+    "mtime": 1797079547.9599118,
+    "seen": 1797079595.4718583,
+    "ast_hash": "6428c852ad2b7616793ef544258cda9e",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
@@ -3762,15 +3762,15 @@
     "semantic_hash": ""
   },
   "core/src/sources/local-git.js": {
-    "mtime": 1797078800.4404013,
-    "seen": 1797079051.8485885,
-    "ast_hash": "1371bdb9fbc7f7d95474a5afd285e836",
+    "mtime": 1797079547.9595318,
+    "seen": 1797079595.4708989,
+    "ast_hash": "97cccda5f4242df1e002efa41b924f77",
     "semantic_hash": ""
   },
   "core/test/local-git.test.js": {
-    "mtime": 1797078869.9192443,
-    "seen": 1797079051.8486807,
-    "ast_hash": "8a9dc766e1c359a479c718b8c2850ff1",
+    "mtime": 1797079547.9597294,
+    "seen": 1797079595.470971,
+    "ast_hash": "691f74f25f778fe5f1169faa0f7e1e86",
     "semantic_hash": ""
   },
   "intent/2026-12-12-2-local-git.md": {
@@ -3780,9 +3780,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-2-local-git.md": {
-    "mtime": 1797078606.678341,
-    "seen": 1797079051.8497653,
-    "ast_hash": "3f9e145fedaa60836a29fc6b3cdcedb0",
+    "mtime": 1797079547.960095,
+    "seen": 1797079595.4720993,
+    "ast_hash": "1af832dddcc30ab7b779b4c5f175420e",
     "semantic_hash": ""
   },
   "spec/2026-12-12-2-local-git.md": {

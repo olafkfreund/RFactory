@@ -2240,10 +2240,10 @@ test('local Git listener binds the operator clone and redacts responses and both
   for (const cwd of [repo, other]) {
     fs.mkdirSync(cwd);
     git(cwd, 'init', '-q', '-b', 'main');
-    git(cwd, '-c', 'user.name=fixture', '-c', 'user.email=f@example.test', 'commit', '--allow-empty', '-qm', 'subject-' + secret);
+    git(cwd, '-c', 'user.name=fixture', '-c', 'user.email=f@example.test', 'commit', '--allow-empty', '-qm', 'subject-' + secret + ' in ' + cwd);
     git(cwd, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     git(cwd, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-    git(cwd, 'branch', cwd === repo ? 'branch-' + secret : 'wrong-repository');
+    git(cwd, 'branch', cwd === repo ? 'branch-' + secret + cwd : 'wrong-repository');
   }
   const scope = { name: 'local', source: { kind: 'local-git', repo_path: repo }, writes_enabled: false,
     brain: { destination: 'rfactory-host' } };
