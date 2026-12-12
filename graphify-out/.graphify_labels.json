@@ -1,6 +1,5 @@
 {
   "0": "verify lib.sh",
-  "11": "test desktop-ui.test.js",
   "14": "runner runner.test.js",
   "18": "runner runner.js",
   "20": "test server.test.js",

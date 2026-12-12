@@ -91,11 +91,12 @@ function pairingCall(t, config = {}) {
   const link = 'https://teams.microsoft.com/meet/123?p=not-for-the-log';
   const clock = fakeClock();
   const rows = [], speech = [], questions = [], transcriptions = [];
-  const slot = { id: 'slot', ends_at: 500000 };
+  const slot = config.slot ?? { id: 'slot', ends_at: 500000 };
   const record = { append: async (row) => { rows.push(row); await config.append?.(row); } };
   const grants = createGrantManager({ clock, record, roles: { has: () => true },
     schedule: { match: ({ linkHash, projectId }) => linkHash === hashLink(link) && projectId === (config.projectId ?? null) ? slot : null } });
-  const f = setup({ extra: { clock, grants }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
+  const actions = config.actions?.(grants);
+  const f = setup({ extra: { clock, grants, actions }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
     transcriptions.push(pcm); return { text: '' };
   } }, brainTurn: async (...args) => { questions.push(args); return { text: '' }; },
   ttsSay: async (text) => { speech.push(text); return Buffer.from(text); } });
@@ -110,7 +111,7 @@ function pairingCall(t, config = {}) {
     child.output({ type: 'pairing-result', code_id, displayed });
     return requested;
   }
-  return { ...f, request, grants, clock, link, rows, speech, questions, transcriptions };
+  return { ...f, request, grants, actions, clock, link, rows, speech, questions, transcriptions };
 }
 
 test('pairing follows in-call state, clears the bot tile and speaks activation and revoke once', async (t) => {
@@ -1543,6 +1544,9 @@ test('a lookup answer is spoken as at most 3 sentences without markdown; the pag
     assert.equal(spoken(long), 'One is done. Two is open. Three is left.');
     assert.equal(spoken('Only one.'), 'Only one.');
     assert.equal(spoken('A. B? C! D.'), 'A. B? C!');
+    assert.equal(spoken('The title is "Why jobs fail." Two? Three! Four.'), 'The title is "Why jobs fail." Two? Three!');
+    assert.equal(spoken('One.”) Two? Three! Four.'), 'One.”) Two? Three!');
+    assert.equal(spoken('One (queued) today. Two? Three! Four.'), 'One (queued) today. Two? Three!');
   } finally { await f.end(); }
 });
 
@@ -2006,7 +2010,8 @@ test('writes: a project without the default repository takes an action like any 
     await f.heard('a', 'Factory, create a card called Login');
     await speakAll(f);
     assert.equal(actions.requests.length, 1);
-    assert.deepEqual(actions.started, [[1, options]]);
+    assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+    assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
     assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
     await endCall(f);
   } finally { f.restore(); }
@@ -2024,7 +2029,8 @@ test('writes: every project proposes actions, shares, investigations and desktop
         await speakAll(f);
       }
       assert.deepEqual([actions, shares, investigations, desktop].map((m) => m.requests.length), [1, 1, 1, 1]);
-      assert.deepEqual(actions.started, [[1, options]]);
+      assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+      assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
       assert.deepEqual(investigations.started, [[1, options]]);
       assert.equal(shares.started[0][1].binding, options.binding);
       assert.equal(shares.started[0][1].view, options.view);
@@ -2525,3 +2531,296 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   await stopping;
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });
+
+for (const action of ['code_card', 'run_card']) {
+  test('spoken ' + action + ' follows the live call grant', async (t) => {
+    const email = 'approve@example.com';
+    const rows = [], writes = [];
+    const slot = { id: 'slot', ends_at: 500000 };
+    const f = pairingCall(t, { slot, listen: 'platform', actions: (grants) => createActionManager({
+      enabled: true, grants, scope: { writes_enabled: true, elevated_builds_enabled: true },
+      roles: { has: () => true }, redactor: makeRedactor([]),
+      record: { append: async (row) => rows.push(row), unfinished: () => [] },
+      brain: { propose: async () => ({ action, args: { card_key: 'FCT-1' } }) },
+      writer: { apply: async (...args) => { writes.push(args); return { outcome: 'done (started)' }; } },
+      readSource: { snapshot: async () => ({ items: [{ id: 'FCT-1' }] }),
+        getCard: async () => ({ inRepository: true, card: { updated_at: 'today' } }) },
+    }) });
+    await f.actions.recover();
+    await f.manager.start(f.link);
+    const child = f.children[0];
+    t.after(() => child.close());
+    const state = (state) => child.output({ type: 'state', state });
+    state('in-call');
+    child.output({ type: 'pairing-display', ready: true });
+    let turn = 0;
+    const ask = async () => {
+      child.output({ type: 'heard', id: String(++turn), speaker: 'Caller', final: true,
+        text: 'Factory, ' + (action === 'run_card' ? 'run' : 'build') + ' FCT-1' });
+      f.clock.tick(1500);
+      await speakAll(f);
+    };
+    const refused = async () => {
+      const start = f.speech.length;
+      await ask();
+      assert.equal(rows.at(-1).state, 'refused');
+      assert.match(f.speech.slice(start).join(' '), /Needs elevation/);
+      assert.deepEqual(f.actions.list().pending, []);
+    };
+    const pair = async (scope) => {
+      await f.request(email, scope);
+      const { code } = f.messages().findLast(({ type }) => type === 'pairing-code');
+      const result = await f.manager.verifyPairing(email, code);
+      assert.equal(result.status, 200);
+      return result.grant;
+    };
+    await refused();
+    const tests = await pair('tests');
+    await refused();
+    await f.manager.revokeGrant(email, tests.grant_id);
+    const grant = await pair('branch-write');
+    await ask();
+    const [item] = f.actions.list().pending;
+    assert.equal(item?.grant_id, grant.grant_id);
+    assert.equal(Object.hasOwn(item, 'project_id'), false);
+    assert.equal((await f.actions.approve(item.id, email, item.hash)).status, 200);
+    await f.manager.revokeGrant(email, grant.grant_id);
+    await refused();
+    const expiring = await pair('branch-write');
+    f.clock.tick(expiring.expires_at - f.clock.now());
+    await refused();
+    slot.ends_at = f.clock.now() + 500000;
+    await pair('branch-write');
+    state('lobby');
+    state('in-call');
+    await refused();
+    await pair('branch-write');
+    await ask();
+    const [last] = f.actions.list().pending;
+    await endCall(f);
+    assert.equal((await f.actions.approve(last.id, email, last.hash)).status, 403);
+    assert.equal(writes.length, 1);
+    assert.equal(JSON.stringify(rows).includes(f.link), false);
+    for (const { code } of f.messages().filter(({ type }) => type === 'pairing-code')) {
+      assert.equal(JSON.stringify(rows).includes(code), false);
+    }
+  });
+}
+
+const watchRequest = 'Factory, tell me when the tests on FCT-12 finish.';
+const watchResult = (status, card_key = 'FCT-12') => ({ card_key, stage_runs: { test: { status, log: 'private details' } } });
+const verdict = 'The recorded test status for F C T 12 is passed.';
+
+function watchCall(t, { scope = { test_watch_enabled: true }, ...options } = {}) {
+  const f = setup({ listen: 'platform', ...options, extra: { scope, ...options.extra } });
+  t.after(f.restore);
+  async function start(name = 'Alpha') {
+    const binding = name && bindingFor(name, [1]);
+    const reads = [];
+    const view = { ...viewFor('Card'), lookupCard(key, signal) {
+      const pending = Promise.withResolvers();
+      reads.push({ ...pending, key, signal });
+      return pending.promise;
+    } };
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { binding, view });
+    const child = f.children.at(-1);
+    const writes = [];
+    child.stdin.write = (line) => { writes.push(JSON.parse(line)); return true; };
+    const state = (state) => child.output({ type: 'state', state });
+    state('in-call');
+    let id = 0;
+    const request = (text = watchRequest) => f.heard(++id, text);
+    const speech = () => writes.filter(m => m.type === 'speak').map(m => Buffer.from(m.wav, 'base64').toString());
+    const ack = () => child.output({ type: 'spoke', seq: writes.filter(m => m.type === 'speak').at(-1).seq, result: 'done' });
+    return { binding, reads, child, state, request, writes, speech, ack };
+  }
+  const tick = async (ms) => { await flush(); f.clock.tick(ms); await flush(); };
+  return { ...f, start, tick };
+}
+
+for (const project of ['Alpha', 'Beta']) {
+  test(`test watch isolates late reads when the replacement project is ${project}`, async (t) => {
+    const f = watchCall(t);
+    const a = await f.start();
+    await a.request();
+    assert.equal(a.reads.length, 1, 'first scoped read');
+    const stopped = f.manager.stop();
+    assert.ok(a.reads[0].signal.aborted);
+    a.child.close(); await stopped;
+    const b = await f.start(project);
+    await b.request();
+    assert.equal(b.reads.length, 1);
+    a.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual([a.speech(), b.speech()], [[], []]);
+    await b.request();
+    assert.equal(b.reads.length, 1);
+    b.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual([a.speech(), b.speech()], [[], [verdict]]);
+    b.ack(); await f.tick(60000);
+    assert.equal(b.reads.length, 1);
+  });
+}
+
+test('test watch polls from settlement and coalesces duplicate and busy requests', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request(); await c.request(); await c.request(watchRequest.replace('12', '13'));
+  assert.deepEqual(c.speech(), ['Already watching another card.']); c.ack();
+  await f.tick(60000);
+  assert.deepEqual(c.reads.map(r => r.key), ['FCT-12']);
+  c.reads[0].resolve(watchResult('running'));
+  await f.tick(14999); assert.equal(c.reads.length, 1);
+  await f.tick(1); assert.equal(c.reads.length, 2);
+  c.reads[1].reject(new Error('timeout')); await f.tick(15000);
+  c.reads[2].resolve(watchResult(' PASSED ')); await flush();
+  await c.request(); assert.equal(c.reads.length, 3);
+  assert.deepEqual(c.speech(), ['Already watching another card.', verdict]); c.ack();
+  await f.tick(60000); assert.equal(c.reads.length, 3);
+});
+
+for (const error of ['card-out-of-scope', 'source-error: repository-missing']) {
+  test(`test watch retires on established ${error}`, async (t) => {
+    const f = watchCall(t), c = await f.start();
+    await c.request(); c.reads[0].resolve(watchResult('running')); await f.tick(15000);
+    c.reads[1].reject(new Error(error)); await f.tick(60000);
+    assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 2);
+  });
+}
+
+test('test watch handles foreign cards, initial errors and unknown states', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  for (const reject of [true, false]) {
+    await c.request();
+    const read = c.reads.at(-1);
+    if (reject) read.reject(new Error('private details'));
+    else read.resolve(watchResult('failed', 'FCT-13'));
+    await flush(); assert.equal(c.speech().at(-1), 'The test status is unavailable.'); c.ack(); await flush();
+  }
+  await c.request();
+  for (const status of [undefined, 'almost done']) {
+    c.reads.at(-1).resolve(watchResult(status)); await f.tick(15000);
+    assert.equal(c.speech().length, 2);
+  }
+  c.reads.at(-1).resolve(watchResult(' Done ')); await flush();
+  assert.equal(c.speech().at(-1), 'The recorded test status for F C T 12 is done.'); c.ack();
+  for (const status of ['failed', 'error', 'failure']) {
+    await flush(); await c.request();
+    c.reads.at(-1).resolve(watchResult(status)); await flush();
+    assert.equal(c.speech().at(-1), `The recorded test status for F C T 12 is ${status}.`); c.ack();
+  }
+});
+
+test('test watch releases its slot after a changed binding or child exit', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request(); c.binding.projectId = 'other';
+  c.reads[0].resolve(watchResult('passed')); await f.tick(60000);
+  assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 1);
+  c.binding.projectId = 'alpha'; await c.request();
+  c.child.close(); assert.ok(c.reads[1].signal.aborted);
+  c.reads[1].resolve(watchResult('passed')); await f.tick(60000);
+  assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 2);
+});
+
+test('test watch closes intake before scanning the rest of the leave caption', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request('Factory, leave. ' + watchRequest); await c.request();
+  assert.deepEqual(c.speech(), ['Leaving now.']); assert.equal(c.reads.length, 0); c.ack();
+});
+
+test('test watch rejects a caption from the previous presence', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  c.child.output({ type: 'heard', id: 1, text: watchRequest, speaker: 'Owner' });
+  c.child.output({ type: 'heard', id: 'self', text: watchRequest, speaker: 'Factory (AI)' });
+  c.state('lobby'); c.state('in-call'); await f.tick(1500);
+  assert.equal(c.reads.length, 0);
+  await f.heard(1, watchRequest);
+  await f.heard(1, watchRequest.replace('12', '13'));
+  await f.heard('self', watchRequest, 'Owner');
+  assert.equal(c.reads.length, 0);
+  await f.heard(2, watchRequest);
+  assert.deepEqual(c.reads.map(read => read.key), ['FCT-12']);
+});
+
+test('a reused caption ID after re-entry dispatches leave and suppresses the stale watch', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('reused', 'The tests are running.');
+  c.state('lobby');
+  c.state('in-call');
+  await f.heard('reused', watchRequest + ' Factory, leave.');
+  assert.equal(c.reads.length, 0);
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  c.ack();
+});
+
+test('replayed leave caption preserves the farewell already playing', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('leave', 'Factory, leave.');
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  const writes = c.writes.slice();
+  await f.heard('leave', 'Factory, leave!');
+  await f.heard('leave', 'Factory, please leave.');
+  assert.deepEqual(c.writes, writes);
+  c.ack();
+});
+
+test('test watch binding mismatch cancels playback before acknowledgement', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request();
+  c.reads[0].resolve(watchResult('passed')); await flush();
+  assert.deepEqual(c.speech(), [verdict]);
+  c.binding.projectId = 'other';
+  await c.request();
+  assert.deepEqual(c.writes.map(msg => msg.type), ['speak', 'cancel']);
+  assert.equal(c.reads.length, 1);
+  c.ack();
+  c.binding.projectId = 'alpha';
+  await c.request(); assert.equal(c.reads.length, 2);
+});
+
+test('test watch rejects audio transcribed after re-entry', async (t) => {
+  const pending = deferred();
+  const f = watchCall(t, { listen: 'audio', stt: { transcribe: () => pending.promise } }), c = await f.start();
+  c.child.output(audio(1)); await flush(); c.state('lobby'); c.state('in-call');
+  pending.resolve({ text: watchRequest }); await f.tick(1000); assert.equal(c.reads.length, 0);
+  c.child.output(audio(2)); await f.tick(1000); assert.equal(c.reads.length, 1);
+});
+
+for (const event of ['stop', 'lobby']) {
+  test(`test watch cancels unacknowledged child playback synchronously on ${event}`, async (t) => {
+    const hold = deferred();
+    const actions = { subscribe() {}, startCall() {}, endCall: () => hold.promise };
+    const f = watchCall(t, { extra: { actions } }), c = await f.start();
+    await c.request(); c.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual(c.speech(), [verdict]);
+    const stopping = event === 'stop' ? f.manager.stop() : c.state('lobby');
+    assert.deepEqual(c.writes.map(m => m.type), ['speak', 'cancel']);
+    hold.resolve(); c.ack(); c.child.close(); await stopping;
+  });
+}
+
+for (const delay of ['synthesis', 'queue']) {
+  test(`test watch suppresses stale speech delayed by ${delay}`, async (t) => {
+    const hold = deferred();
+    const f = watchCall(t, { ttsSay: text => delay === 'synthesis' ? hold.promise : Buffer.from(text) });
+    const c = await f.start();
+    if (delay === 'queue') await c.request('Factory, what is blocked?');
+    await c.request(); c.reads[0].resolve(watchResult('passed')); await flush();
+    const before = c.speech();
+    c.state('lobby'); c.state('in-call');
+    if (delay === 'queue') c.ack();
+    else hold.resolve(Buffer.from(verdict));
+    await flush(); assert.deepEqual(c.speech(), before);
+  });
+}
+
+for (const scope of [{}, { test_watch_enabled: false }, { test_watch_enabled: true }]) {
+  test(`test watch skips reads with switch ${scope.test_watch_enabled} and binding ${!scope.test_watch_enabled}`, async (t) => {
+    let questions = 0, polls = 0;
+    const f = watchCall(t, { scope, brainTurn: async () => { questions++; return { text: 'Answer.' }; } });
+    const schedule = f.clock.setTimeout;
+    f.clock.setTimeout = (fn, delay) => { if (delay === 15000) polls++; return schedule(fn, delay); };
+    const c = await f.start(scope.test_watch_enabled ? null : 'Alpha');
+    await c.request(); await f.tick(60000);
+    if (!scope.test_watch_enabled) assert.equal(questions, 1);
+    assert.equal(c.reads.length, 0); assert.equal(polls, 0);
+  });
+}

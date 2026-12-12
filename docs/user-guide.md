@@ -106,6 +106,8 @@ Say “Hey Factory, stop” or click **Leave** on the project page. When asked b
 
 Every `approver` and `admin` must also be listed as a `member`.
 
+When elevated builds are enabled for a deployment, `code_card` and `run_card` require an active `branch-write` grant; without one, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card`, and card edits do not require a `branch-write` grant. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches, but cannot cancel a build already accepted by CFactory.
+
 ## Platforms and listening modes
 
 | Platform | Listening mode | Code status | Live verification status |

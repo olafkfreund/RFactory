@@ -239,6 +239,27 @@ test('investigations_enabled needs both switches and writes; the env alone canno
   } finally { f.cleanup(); }
 });
 
+test('elevated_builds_enabled needs both switches and writes; the env alone cannot turn elevated-builds on', () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), f.scope); // absent means off
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => f.load(), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-need-writes/);
+    f.scope.writes_enabled = true;
+    f.scope.source.write_key_file = f.keyFile;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), f.scope);
+    f.scope.elevated_builds_enabled = false;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = 'yes';
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /elevated-builds-enabled/);
+  } finally { f.cleanup(); }
+});
+
 test('notes_enabled needs the env and a Claude brain; the env alone cannot turn notes on', () => {
   const f = fixture();
   try {
@@ -380,6 +401,9 @@ test('GitHub token_file loads into secrets and extras after checking the file', 
     const absentSecrets = [], absentExtras = {};
     assert.deepEqual(load(absentSecrets, absentExtras), f.scope);
     assert.deepEqual([absentSecrets, absentExtras], [[], {}]);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => load(), /invalid-scope/);
+    delete f.scope.elevated_builds_enabled;
     f.scope.writes_enabled = true;
     fs.writeFileSync(file, JSON.stringify(f.scope));
     assert.throws(() => loadScope(file, { RFACTORY_WRITES: 'on' }), /invalid-scope/);
@@ -427,7 +451,7 @@ test('Jira scope validates fields, reads a 0600 token and redacts both credentia
     }
 
     const off = { ...scope };
-    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'notes']) {
+    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'elevated_builds', 'notes']) {
       const field = flag + '_enabled';
       const enabled = { ...scope, [field]: true };
       fails('invalid-scope', enabled);
@@ -652,6 +676,24 @@ test('the README Jira scope file loads', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the README GitLab scope file loads', () => {
+  const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
+  const blocks = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => JSON.parse(m[1]));
+  const scope = blocks.find((b) => b.source?.kind === 'gitlab');
+  assert.ok(scope, 'expected a GitLab JSON block in README.md');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-gitlab-scope-'));
+  try {
+    const tokenFile = path.join(dir, 'gitlab-token');
+    fs.writeFileSync(tokenFile, 'glpat-synthetic-readme-token\n', { mode: 0o600 });
+    scope.source.token_file = tokenFile;
+    const file = path.join(dir, 'scope.json');
+    fs.writeFileSync(file, JSON.stringify(scope));
+    const extras = {};
+    assert.deepEqual(loadScope(file, {}, [], extras), scope);
+    assert.equal(extras.gitlabToken, 'glpat-synthetic-readme-token');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('Factory projects validate their Jira binding and keep credentials out of project data', () => {
   const f = fixture();
   const file = path.join(path.dirname(f.keyFile), 'scope.json');
@@ -699,4 +741,100 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     f.scope.meeting_workspaces = bad;
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
+});
+
+test('GitLab scope binds a project and registers its token only in secrets and extras', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const token = 'synthetic-gitlab-token';
+  fs.writeFileSync(f.keyFile, token + '\n');
+  f.scope.source = source;
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual(secrets, [token]);
+  assert.deepEqual(extras, { gitlabToken: token });
+  source.project = 'group/sub.group/project_2';
+  source.status_label_prefix = 'status::';
+  f.scope.mapping = { labels: { 'status::review': 'in_progress' } };
+  assert.deepEqual(f.load(), f.scope);
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const project of ['group', '.', '../repo', 'group/..', 'a.git/b', 'a/b.atom', 'a//b', 'a/b%2fc',
+    Array(21).fill('a').join('/'), 'a/' + 'b'.repeat(254), null]) {
+    f.scope.source = { ...source, project };
+    fails('invalid-scope');
+  }
+  for (const override of [{ base_url: 'https://example.org' }, { token: 'inline' }, { token_file: 'relative' },
+    ...['', null, 'a'.repeat(41), 'status\n'].map((status_label_prefix) => ({ status_label_prefix }))]) {
+    f.scope.source = { ...source, ...override };
+    fails('invalid-scope');
+  }
+  f.scope.source = { ...source, token: 'glpat-' + 'a'.repeat(20) };
+  fails('scope-credential');
+  f.scope.source = source;
+  for (const mapping of [null, [], { extra: {} }, { labels: null }, { labels: [] }, { labels: { foo: 'invalid' } }]) {
+    f.scope.mapping = mapping;
+    fails('invalid-scope');
+  }
+  delete f.scope.mapping;
+  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'notes_enabled', 'investigations_enabled']) {
+    f.scope[field] = true;
+    fails('invalid-scope');
+    f.scope[field] = false;
+    assert.deepEqual(f.load(), f.scope);
+  }
+  for (const [field, value, message] of [
+    ['projects', { allow: [{ id: 'repo:1' }] }, 'invalid-projects'],
+    ['agents', [], 'invalid-agents'],
+    ['meeting_workspaces', { origin: 'https://factory.example', members: {} }, 'invalid-meeting-workspaces'],
+  ]) {
+    f.scope[field] = value;
+    fails(message);
+    delete f.scope[field];
+  }
+});
+
+test('GitLab rejects missing, nonregular, incorrectly permissioned or malformed token files', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = f.scope.source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const mode of [0o640, 0o644, 0o4600]) {
+    fs.chmodSync(f.keyFile, mode);
+    fails('gitlab-token-file-mode');
+  }
+  fs.chmodSync(f.keyFile, 0o600);
+  for (const content of ['1234567', 'whitespace inside']) {
+    fs.writeFileSync(f.keyFile, content);
+    fails('invalid-gitlab-token');
+  }
+  source.token_file = path.dirname(f.keyFile);
+  fails('gitlab-token-file-mode');
+  source.token_file = f.keyFile + '-fifo';
+  fails('gitlab-token-file');
+  require('node:child_process').execFileSync('mkfifo', ['-m', '600', source.token_file]);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === source.token_file && !(flags & fs.constants.O_NONBLOCK)) throw new Error('blocking FIFO open');
+    return open(file, flags, ...args);
+  });
+  fails('gitlab-token-file-mode');
+});
+
+test('test watches require an enabled CFactory project scope', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.load().test_watch_enabled, undefined);
+    f.scope.test_watch_enabled = false;
+    assert.equal(f.load().test_watch_enabled, false);
+    for (const value of [null, 1, 'true', true]) {
+      f.scope.test_watch_enabled = value;
+      assert.throws(() => f.load(), /test-watch-enabled/);
+    }
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.lookups_enabled = false;
+    assert.deepEqual(f.load(), f.scope);
+    f.scope.source.kind = 'github';
+    assert.throws(() => f.load(), /test-watch-enabled/);
+  } finally { f.cleanup(); }
 });

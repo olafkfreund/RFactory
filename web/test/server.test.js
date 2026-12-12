@@ -1860,3 +1860,202 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });
+
+const gitlabToken = 'synthetic-web-gitlab-token';
+const gitlabScope = (token_file) => ({
+  name: 'gitlab-team', source: { kind: 'gitlab', project: 'team/project', token_file },
+  brain: { destination: 'rfactory-host' }, writes_enabled: false,
+});
+
+test('GitLab standup binds the project and redacts the full reply for complete, truncated and empty reads', async (t) => {
+  const item = { kind: 'merge_request', id: 'team/project!1', title: SECRET, state: 'unknown',
+    source_state: SECRET, evidence: [SECRET] };
+  const clean = { ...item, title: '[redacted]', source_state: '[redacted]', evidence: ['[redacted]'] };
+  const scope = gitlabScope();
+  scope.source.project = 'team/' + SECRET;
+  let raw;
+  const source = { kind: 'gitlab', snapshot: async (...args) => { assert.deepEqual(args, []); return raw; } };
+  const get = await start(t, { source, scope, redactor: makeRedactor([SECRET]) });
+  const empty = ' No issues or merge requests were returned. If you expected items, check that the GitLab token has read_api access to the project.';
+  const cut = ' The project has more items than were read.';
+  for (const [items, truncated, suffix] of [[[item], false, ''], [[item], true, cut], [[], false, empty], [[], true, cut]]) {
+    raw = { items, truncated, fetched_at: 'F', newest_update: items.length ? 'N' : null };
+    const r = await get('/api/standup?project=elsewhere', { method: 'POST', body: '{"project":"elsewhere"}' });
+    assert.equal(r.status, 200);
+    const unknown = items.length ? [clean] : [];
+    assert.deepEqual(await r.json(), {
+      ...raw, items: unknown, unknown, counts: { done: 0, in_progress: 0, blocked: 0, left: 0, unknown: items.length },
+      summary: `GitLab project team/[redacted]: 0 done, 0 in progress, 0 blocked, 0 left, ${items.length} unknown.` + suffix,
+      destination: 'the server', summary_error: null,
+    });
+  }
+});
+
+test('GitLab standup maps failures to fixed 502 replies', async (t) => {
+  let message;
+  const source = { kind: 'gitlab', snapshot: async () => { throw new Error(message); } };
+  const get = await start(t, { source, scope: gitlabScope() });
+  for (const [failure, code] of [['gitlab-http-401', 'source-auth'], ['gitlab-http-403', 'source-auth'],
+    ['source-timeout', 'source-timeout'], ['gitlab-http-429', 'source-error'], ['gitlab-paging', 'source-error']]) {
+    message = failure;
+    const r = await get('/api/standup', { method: 'POST' });
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: code });
+  }
+});
+
+test('GitLab allowlist isolates Factory dependencies and checks membership first', async (t) => {
+  const forbidden = new Proxy({}, { get: (_obj, key) => assert.fail('unexpected dependency read: ' + String(key)) });
+  const source = { kind: 'gitlab', snapshot: () => assert.fail('unexpected snapshot') };
+  const server = createApp({ source, scope: gitlabScope(), roles: rolesFor(ME), call: forbidden, actions: forbidden,
+    shares: forbidden, investigations: forbidden, notes: forbidden, desktop: forbidden, meetings: forbidden });
+  assert.equal(server.listenerCount('upgrade'), 0);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  for (const [url, method = 'GET'] of [['/api/review'], ['/api/actions'], ['/api/actions/1/approve', 'POST'],
+    ['/api/shares'], ['/api/investigations'], ['/api/notes'], ['/api/meetings'], ['/api/call', 'POST'], ['/api/call/events'],
+    ['/api/projects'], ['/api/profiles'], ['/p/test'], ['/live.js'], ['/desktop.html'], ['/api/nope'],
+    ['/api/standup'], ['/api/config', 'POST'], ['/', 'HEAD']]) {
+    const r = await fetch(base + url, { method, headers: { 'X-Forwarded-Email': ME } });
+    assert.equal(r.status, 404, method + ' ' + url);
+    if (method !== 'HEAD') assert.deepEqual(await r.json(), { error: 'not-found' });
+  }
+  for (const url of ['/', '/app.js', '/api/config']) {
+    assert.equal((await fetch(base + url, { headers: { 'X-Forwarded-Email': ME } })).status, 200);
+  }
+  assert.equal((await fetch(base + '/api/nope')).status, 401);
+  assert.equal((await fetch(base + '/api/nope', { headers: { 'X-Forwarded-Email': 'other@example.com' } })).status, 403);
+});
+
+test('refuseGitlabEnv checks credential names regardless of case, order or value', () => {
+  const { refuseGitlabEnv } = require('../server.js');
+  for (const name of ['GITLAB_TOKEN', 'key_gitLab', 'RFACTORY_GITLAB_PASSWORD', 'secret_gitlab', 'Gl_ToKeN']) {
+    assert.throws(() => refuseGitlabEnv({ [name]: '' }), { message: 'key-in-environment' });
+  }
+  assert.doesNotThrow(() => refuseGitlabEnv({ GITLAB_PROJECT: 'team/project', GL_TOKEN_FILE: '/path' }));
+});
+
+test('composeStandalone refuses Factory features and missing GitLab tokens before creating the source', async () => {
+  const { composeStandalone } = require('../server.js');
+  const scope = gitlabScope();
+  const source = { kind: 'gitlab' };
+  const options = { scope, token: gitlabToken, env: {}, createSource: () => assert.fail('unexpected source') };
+  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'investigations_enabled', 'notes_enabled',
+    'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['RFACTORY_CALLS', 'RFACTORY_DESKTOP']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '1' } }), { message: 'unsupported-scope' });
+  }
+  await assert.rejects(composeStandalone({ ...options, token: '' }), { message: 'gitlab-token-missing' });
+  assert.equal(await composeStandalone({ ...options, createSource: args => {
+    assert.deepEqual(args, { scope, token: gitlabToken });
+    return source;
+  } }), source);
+});
+
+test('main starts GitLab on loopback with only scope and roles, deferring reads until member standup', async (t) => {
+  const { main } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-gitlab-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tokenFile = path.join(dir, 'token');
+  const scopeFile = path.join(dir, 'scope.json');
+  fs.writeFileSync(tokenFile, gitlabToken, { mode: 0o600 });
+  fs.writeFileSync(scopeFile, JSON.stringify(gitlabScope(tokenFile)));
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const saved = process.env;
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  try {
+    process.env = { RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port), GL_TOKEN: gitlabToken };
+    await assert.rejects(main(), { message: 'key-in-environment' });
+    delete process.env.GL_TOKEN;
+    globalThis.fetch = async (url, init) => {
+      urls.push([url.href, init.headers['PRIVATE-TOKEN']]);
+      return new Response(null, { status: 403 });
+    };
+    const server = await main();
+    t.after(() => server.close());
+    if (!server.listening) await once(server, 'listening');
+    assert.equal(server.address().address, '127.0.0.1');
+    const base = 'http://127.0.0.1:' + port;
+    const headers = { 'X-Forwarded-Email': ME };
+    assert.deepEqual(await (await realFetch(base + '/api/config', { headers })).json(), { commit: '', projects: false, source: 'gitlab' });
+    assert.equal((await realFetch(base + '/api/standup', { method: 'POST', headers: { 'X-Forwarded-Email': 'x@example.com' } })).status, 403);
+    assert.deepEqual(urls, []);
+    const r = await realFetch(base + '/api/standup', { method: 'POST', headers });
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: 'source-auth' });
+    assert.deepEqual(urls, [['https://gitlab.com/api/v4/projects/team%2Fproject', gitlabToken]]);
+  } finally { process.env = saved; globalThis.fetch = realFetch; }
+});
+
+test('GitLab standup redacts wrapped PATs and preserves ordinary multiline titles', async (t) => {
+  const plain = 'First line\r\n  second line';
+  const items = [plain, 'Review glpat-synthetic.\r\n  abcde_12345 end'].map(title => ({ state: 'unknown', title }));
+  const source = { kind: 'gitlab', snapshot: async () => ({ items }) };
+  const get = await start(t, { source, scope: gitlabScope(), redactor: makeRedactor([]) });
+  const res = await get('/api/standup', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const reply = await res.json();
+  for (const list of [reply.items, reply.unknown]) {
+    assert.deepEqual(list.map(item => item.title), [plain, 'Review [redacted] end']);
+  }
+});
+
+test('composed actions refuse stale build approvals over HTTP', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-build-grant-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write-key');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(16), { mode: 0o600 });
+  let calls = 0;
+  const upstream = http.createServer((_req, res) => { calls++; res.writeHead(503).end(); });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => upstream.close());
+  const scope = { writes_enabled: true, elevated_builds_enabled: true, source: { repository_id: 1,
+    write_key_file: writeKey, mcp_url: 'http://127.0.0.1:' + upstream.address().port } };
+  const redactor = makeRedactor([]), roles = rolesFor(ME, ME);
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  let time = 0;
+  const grants = require('../grants.js').createGrantManager({ roles, record, clock: { now: () => time },
+    schedule: { match: () => ({ id: 'slot', ends_at: time + 1000 }) } });
+  const ctx = { sessionId: 'call', projectId: null, linkHash: 'hash', isLive: () => true, inCall: true };
+  const compose = (grants) => require('../server.js').composeWrites({ scope, redactor, roles, dir, record, grants,
+    source: { getCard: async () => ({ card: {}, inRepository: true }) } });
+  const submit = (actions, action) => actions.submit({ action, args: { card_key: 'AF-1' } }, 'Caller',
+    { generation: 1, snapshotKeys: ['AF-1'] });
+  const disabled = await compose(null);
+  await disabled.actions.startCall(1, { grantCtx: ctx });
+  assert.equal((await submit(disabled.actions, 'code_card')).status, 403);
+  const made = await compose(grants);
+  assert.equal(made.record, record);
+  const { actions } = made;
+  const get = await start(t, { roles, source, actions });
+  for (const mode of ['revoked', 'expired', 'ended']) {
+    await actions.startCall(1, { grantCtx: ctx });
+    const { code } = await grants.requestCode(ME, { ...ctx, scope: 'branch-write' });
+    const { grant } = await grants.verifyCode(ME, { ...ctx, code });
+    const items = [];
+    for (const action of ['code_card', 'run_card']) {
+      const result = await submit(actions, action);
+      assert.equal(result.status, 202);
+      items.push(result.action);
+    }
+    if (mode === 'revoked') await grants.revoke(ME, { grantId: grant.grant_id });
+    if (mode === 'expired') time = grant.expires_at;
+    if (mode === 'ended') { grants.endCall(ctx.sessionId, 'finished'); await actions.endCall(); }
+    for (const item of items) {
+      const res = await get('/api/actions/' + item.id + '/approve', { method: 'POST',
+        headers: { origin: get.base, 'x-rfactory-action': '1' }, body: JSON.stringify({ hash: item.hash }) });
+      assert.equal(res.status, 403);
+      assert.match((await res.json()).text, /Needs elevation/);
+    }
+    assert.equal(calls, 0);
+  }
+});
