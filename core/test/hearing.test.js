@@ -580,3 +580,49 @@ test('K and Kay wake only at sentence boundaries in platform captions', () => {
     assert.deepEqual(addressed, expected, text);
   }
 });
+
+test('test watch recognizes only the enabled whole addressed request', () => {
+  for (const testWatch of [undefined, false, true]) {
+    const out = [];
+    const { heard } = createHearing({ testWatch, onAddressed: ({ kind, key }) => out.push([kind, key]) });
+    const say = (id, text, speaker = 'Owner') => heard({ id, text, speaker, settled: true });
+    say('a', 'Factory, tell me when the tests on FCT-12 finish.');
+    say('a', 'Factory, Tell me when the tests on fct 12 finish!');
+    say('b', 'Factory, Tell me when the tests on fct - 34 finish?');
+    say('c', 'Factory, tell me when the tests on FCT-12 finish and email me');
+    say('d', 'Factory, run the tests on FCT-12');
+    say('e', 'Factory, tell me when the tests on FCT-12 finish.', 'Factory (AI)');
+    say('f', 'tell me when the tests on FCT-12 finish.');
+    assert.deepEqual(out, [testWatch ? ['watch', 'FCT-12'] : ['question', undefined],
+      testWatch ? ['watch', 'FCT-34'] : ['question', undefined], ['question', undefined], ['action', undefined]]);
+  }
+});
+
+test('a partial question can complete one watch in the same caption slot', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ testWatch: true, clock, onAddressed: ({ kind, key }) => out.push([kind, key]) });
+  const edit = (text) => {
+    hearing.heard({ id: 'caption', text, speaker: 'Owner' });
+    clock.tick(1500);
+  };
+  const partial = 'Factory, tell me when the tests on FCT-12';
+  edit(partial);
+  assert.deepEqual(out, [['question', undefined]]);
+  edit(partial + ' finish.');
+  edit(partial + ' finish!');
+  edit(partial.replace('12', '13') + ' finish.');
+  assert.deepEqual(out, [['question', undefined], ['watch', 'FCT-12']]);
+});
+
+test('a pre-call caption can gain ordinary commands after joining with watches enabled', () => {
+  const kinds = [];
+  const hearing = createHearing({ testWatch: true, onAddressed: ({ kind }) => kinds.push(kind) });
+  const edit = (text, origin) => hearing.heard({ id: 'same', speaker: 'Owner', settled: true, text, origin });
+  edit('Before joining.', null);
+  const live = {};
+  edit('Factory, what changed?', live);
+  edit('Factory, move FCT-12 to ready.', live);
+  edit('Factory, tell me when the tests on FCT-12 finish.', live);
+  assert.deepEqual(kinds, ['question', 'action']);
+});
