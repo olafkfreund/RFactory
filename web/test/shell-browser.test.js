@@ -159,7 +159,14 @@ test('project call readiness, live share announcements and keyboard controls at 
       }
       assert.fail('Keyboard could not reach ' + locator);
     };
+    let resumeResolution;
+    const hold = new Promise(resolve => { resumeResolution = resolve; });
+    await page.route('**/api/projects/resolve?slug=alpha', async route => { await hold; await route.continue(); });
+    const resolving = page.waitForRequest(req => new URL(req.url()).pathname === '/api/projects/resolve');
     await page.goto(origin + '/p/alpha', { waitUntil: 'domcontentloaded' });
+    await resolving;
+    try { assert.equal(await page.locator('#call-hearing').textContent(), '', 'no legacy hearing announcement during resolution'); }
+    finally { resumeResolution(); }
     const readiness = page.locator('#call-readiness');
     const progress = page.locator('#share-progress');
     const board = page.locator('#project-board-link');

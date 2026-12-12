@@ -1,7 +1,7 @@
 # Graph Report - 52-call-readiness  (2026-12-12)
 
 ## Corpus Check
-- 456 files · ~781,811 words
+- 456 files · ~782,393 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f7eacf52`
+- Built from commit: `fe701087`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1657,16 +1657,16 @@ Nodes (4): bindingFor(), startWithProviders(), viewFor(), start()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Websock` connect `Websock` to `Cursor`, `rfb.js`, `logging.js`, `loadScope`?**
-  _High betweenness centrality (0.078) - this node is a cross-community bridge._
+  _High betweenness centrality (0.077) - this node is a cross-community bridge._
 - **What connects `@vibeconferencing/calls`, `playwright-core`, `VERIFY_PROBE_IMAGE` to the rest of the system?**
   _41 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.07080200501253132 - nodes in this community are weakly interconnected._
-- **Why does `Display` connect `Display` to `rfb.js`, `failed`?**
+- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `Steps`, `redact.js`, `destination.js`, `core/test/notes.test.js`, `rfactory-standup.js`, `loadScope`, `toModel`, `ref_node_assert`, `lookups.test.js`, `ollama-standup.js`, `cfactory-write.test.js`, `rfactory.test.js`, `cfactory.js`, `desktop.test.js`, `e2e-inventory.js`, `hashLink`, `scope.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `e2e-remove.js`, `test cfactory.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `Design`, `openai-responses.test.js`, `run.js`, `bot run()`, `Steps`, `core/test/actions.test.js`, `server.js`, `Intent: redact credentials that wrap across log lines`, `gateway.test.js`, `Steps`, `scope.js`?**
   _High betweenness centrality (0.045) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0928030303030303 - nodes in this community are weakly interconnected._
-- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `Steps`, `redact.js`, `destination.js`, `core/test/notes.test.js`, `rfactory-standup.js`, `loadScope`, `toModel`, `ref_node_assert`, `lookups.test.js`, `ollama-standup.js`, `cfactory-write.test.js`, `rfactory.test.js`, `cfactory.js`, `desktop.test.js`, `e2e-inventory.js`, `hashLink`, `scope.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `e2e-remove.js`, `test cfactory.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `Design`, `openai-responses.test.js`, `run.js`, `bot run()`, `Steps`, `core/test/actions.test.js`, `server.js`, `Intent: redact credentials that wrap across log lines`, `gateway.test.js`, `Steps`, `scope.js`?**
+- **Why does `Display` connect `Display` to `rfb.js`, `failed`?**
   _High betweenness centrality (0.045) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0603921568627451 - nodes in this community are weakly interconnected._

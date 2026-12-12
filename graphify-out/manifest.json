@@ -828,9 +828,9 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797080083.4791534,
-    "seen": 1797080196.111989,
-    "ast_hash": "2f33efd7f9fa57717431a05981f43057",
+    "mtime": 1797082369.3558671,
+    "seen": 1797082443.8785884,
+    "ast_hash": "3cd3d7054d3d42aa8ca7d006c665ec1b",
     "semantic_hash": ""
   },
   "web/public/desktop.js": {
@@ -846,8 +846,8 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797079697.4218194,
-    "seen": 1797080196.1121352,
+    "mtime": 1797079697.0,
+    "seen": 1797082443.8787618,
     "ast_hash": "43065373f930d87fe122dfae3c80e5d1",
     "semantic_hash": ""
   },
@@ -876,9 +876,9 @@
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797080133.3019636,
-    "seen": 1797080196.1121547,
-    "ast_hash": "15364ae9294cf264dccc34893ed9808a",
+    "mtime": 1797082340.5211198,
+    "seen": 1797082443.878783,
+    "ast_hash": "88d7b455d15bd4b68d4af69d4e0df4ba",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -1338,8 +1338,8 @@
     "semantic_hash": ""
   },
   "web/public/index.html": {
-    "mtime": 1797079768.4948323,
-    "seen": 1797080196.1129363,
+    "mtime": 1797079768.0,
+    "seen": 1797082443.8796122,
     "ast_hash": "cc5b72cc363c8a875bf1ec2c21adede7",
     "semantic_hash": ""
   },
@@ -1398,9 +1398,9 @@
     "semantic_hash": ""
   },
   "web/test/shell-browser.test.js": {
-    "mtime": 1797080095.1635423,
-    "seen": 1797080196.1121933,
-    "ast_hash": "79502ebfd957b9e920d59b8f128b8c9e",
+    "mtime": 1797082340.5213945,
+    "seen": 1797082443.8788254,
+    "ast_hash": "21d41c4408f61bb7174787953db4d097",
     "semantic_hash": ""
   },
   "web/test/stt.test.js": {
@@ -3114,8 +3114,8 @@
     "semantic_hash": ""
   },
   "desktop/verify/callevents.js": {
-    "mtime": 1797079697.422486,
-    "seen": 1797080196.1119013,
+    "mtime": 1797079697.0,
+    "seen": 1797082443.8784742,
     "ast_hash": "9e9c1993845c7ec2264e839aa7f0b335",
     "semantic_hash": ""
   },
@@ -3126,8 +3126,8 @@
     "semantic_hash": ""
   },
   "desktop/verify/readiness.sh": {
-    "mtime": 1797080171.7372332,
-    "seen": 1797080196.1119328,
+    "mtime": 1797080171.0,
+    "seen": 1797082443.8785148,
     "ast_hash": "08c0fb8b9350c3541e9a8eb84d156de8",
     "semantic_hash": ""
   },
@@ -3234,15 +3234,15 @@
     "semantic_hash": ""
   },
   "core/src/rfactory-client.js": {
-    "mtime": 1797079697.4221604,
-    "seen": 1797080196.1115968,
-    "ast_hash": "c35ff0d20351328c86628718bcfb5b61",
+    "mtime": 1797082369.3547893,
+    "seen": 1797082443.8781517,
+    "ast_hash": "3e5705f10cee7c89e55704e33532474d",
     "semantic_hash": ""
   },
   "core/test/rfactory.test.js": {
-    "mtime": 1797080133.301234,
-    "seen": 1797080196.1117353,
-    "ast_hash": "93fb8f970ac10563944a3cb3ac72aefc",
+    "mtime": 1797082340.5195565,
+    "seen": 1797082443.8782835,
+    "ast_hash": "64cd6ba44b3f1c34e8f7f1a396d33ae5",
     "semantic_hash": ""
   },
   "intent/2026-11-26-26-cli-control.md": {
@@ -3768,9 +3768,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-03-52-project-call-readiness.md": {
-    "mtime": 1797079578.515512,
-    "seen": 1797080196.112772,
-    "ast_hash": "aef8fd619b306264aa81ffd0c9741ed8",
+    "mtime": 1797082369.356141,
+    "seen": 1797082443.8794372,
+    "ast_hash": "d1da872f1664082207f48ee4246377e3",
     "semantic_hash": ""
   },
   "spec/2026-12-03-52-project-call-readiness.md": {

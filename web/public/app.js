@@ -1442,7 +1442,8 @@ function wireProjectCall(doc, project) {
     get('call-projects').appendChild(status);
     providerStatuses.set(doc, status);
   }
-  let stream, generation, sequence = 0, state, hearing, notice, ended = '', observed = false, lost = false;
+  let sequence = 0, applied = 0;
+  let stream, generation, state, hearing, notice, ended = '', observed = false, lost = false;
   const readiness = get('call-readiness');
   readiness.hidden = get('share-progress').hidden = false;
   get('call-state').hidden = get('call-hearing').hidden = true;
@@ -1468,7 +1469,10 @@ function wireProjectCall(doc, project) {
     return text + (notice ? ' Call chat notice failed. Ask the host to relay how to address Factory.' : '');
   }
   function close() {
-    stream?.close();
+    if (stream) {
+      stream.close();
+      applied = ++sequence; // In-flight reads belong to the retired stream.
+    }
     stream = generation = state = hearing = notice = undefined;
     const store = shareStoreOf(doc);
     store.items.clear();
@@ -1488,7 +1492,8 @@ function wireProjectCall(doc, project) {
       const r = await fetch(scoped(doc, '/api/call/status'));
       if (!r.ok) throw Error();
       const status = await r.json();
-      if (seq !== sequence) return;
+      if (seq < applied) return;
+      applied = seq;
       if (status.running === true && status.starting === false && status.busy === false && Number.isSafeInteger(status.generation) && status.generation > 0) {
         if (generation === status.generation) return;
         close();
@@ -1507,7 +1512,8 @@ function wireProjectCall(doc, project) {
           : idle ? (ended || (observed ? 'Call ended.' : 'No call running.')) : 'Live status unavailable.');
       }
     } catch {
-      if (seq !== sequence) return;
+      if (seq < applied) return;
+      applied = seq;
       close();
       lost = true;
       announce(readiness, describe());
@@ -1522,8 +1528,7 @@ function wireProjectCall(doc, project) {
       if (es !== stream) return;
       lost = true;
       close();
-      announce(readiness, describe());
-      refresh();
+      announce(readiness, describe()); // The next poll retries the connection.
     };
     es.onmessage = (m) => {
       if (es !== stream) return;
@@ -1570,8 +1575,13 @@ function wireProjectCall(doc, project) {
       const r = await fetch('/api/call', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) {
         const code = String((await r.json()).error);
-        error.textContent = code.startsWith('project-') ? UNAVAILABLE
-          : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : guidance(code);
+        if (method === 'DELETE') {
+          error.textContent = code === 'stale-generation' ? 'The call changed. Review the refreshed status before leaving.'
+            : 'Could not leave the call. Review the refreshed status.';
+        } else {
+          error.textContent = code.startsWith('project-') ? UNAVAILABLE
+            : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : guidance(code);
+        }
       }
     } catch { error.textContent = 'Failed: network'; }
     await refresh();
@@ -1654,7 +1664,7 @@ if (typeof document !== 'undefined') {
     if (!value) return;
     renderFooter(document, value.commit);
     document.getElementById('call-listen').value = value.listen || 'auto';
-    if (!value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
+    if (value.projects === false && !value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
   });
   openPage(document, window.location, config);
 }

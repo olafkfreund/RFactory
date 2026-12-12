@@ -102,7 +102,8 @@ Revert the server, page, affected clients, runbook and tests together to restore
 
 ## Deviations
 
-None yet.
+- Following diff review, a lost SSE connection retires its controls immediately and waits for the next five-second status poll to reconnect. A slow poll can apply until a newer result applies or its stream retires.
+- CLI Leave requires the scoped running flags and a valid generation. It also accepts the legacy running response when its explicit project ID matches the request.
 
 ## Evidence
 

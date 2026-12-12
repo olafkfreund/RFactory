@@ -234,7 +234,10 @@ function createClient(target, session) {
         id = await projectId(name);
         status = await request('api/call/status', { query: { project: id } });
       }
-      if (status.running !== true || (Object.hasOwn(status, 'project') && status.project?.id !== id)) {
+      const matchingScope = Object.hasOwn(status, 'project')
+        ? status.project?.id === id && (!Object.hasOwn(status, 'busy') || status.busy === false)
+        : status.busy === false;
+      if (status.running !== true || status.starting !== false || !matchingScope) {
         throw failure(4, 'There is no running call for this project.');
       }
       if (!Number.isSafeInteger(status.generation) || status.generation < 1) throw failure(1, 'Invalid call generation.');

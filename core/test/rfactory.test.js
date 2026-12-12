@@ -522,7 +522,7 @@ test('leave refuses a foreign legacy generation and preserves authentication fai
   await signedIn();
   for (const [reply, exit] of [
     [[200, { running: true, generation: 7, project: { id: OTHER } }], 4],
-    [[200, { running: true, generation: 0 }], 1],
+    [[200, { running: true, starting: false, busy: false, generation: 0 }], 1],
     [[403, { error: 'forbidden' }], 3],
     [[401, {}], 3],
   ]) {
@@ -531,4 +531,21 @@ test('leave refuses a foreign legacy generation and preserves authentication fai
     await run(['leave', '--project', PROJECT], exit);
     assert.deepEqual(world.requests.slice(before).map(r => r.path), ['/api/config', '/api/call/status?project=' + PROJECT]);
   }
+});
+
+test('leave requires scoped slot flags or an explicitly matching legacy identity', async t => {
+  const { run, signedIn, world } = await app(t);
+  await signedIn();
+  world.project = { id: PROJECT, name: 'Alpha' };
+  const generation = world.generation;
+  const base = { running: true, starting: false, generation };
+  for (const status of [base, { running: true, busy: false, generation }, { ...base, busy: true },
+    { ...base, starting: true, busy: false }, { ...base, busy: false, project: { id: OTHER } }]) {
+    world.statusReply = [200, status];
+    await run(['leave', '--project', PROJECT], 4);
+    assert.equal(world.requests.some(r => r.method === 'DELETE'), false);
+  }
+  world.statusReply = [200, { ...base, project: { id: PROJECT } }];
+  await run(['leave', '--project', PROJECT]);
+  assert.deepEqual(world.stops, ['requested']);
 });

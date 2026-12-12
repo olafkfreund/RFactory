@@ -1686,7 +1686,7 @@ test('share replay retains a historical failure alongside pending B in either li
     assert.equal(text().includes('Board share failed'), failureLast);
     a.onerror();
     assert.match(p.byId['call-readiness'].textContent, /unavailable/);
-    await settle();
+    await p.poll();
     const b = p.streams[1];
     share(b, 'A', 'failed');
     share(b, 'B', 'proposed', { hash: 'h' });
@@ -1767,4 +1767,56 @@ test('scoped approver decisions use the latest hash and members retain Stop only
     await stop.listeners.click();
     assert.deepEqual(p.requests.at(-1), ['POST', '/api/shares/stop?project=id-a', { id: 's' }]);
   }
+});
+
+test('a status response slower than the polling interval still enables Join', async t => {
+  const p = await projectPage(t, '/p/alpha', { status: { running: false, starting: true, busy: false } });
+  let releaseFirst, releaseSecond;
+  p.status = new Promise(resolve => { releaseFirst = resolve; });
+  const first = p.poll();
+  await settle();
+  p.status = new Promise(resolve => { releaseSecond = resolve; });
+  const second = p.poll();
+  await settle();
+  const idle = { running: false, starting: false, busy: false };
+  releaseFirst(idle);
+  await first;
+  assert.equal(p.byId['call-join'].disabled, false);
+  releaseSecond(idle);
+  await second;
+});
+
+test('SSE loss retires controls and attempts reconnection only on a poll tick', async t => {
+  const running = { running: true, starting: false, busy: false, generation: 7 };
+  const p = await projectPage(t, '/p/alpha', { status: running });
+  for (let i = 0; i < 3; i++) {
+    const stream = p.streams[i];
+    stream.send({ type: 'replay-complete' });
+    assert.equal(p.byId['call-leave'].disabled, false);
+    let release;
+    p.status = new Promise(resolve => { release = resolve; });
+    const pending = p.poll();
+    await settle();
+    const before = p.urls().filter(url => url.startsWith('/api/call/status')).length;
+    p.status = running;
+    stream.onerror();
+    assert.equal(stream.closed, true);
+    assert.equal(p.byId['call-leave'].disabled, true);
+    release(running);
+    await pending;
+    assert.equal(p.urls().filter(url => url.startsWith('/api/call/status')).length, before);
+    assert.equal(p.streams.length, i + 1);
+    await p.poll();
+    assert.equal(p.streams.length, i + 2);
+  }
+});
+
+test('stale Leave explains the changed call and refreshes its generation', async t => {
+  const status = { running: true, starting: false, busy: false, generation: 7 };
+  const p = await projectPage(t, '/p/alpha', { status, routes: { call: [409, { error: 'stale-generation' }] } });
+  p.streams[0].send({ type: 'replay-complete' });
+  p.status = { ...status, generation: 8 };
+  await p.click('call-leave');
+  assert.match(p.byId['call-error'].textContent, /call changed.*review.*status/i);
+  assert.equal(p.streams.at(-1).url, '/api/call/events?project=id-a&generation=8');
 });
