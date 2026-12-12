@@ -55,6 +55,23 @@ test('targeted pending investigation stop records the member and interface', asy
   assert.equal(f.calls.length, 0);
 });
 
+test('investigation rejection checks the deadline while the proposal append is delayed', async () => {
+  const gate = deferred();
+  const f = setup({ append: (row) => row.state === 'proposed' && gate.promise });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const request = f.manager.request('why tests fail', 'Caller');
+  await until(() => f.manager.list().pending.length === 1);
+  const [proposal] = f.manager.list().pending;
+  f.clock.advance(Date.parse(proposal.expires_at) - f.clock.now());
+  const rejection = f.manager.reject(proposal.id, 'owner@example.com', proposal.hash, 'cli');
+  gate.resolve();
+  await request;
+  assert.equal((await rejection).status, 409);
+  assert.ok(f.entries.some((row) => row.id === proposal.id && row.state === 'expired'));
+  assert.ok(!f.entries.some((row) => row.state === 'rejected'));
+});
+
 test('a rejected investigation waits for the decision append and reports a failed write', async () => {
   const gate = deferred(); let row;
   const f = setup({ append: (item) => { if (item.state === 'rejected') { row = item; return gate.promise; } } });

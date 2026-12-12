@@ -92,6 +92,42 @@ test('legacy stop closes the live share while pending stop audit is blocked', as
   assert.equal(f.calls.filter(([effect]) => effect === 'stopShare').length, 1);
 });
 
+test('legacy page stop expires the replacement while the active viewer is already closing', async () => {
+  const gate = deferred();
+  const f = setup({ closeView: () => gate.promise });
+  const active = await ready(f);
+  await approve(f, active);
+  await until(() => f.entries.at(-1).state === 'running');
+  const replacement = await proposed(f);
+  const closing = f.manager.close(active.id);
+  await until(() => f.calls.some(([effect]) => effect === 'closeView'));
+  const stopping = f.manager.stop('member@example.com');
+  gate.resolve('closed');
+  await closing;
+  assert.equal((await stopping).status, 200);
+  assert.deepEqual(f.manager.list(true).pending, []);
+  const row = f.entries.find((r) => r.id === replacement.id && r.state === 'expired');
+  assert.deepEqual([row.decision, row.source, row.stopped_by], ['stop', 'page', 'member@example.com']);
+  assert.equal(f.calls.filter(([effect]) => effect === 'closeView').length, 1);
+});
+
+test('share rejection checks the deadline while the proposal append is delayed', async () => {
+  const gate = deferred();
+  const f = setup({ append: (row) => row.state === 'proposed' && gate.promise });
+  await f.manager.recover();
+  await f.manager.startCall(1, { desktop: f.desktop });
+  const request = f.manager.request('show board', 'Caller');
+  await until(() => f.manager.list().pending.length === 1);
+  const [proposal] = f.manager.list().pending;
+  f.clock.advance(Date.parse(proposal.expires_at) - f.clock.now());
+  const rejection = f.manager.reject(proposal.id, 'owner@example.com', proposal.hash, 'cli');
+  gate.resolve();
+  await request;
+  assert.equal((await rejection).status, 409);
+  assert.ok(f.entries.some((row) => row.id === proposal.id && row.state === 'expired'));
+  assert.ok(!f.entries.some((row) => row.state === 'rejected'));
+});
+
 test('share rejection records the source and claims the proposal during append', async () => {
   const gate = deferred();
   const f = setup({ append: (row) => row.state === 'rejected' && gate.promise });

@@ -969,6 +969,22 @@ test('a signed device decision without Origin reaches the bound action as cli', 
   assert.deepEqual(actions.calls, [['approve', 'x', ME, 'h', 'cli']]);
 });
 
+for (const cliApprovals of ['0', '1']) {
+  test(`page decision refuses Authorization with CLI approvals ${cliApprovals}`, async (t) => {
+    const { publicKey, sign } = await deviceFixture();
+    const actions = fakeActions();
+    actions.list = () => ({ pending: entriesOf() });
+    const { get } = await projectApp(t, { roles: rolesFor(ME, ME), actions, cliApprovals, cliDecisionKey: publicKey });
+    const headers = { origin: get.base, 'x-rfactory-action': '1', 'content-type': 'application/json' };
+    const post = (extra) => get(`/api/actions/x/approve?project=${ALPHA}`, {
+      ...posting({ hash: 'h' }), headers: { ...headers, ...extra } });
+    assert.equal((await post({ authorization: 'Bearer ' + await sign() })).status, 403);
+    assert.deepEqual(actions.calls, []);
+    assert.equal((await post({})).status, 200);
+    assert.deepEqual(actions.calls, [['approve', 'x', ME, 'h', 'page']]);
+  });
+}
+
 test('CLI decision refusals never reach a manager', async (t) => {
   const { publicKey, sign } = await deviceFixture();
   const member = 'member@example.com', admin = 'admin@example.com';

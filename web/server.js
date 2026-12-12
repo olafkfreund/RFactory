@@ -376,7 +376,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       const handle = async () => {
         let source;
         if (req.headers.origin !== undefined) {
-          if (!sameOrigin(req) || !/^https?:\/\//.test(req.headers.origin)
+          if (req.headers.authorization !== undefined || !sameOrigin(req) || !/^https?:\/\//.test(req.headers.origin)
               || new URL(req.headers.origin).origin !== req.headers.origin) return forbidden();
           source = 'page';
         } else {

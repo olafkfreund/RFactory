@@ -443,6 +443,10 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This investigation is no longer pending.');
+    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation) {
+      await expire(entry);
+      return reply(409, 'This investigation has expired.');
+    }
     pending = undefined; clear(entry.proposalTimer);
     entry.finished = true;
     try { await write(entry, 'rejected', { rejected_by: email.trim().toLowerCase(), decision: 'reject', source }); }

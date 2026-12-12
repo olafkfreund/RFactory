@@ -235,6 +235,10 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     if (!approvers.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This share is no longer pending.');
+    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation) {
+      await expire(entry);
+      return reply(409, 'This share has expired.');
+    }
     pending = undefined;
     clearTimer(entry.proposalTimer);
     try { await write(entry, 'rejected', { rejected_by: email.trim().toLowerCase(), decision: 'reject', source }); }
@@ -272,12 +276,17 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     const named = (entry) => entry && (id === undefined || entry.payload.id === id);
     if (id !== undefined && !named(pending) && !named(active)) return reply(409, 'This share is no longer active.');
     const target = named(active) ? active : undefined;
-    if (target?.stopPromise || target?.state === 'stopping') return reply(409, 'The share is already stopping.');
+    const alreadyStopping = target?.stopPromise || target?.state === 'stopping';
+    if (alreadyStopping && !named(pending)) return reply(409, 'The share is already stopping.');
     const decision = { decision: 'stop', source, stopped_by: email.trim().toLowerCase() };
     const expiry = named(pending) ? expire(pending, decision).then(() => true, () => false) : true;
+    if (alreadyStopping && !target.stopPromise) {
+      if (!await expiry) return reply(500, 'The stop could not be recorded.');
+      return reply(409, 'The share is already stopping.');
+    }
     const closed = target ? await stopEntry(target, 'manual', false, decision) : true;
     const outcome = closed ? 'Stopped sharing.' : 'The share viewer did not close.';
-    if (!await expiry || (target && !await target.stopRecorded)) return reply(500, outcome + ' The stop could not be recorded.');
+    if (!await expiry || (target && !alreadyStopping && !await target.stopRecorded)) return reply(500, outcome + ' The stop could not be recorded.');
     if (!closed) return reply(500, outcome);
     return reply(200, 'Stopped sharing.');
   }
