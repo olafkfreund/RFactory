@@ -94,7 +94,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (scope.elevated_builds_enabled === true) {
     if (env.RFACTORY_ELEVATED_BUILDS !== 'on') throw new Error('elevated-builds-enabled');
     if (!scope.writes_enabled) throw new Error('elevated-builds-need-writes');
-  } else if (env.RFACTORY_ELEVATED_BUILDS !== undefined && env.RFACTORY_ELEVATED_BUILDS !== 'off') throw new Error('elevated-builds-enabled-env');
+  } else if (env.RFACTORY_ELEVATED_BUILDS && env.RFACTORY_ELEVATED_BUILDS !== 'off') throw new Error('elevated-builds-enabled-env');
   if (Object.hasOwn(scope, 'investigations_enabled') && typeof scope.investigations_enabled !== 'boolean') throw new Error('investigations-enabled');
   if (scope.investigations_enabled === true && env.RFACTORY_INVESTIGATIONS !== 'on') throw new Error('investigations-enabled');
   if (scope.investigations_enabled !== true && env.RFACTORY_INVESTIGATIONS && env.RFACTORY_INVESTIGATIONS !== 'off') throw new Error('investigations-enabled-env');

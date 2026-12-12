@@ -30,7 +30,7 @@ function run(env, { writeKey = false, runnerFiles = false, mode = 0o600 } = {}) 
     RFACTORY_CONFIG: cfg, RFACTORY_CLAUDE_HOME: path.join(dir, 'claude'), RFACTORY_ALLOWED_EMAILS: 'a@example.com', ...env } });
   const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n') : [];
   fs.rmSync(dir, { recursive: true });
-  return { status: r.status, out: r.stdout + r.stderr, web: lines.find((l) => l.includes('--name rfactory-web')) || '' };
+  return { lines, status: r.status, out: r.stdout + r.stderr, web: lines.find((l) => l.includes('--name rfactory-web')) || '' };
 }
 
 test('pod.sh forwards approvers and mounts storage for calls with writes off', () => {
@@ -135,5 +135,7 @@ test('pod.sh forwards RFACTORY_ELEVATED_BUILDS and refuses other values', () => 
     assert.match(r.web, new RegExp(`-e RFACTORY_ELEVATED_BUILDS=${value}`));
   }
   assert.doesNotMatch(run({}).web, /RFACTORY_ELEVATED_BUILDS/);
-  assert.equal(run({ RFACTORY_ELEVATED_BUILDS: 'yes' }).status, 2);
+  const invalid = run({ RFACTORY_ELEVATED_BUILDS: 'yes' });
+  assert.equal(invalid.status, 2);
+  assert.deepEqual(invalid.lines, []);
 });

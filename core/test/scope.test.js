@@ -243,6 +243,7 @@ test('elevated_builds_enabled needs both switches and writes; the env alone cann
   const f = fixture();
   try {
     assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), f.scope); // absent means off
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
     assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
     f.scope.elevated_builds_enabled = true;
     assert.throws(() => f.load(), /elevated-builds-enabled/);
@@ -252,6 +253,7 @@ test('elevated_builds_enabled needs both switches and writes; the env alone cann
     f.scope.source.write_key_file = f.keyFile;
     assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), f.scope);
     f.scope.elevated_builds_enabled = false;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
     assert.throws(() => f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
     f.scope.elevated_builds_enabled = 'yes';
     assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /elevated-builds-enabled/);

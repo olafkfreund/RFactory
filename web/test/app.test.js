@@ -1281,8 +1281,8 @@ test('elevated actions: refused code_card/run_card proposals and approvals show 
   fetchMock.mock.mockImplementation(async () => ({
     ok: false,
     status: 403,
-    json: async () => ({ error: detail }),
+    json: async () => ({ text: detail }),
   }));
   await approveBtn.listeners.click();
-  assert.ok(byId['actions-status'].textContent.includes('Needs elevation'));
+  assert.equal(byId['actions-status'].textContent, detail);
 });

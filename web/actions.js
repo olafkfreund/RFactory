@@ -194,8 +194,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       item.id === id && item.hash === hash && item.state === 'expired' && item.detail === NEEDS_ELEVATION))
       return reply(403, NEEDS_ELEVATION);
     if (!entry || entry.hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
-    if (elevationLost(entry)) {
-      await expire(entry, { detail: NEEDS_ELEVATION });
+    const checkBeforeSend = entry.requiresElevation ? () => checkElevation(entry.grantCtx, entry.payload.grant_id) : undefined;
+    const approvalGrant = checkBeforeSend?.();
+    if (approvalGrant && !approvalGrant.ok) {
+      await expire(entry, { reason: approvalGrant.reason, detail: NEEDS_ELEVATION });
       return reply(403, NEEDS_ELEVATION);
     }
     if (!withinLifetime(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
@@ -214,6 +216,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       entry.budget.used -= reserved;
       entry.state = 'failed';
       return reply(500, 'The action could not be recorded.');
+    }
+
+    async function refuseElevation(reason) {
+      entry.budget.used -= reserved;
+      await finish(entry, 'refused', { approved_by: base.approved_by, reason, detail: NEEDS_ELEVATION });
+      emit('action-result', { generation: entry.generation, text: NEEDS_ELEVATION }, entry.generation);
+      return reply(403, NEEDS_ELEVATION);
     }
 
     let state;
@@ -246,12 +255,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         if (!checked.ok || canonical(checked.payload.args) !== canonical(entry.payload.args) ||
             canonical(deriveEffects(entry.payload.action, entry.payload.args, before)) !== canonical(entry.payload.effects)) state = 'refused';
       }
-      if (elevationLost(entry)) {
-        entry.budget.used -= reserved;
-        await finish(entry, 'refused', { approved_by: base.approved_by, detail: NEEDS_ELEVATION });
-        emit('action-result', { generation: entry.generation, text: NEEDS_ELEVATION }, entry.generation);
-        return reply(403, NEEDS_ELEVATION);
-      }
+      const dispatchGrant = checkBeforeSend?.();
+      if (dispatchGrant && !dispatchGrant.ok) return await refuseElevation(dispatchGrant.reason);
       if (!state && !withinLifetime(entry)) state = 'expired';
       if (state) {
         entry.budget.used -= reserved;
@@ -262,8 +267,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         return result;
       }
       let result;
-      try { result = await writer.apply(entry.payload.action, entry.payload.args, before); }
+      try { result = await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
       catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
+      if (checkBeforeSend && result?.outcome === 'refused') return await refuseElevation(result.reason);
       state = FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
       const item = await finish(entry, state, { approved_by: base.approved_by, detail: safe(result?.detail || ''), card: safe(result?.card || null) });

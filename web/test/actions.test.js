@@ -20,7 +20,7 @@ function setup(options = {}) {
   const readSource = { snapshot: async () => ({ items: [{ id: 'FCT-9' }] }),
     getCard: options.getCard || (async () => ({ card, inRepository: true })) };
   const brain = { propose: options.propose || (async () => ({ action: 'move_card', args: { card_key: 'FCT-9', status: 'ready' } })) };
-  const writer = { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
+  const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
     grants: options.grants, scope: { elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind });
@@ -581,12 +581,40 @@ for (const action of ['code_card', 'run_card']) {
       const grant = await f.grant();
       revoke = () => f.grants.revoke(owner, { grantId: grant.grant_id });
       let result = await f.request();
-      if (['approval audit', 'dispatch read'].includes(phase)) result = await approve(f, result.action);
+      if (['approval audit', 'dispatch read'].includes(phase)) {
+        result = await approve(f, result.action);
+        assert.equal(f.entries.at(-1).reason, 'no-grant');
+      }
       assert.deepEqual([result.status, result.text], [403, elevationDetail]);
       assert.deepEqual(f.manager.list(true).pending, []);
       assert.equal(f.calls.length, 0);
     });
   }
+
+  test(action + ' checks the exact grant after connecting and before callTool', async (t) => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'writer-'));
+    t.after(() => fs.rmSync(dir, { recursive: true }));
+    const writeKeyFile = path.join(dir, 'key');
+    fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
+    const connecting = deferred(), connected = deferred();
+    const writer = createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]),
+      connectClient() { connecting.resolve(); return connected.promise; } });
+    const f = await elevationFixture(action, { writer });
+    const grant = await f.grant();
+    const approval = approve(f, await proposal(f));
+    await connecting.promise;
+    await f.grants.revoke(owner, { grantId: grant.grant_id });
+    await f.grant();
+    const callTool = t.mock.fn();
+    connected.resolve({ callTool });
+    const response = await approval;
+    assert.equal(callTool.mock.callCount(), 0);
+    assert.deepEqual(response, { status: 403, text: elevationDetail });
+    assert.equal(f.entries.at(-1).reason, 'grant-changed');
+  });
 
   test(action + ' refuses replacement grant IDs at approval', async () => {
     let id = 'first';
@@ -594,6 +622,7 @@ for (const action of ['code_card', 'run_card']) {
     const item = await proposal(f);
     id = 'replacement';
     assert.deepEqual(await approve(f, item), { status: 403, text: elevationDetail });
+    assert.equal(f.entries.at(-1).reason, 'grant-changed');
     assert.equal(f.calls.length, 0);
   });
 }

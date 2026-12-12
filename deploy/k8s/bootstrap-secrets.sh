@@ -42,7 +42,7 @@ investigations=${investigations:-off}
 notes=$(env_of RFACTORY_NOTES) || notes=
 notes=${notes:-off}
 # #22: an absent RFACTORY_ELEVATED_BUILDS is off too
-elevated_builds=$(env_of RFACTORY_ELEVATED_BUILDS) || elevated_builds=
+elevated_builds=$(env_of RFACTORY_ELEVATED_BUILDS) || { echo "cannot read deploy/rfactory's elevated builds switch" >&2; exit 2; }
 elevated_builds=${elevated_builds:-off}
 agents=$(env_of RFACTORY_AGENTS) || agents=
 agents=${agents:-off}
@@ -69,6 +69,8 @@ try:
         raise ValueError("scope's notes_enabled disagrees with deploy/rfactory")
     if scope.get('elevated_builds_enabled', False) is not (elevated_builds == 'on'):
         raise ValueError("scope's elevated_builds_enabled disagrees with deploy/rfactory")
+    if elevated_builds == 'on' and writes != 'on':
+        raise ValueError("elevated builds require writes")
     scope_agents = scope.get('agents')
     if agents == 'on':
         if not isinstance(scope_agents, list) or not 1 <= len(scope_agents) <= 10:
