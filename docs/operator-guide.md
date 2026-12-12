@@ -14,9 +14,17 @@
 
 The identity proxy signs members in and passes their identity to the loopback web service. Keep the web server behind that proxy because it trusts the forwarded identity header. The cluster also runs the transcription service and can provision per-call desktops. Use the deployment plan and isolation runbook for rollout details. [Cluster deployment plan](../plan/2026-11-24-33-rfactory-in-cluster.md) · [Desktop VM runbook](../deploy/k3d/README.md)
 
-Set the deployment's scope in `scope.cluster.json` and keep it aligned with the deployment's feature switches. The bootstrap script validates the configuration and role lists before applying them. Use `--dry-run` to see the Secret and key names it would write. The normal apply restarts the deployment. Use the egress check's `--baseline` when the runbook calls for a baseline before policy changes. [Bootstrap script](../deploy/k8s/bootstrap-secrets.sh) · [Egress check](../deploy/k8s/check-egress.sh)
+Set the deployment's scope in `scope.cluster.json` and keep it aligned with the deployment's feature switches. The bootstrap script validates the configuration and role lists before applying them. Use `--dry-run` to see the Secret and key names it would write. The normal apply restarts the deployment. Use the egress check's `--baseline` when the runbook calls for a baseline before policy changes. The egress check also verifies the Keycloak JWKS endpoint required for CLI decision verification. [Bootstrap script](../deploy/k8s/bootstrap-secrets.sh) · [Egress check](../deploy/k8s/check-egress.sh)
 
 Zoom guest calls require a desktop runner and `RFACTORY_ZOOM_CALLS=1`. The recorded release left this switch off and the live guest check is pending. The user guide describes what the merged slice supports. [Platforms and listening modes](user-guide.md#platforms-and-listening-modes) · [Release record](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130)
+
+### Verify sign-in
+
+The verify scripts sign in through the cluster, not a local proxy. Sign in at `https://rfactory.freundcloud.org.uk` in a fresh browser session. Keycloak returns you to `https://rfactory.freundcloud.org.uk/oauth2/callback`. Copy that session's cookie into a file with mode `0600`, one file per role, and load it into `VERIFY_APPROVER_COOKIE` (or `VERIFY_ADMIN_COOKIE`) only for the command that needs it. The scripts pass the cookie to curl on stdin, never on its command line, and refuse a value that contains a line break.
+
+`desktop/verify/signin.sh` and `desktop/verify/callevents.js` default to the cluster origin when `VERIFY_SERVER_URL` is unset. `signin.sh` makes one read-only request to `/api/config` and prints only the status and whether projects are enabled, never the response. It passes only on HTTP 200 with exactly one valid config object, and it never follows redirects.
+
+The scripts that change state or need a specific pod (`e2e.sh`, `handover.sh`, `liveview.sh`, `profiles.sh`, `secrets.sh`, `share.sh`) accept only a loopback origin, such as a port-forward. They check the origin before calling `kubectl` or making any network request, and they refuse to run against the public cluster origin. `readiness.sh` is the exception: it needs an explicit `VERIFY_SERVER_URL` but accepts any HTTPS origin and starts a call there, so point it only at a deployment you mean to test. [Verify scripts](../desktop/verify/)
 
 ## Meeting workspaces
 
@@ -31,8 +39,54 @@ Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetin
 | Factory (`source.kind: "cfactory"`) | The configured board, standup, and review. Calls and the panels for actions, shares, and investigations depend on deployment and scope configuration. With `projects.allow` configured, the project picker shows the allowed projects and each call uses the selected project's repositories. GitHub lookups require a configured connection for the target repository. |
 | GitHub (`source.kind: "github"`) | A read-only web standup for one repository. Run from a checkout with `github-mcp-server` 1.14.0 and a fine-grained read-only token file. Call features and review are unavailable. |
 | Jira (`source.kind: "jira"`) | A read-only web standup for one Jira Cloud project. Use a dedicated account with read access to that project and a scoped token file. Every RFactory member can see the standup items read by that account. Call features and review are unavailable. |
+| GitLab (`source.kind: "gitlab"`) | A read-only web standup for one `gitlab.com` project. Use a `read_api` token in a `0600` file (never in the environment). Call features and review are unavailable. |
 
-Use the scope examples for the two standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
+Use the scope examples for the three standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
+
+To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
+
+## Jira follow-ups
+
+Approved Jira follow-ups from call notes are off by default. Standalone Jira (`source.kind: "jira"`) stays read-only.
+
+### Opt-in and `jira_write` binding
+
+Enabling Jira follow-ups requires a Factory scope (`source.kind: "cfactory"`) with `writes_enabled: true` (`RFACTORY_WRITES=on`), `notes_enabled: true` (`RFACTORY_NOTES=on`), and an explicit `jira_write` object on an allowed project in `projects.allow` that already configures `jira_read`. When writes are off, `jira_write` remains dormant and RFactory does not read its credential file.
+
+`jira_write` accepts exactly these five fields (the Jira Cloud ID is inherited from the sibling `jira_read.cloud_id`):
+
+| Field | Requirement |
+|---|---|
+| `project` | One Jira project key already listed in the project's sibling `jira_read.projects`. |
+| `issue_type_id` | Positive numeric Jira issue type ID used for created issues. |
+| `transition_id` | Positive numeric Jira workflow transition ID used for Done transitions. |
+| `destination_status_id` | Positive numeric Jira status ID expected after the transition. |
+| `token_file` | Absolute path to a regular file with mode `0600` holding the write account credential. |
+
+Only signed-in approvers can propose or decide Jira follow-ups from the active call's notes panel. Model, MCP, and voice paths cannot select Jira writes.
+
+### Approver display names (`RFACTORY_APPROVER_DISPLAY_NAMES`)
+
+Because the identity proxy forwards only a trusted email address, RFactory reads approver display names from the server-owned `RFACTORY_APPROVER_DISPLAY_NAMES` environment variable: a JSON object keyed by lowercase approver email address, for example `{"olivia@example.com":"Olivia"}`.
+
+RFactory uses that display name solely to preview and write the email-free Jira attribution line (`Approved in RFactory by <display name>`) in the created issue description or transition comment. Approval fails closed if an approver's email is missing from the map or maps to an empty, multiline, control-character, email-bearing, or redaction-altered value. Client-supplied identity or attribution fields are rejected.
+
+### Credential provisioning
+
+- Provision one dedicated Jira write account with *Browse Projects*, *Create Issues*, and *Transition Issues* restricted to the single project named in `jira_write.project`.
+- Put a single `write-account-email:api-token` line in a separate regular file with mode `0600` at `jira_write.token_file`.
+- Do not reuse or alias (symlink or hardlink) the Jira read token file, CFactory key files, or notes publication key file, and do not reuse the Jira read email or any existing token value.
+- Never put Jira or Atlassian tokens, keys, secrets, or passwords in environment variables or inline in the scope file (startup fails with `key-in-environment` or `scope-credential`).
+
+### Safe token renewal
+
+Create a new API token on the dedicated Jira write account, atomically replace the mode-`0600` `token_file` with the updated `write-account-email:api-token` pair, restart RFactory so it loads the new credential, confirm healthy operation, and then revoke the old API token in Atlassian.
+
+### Uncertain-result reconciliation and rollback
+
+RFactory never retries a dispatched Jira POST automatically. A timeout, malformed reply, upstream server error after dispatch, or server restart while an action is `executing` records `uncertain`. Before creating or transitioning an issue manually, reconcile the redacted action journal (`/var/lib/rfactory/actions`) — matching the proposal ID, hash, approver email, operation, and target — against Jira issue history for the dedicated write account.
+
+To roll back, remove `jira_write` from the scope, restart RFactory, and revoke the write account's API token. Keep the action journal for audit and reconciliation; disabling writes does not undo issues or workflow transitions already accepted by Jira.
 
 ## Roles
 

@@ -60,10 +60,11 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   function view(set) {
     return structuredClone({
       id: set.id, generation: set.generation, project: set.project, writable: set.writable,
+      ...(set === running && set.intake && set.writable && actions?.jiraProjectKey?.(set.project?.id) ? { jira_project: actions.jiraProjectKey(set.project.id) } : {}),
       ...(set.meetingId ? { meeting_id: set.meetingId } : {}),
       intake: set.intake, started_at: set.started_at, ended_at: set.ended_at, state: set.state,
       running: set === running, notes: set.notes, approved_by: set.approved_by, hash: set.hash,
-      proposals: set.proposals.map(({ id, note_id, what, action, card_key, title, state }) => ({ id, note_id, what, action, card_key, title, state })),
+      proposals: set.proposals.map(({ id, note_id, what, action, card_key, title, state, issue_key }) => ({ id, note_id, what, action, card_key, title, state, ...(issue_key ? { issue_key } : {}) })),
     });
   }
 
@@ -178,17 +179,19 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     return reply(200, 'Removed.');
   }
 
-  async function propose(setId, noteId, email, { what, confirm } = {}, projectId) {
+  async function propose(setId, noteId, email, { what, confirm, operation } = {}, projectId) {
     const g = guard(setId, noteId, email, projectId);
     if (!g.set) return g;
     const { set, found } = g;
     if (set !== running || !set.intake || !actions || !set.writable) return reply(409, 'Cards cannot be proposed now.');
-    if (!['card', 'owner', 'close'].includes(what)) return reply(400, 'Unknown proposal.');
-    if (set.proposals.some((p) => p.note_id === found.id && p.what === what && ['submitting', 'pending'].includes(p.state))) {
+    if (!(what === 'jira' ? ['create', 'transition'].includes(operation) : ['card', 'owner', 'close'].includes(what) && operation === undefined)) return reply(400, 'Unknown proposal.');
+    if (set.proposals.some((p) => p.note_id === found.id && p.what === what && p.operation === operation && ['submitting', 'pending'].includes(p.state))) {
       return reply(409, 'That is already proposed.');
     }
     let action; let card_key; let title;
-    if (what === 'card') {
+    if (what === 'jira') {
+      action = { action: 'jira_' + operation };
+    } else if (what === 'card') {
       if (found.kind !== 'action') return reply(409, 'Only an action item can become a card.');
       title = found.text.slice(0, 200);
       action = { action: 'create_card', args: { title, status: 'backlog' } };
@@ -202,12 +205,14 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       action = { action: 'move_card', args: { card_key, status: 'done' } };
     }
     // Claim before the first await so a second press finds it.
-    const claim = { note_id: found.id, what, action: action.action, card_key, title, state: 'submitting' };
+    const claim = { note_id: found.id, what, operation, action: action.action, card_key, title, state: 'submitting' };
     set.proposals.push(claim);
     const release = () => { const i = set.proposals.indexOf(claim); if (i >= 0) set.proposals.splice(i, 1); };
     let result;
     try {
-      result = await actions.submit(action, lower(email), { generation: set.generation,
+      result = what === 'jira' ? await actions.submitJira(operation, found, lower(email), {
+        generation: set.generation, projectId, setId, meetingId: set.meetingId, current: () => running === set && set.intake && set.notes.includes(found),
+      }) : await actions.submit(action, lower(email), { generation: set.generation,
         snapshotKeys: new Set(card_key ? [card_key] : []), evidence: what === 'close', confirm, quiet: what === 'card' });
     } catch {
       release();
@@ -290,6 +295,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       const proposal = set?.proposals.find((p) => p.id === event.action.id);
       if (!proposal) continue;
       proposal.state = event.action.state;
+      if (event.action.issue_key) proposal.issue_key = event.action.issue_key;
       if (event.action.card?.card_key) proposal.card_key = event.action.card.card_key;
       emit(set);
     }
