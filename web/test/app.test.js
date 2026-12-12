@@ -1313,6 +1313,13 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   assert.equal(byId['call-meetings'].hidden, true);
 });
 
+test('card share panel names the approved key, project and repository while running', () => {
+  const { doc, byId } = shareShim();
+  handleCall(doc, { type: 'share-updated', share: { id: 's', view: 'card', state: 'running',
+    project: 'Alpha', repository_id: 2, card_key: 'FCT-12' } });
+  assert.match(byId['share-list'].textContent, /CFactory card FCT-12 in Alpha \(repository #2\)/);
+});
+
 test('Jira follow-ups: note controls appear only for opted-in eligible notes, and action previews render exact targets, distinct approvers, member view, and safe results', async (t) => {
   const realFetch = global.fetch;
   t.after(() => { global.fetch = realFetch; });

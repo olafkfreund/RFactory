@@ -20,9 +20,11 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
 need_cmds nix nix-store find curl jq grep awk
 need_kube
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_BRAIN_RECORD VERIFY_LOGIN_FILE VERIFY_POD_USER VERIFY_FIXTURE_CTL VERIFY_LOGIN_PROFILE
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_APPROVER_COOKIE VERIFY_FIXTURE_URL VERIFY_BRAIN_RECORD VERIFY_LOGIN_FILE VERIFY_POD_USER VERIFY_FIXTURE_CTL VERIFY_LOGIN_PROFILE
 TMP=$(mktemp -d)
 extra_cleanup() { rm -rf "$TMP"; }
 

@@ -114,6 +114,7 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
   }
   const repoList = async (deadline, signal) => {
     const r = await call('cfactory_list_git_repositories', deadline, {}, signal);
+    if (r.error) throw new Error('source-error');
     return { repositories: Array.isArray(r.repositories) ? r.repositories : [], default_repository_id: r.default_repository_id };
   };
   const sourceError = (error) => new Error(error?.message === 'source-timeout' ? 'source-timeout' : 'source-error');
@@ -132,7 +133,22 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (inScope(card, repos, ids)) cards.push(card);
       else if (card && card.deleted_at == null && ids.includes(repositoryOf(card, repos))) conflicting++;
     }
-    return { cards, conflicting };
+    return { cards, conflicting, repos };
+  }
+  async function shareCard(key) {
+    try {
+      if (typeof key !== 'string' || key.length > 16 || !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) throw new Error();
+      const { cards, repos } = await scopedCards(Date.now() + timeoutMs);
+      const matches = cards.filter((card) => card.card_key === key);
+      if (matches.length !== 1) throw new Error();
+      const repository_id = repositoryOf(matches[0], repos);
+      if (!Number.isSafeInteger(repository_id) || repository_id <= 0) throw new Error();
+      const repo = repos.repositories.find((r) => r.id === repository_id);
+      const { projectRow } = require('../share/board.js');
+      const card = projectRow(matches[0], repo, ids.length > 1, redactor);
+      if (card?.key !== key) throw new Error();
+      return { repository_id, card };
+    } catch { throw new Error('card-unavailable'); }
   }
   async function freshness(deadline = Date.now() + timeoutMs) {
     try {
@@ -184,6 +200,17 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (card.error || !card.card_key || !inScope(card, repos, ids)) return { found: false };
       const [discussion, sync] = await Promise.all([comments(card, deadline), freshness(deadline)]);
       return { found: true, card, discussion, freshness: sync };
+    },
+    async resolveShareCard(key) {
+      const { repository_id } = await shareCard(key);
+      return { repository_id, card_key: key };
+    },
+    async cardView(key, expectedRepositoryId, project) {
+      const { repository_id, card } = await shareCard(key);
+      if (repository_id !== expectedRepositoryId || typeof project !== 'string' || Array.from(project).length > 80) throw new Error('card-unavailable');
+      const frame = { project, repository_id, at: new Date().toISOString(), card };
+      if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > require('../share/board.js').LIMIT) throw new Error('card-unavailable');
+      return frame;
     },
     async boardView() {
       if (typeof redactor?.logSafe !== 'function') throw new Error('board-redactor-required');

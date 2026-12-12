@@ -25,14 +25,17 @@ const redactor = makeRedactor([KEY]);
 const cards = { cards: [{ card_key: 'AF-1', title: 'a', status: 'done', updated_at: 'N' }], conflicting: 0, freshness: { state: 'current', last_polled_at: 'P' }, fetched_at: 'F' };
 
 // a fake CFactory source: one project; `hold` gates each standup read, `fail` makes every read throw
-function world({ hold = null, fail = false, onClose = () => {} } = {}) {
+function world({ hold = null, fail = false, onClose = () => {}, onRead = () => {} } = {}) {
   const gate = () => (hold ? hold() : Promise.resolve());
   const check = () => { if (fail) throw new Error('boom'); };
   return {
     async start() {}, close: async () => onClose(),
-    listProjects: async () => { check(); return [{ id: ALPHA, name: 'Alpha', slug: 'alpha', repository_ids: [2] }]; },
-    listRepositories: async () => [{ id: 2, project: 'o/a' }],
-    forRepositories: () => ({ standupData: async () => { await gate(); return cards; } }),
+    listProjects: async () => { onRead('listProjects'); check(); return [{ id: ALPHA, name: 'Alpha', slug: 'alpha', repository_ids: [2] }]; },
+    listRepositories: async () => { onRead('listRepositories'); return [{ id: 2, project: 'o/a' }]; },
+    forRepositories() {
+      onRead('forRepositories');
+      return { standupData: async () => { onRead('standupData'); await gate(); return cards; } };
+    },
   };
 }
 
@@ -152,4 +155,51 @@ test('a failing agent source does not close the page source', async (t) => {
   await made.close();
   assert.equal(agentClosed, 1);
   assert.equal(pageClosed, 0);
+});
+
+test('grant discovery and reads use the live call without source reads or caller selectors', async (t) => {
+  const reads = [];
+  const argsSeen = [];
+  const grant = { scope: 'tests', expires_at: 1797076800000 };
+  const call = { running: true, project: { id: ALPHA }, grantStatus(...args) {
+    argsSeen.push(args);
+    return { grant: { ...grant, granted_by: APPROVER, grant_id: 'private-id' }, scheduled: true };
+  } };
+  const made = await compose({ call, createSource: () => world({ onRead: name => reads.push(name) }) });
+  t.after(() => made.close());
+  reads.length = 0;
+  const client = await agentClient(t, made.url);
+  const listed = (await client.listTools()).tools.find(item => item.name === 'grant_status');
+  assert.deepEqual(listed.inputSchema, { type: 'object', properties: {}, additionalProperties: false });
+  for (const args of [{ project: ALPHA }, { grant_id: 'private-id' }, { email: APPROVER }]) {
+    assert.deepEqual(await answer(tool(client, 'grant_status', args)), { error: 'bad-request' });
+    assert.deepEqual(argsSeen, []);
+  }
+  const expected = { content: [{ type: 'text', text: JSON.stringify({ grant }) }] };
+  assert.deepEqual(await tool(client, 'grant_status'), expected);
+  const forwarded = await agentClient(t, made.url, { 'X-Forwarded-Email': APPROVER });
+  assert.deepEqual(await tool(forwarded, 'grant_status'), expected);
+  assert.deepEqual(argsSeen, [[], []]);
+  assert.deepEqual(reads, []);
+});
+
+test('with calls disabled grant status is absent and direct invocation is refused', async (t) => {
+  const made = await compose();
+  t.after(() => made.close());
+  const client = await agentClient(t, made.url);
+  assert.ok(!(await client.listTools()).tools.some(item => item.name === 'grant_status'));
+  assert.deepEqual(await answer(tool(client, 'grant_status')), { error: 'bad-request' });
+});
+
+test('grant reader failure audits only the authorized project and fixed error', async (t) => {
+  const markers = ['synthetic-grant-id', 'ABC234', 'private@example.test'];
+  const made = await compose({ call: { running: true, project: { id: ALPHA }, grantStatus() { throw new Error(markers.join(' ')); } } });
+  t.after(() => made.close());
+  const client = await agentClient(t, made.url);
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args.join(' ')));
+  const reply = await tool(client, 'grant_status');
+  assert.deepEqual(reply, { isError: true, content: [{ type: 'text', text: 'source-error' }] });
+  assert.deepEqual(logs, [`rfactory-agents: a grant_status ${ALPHA} source-error`]);
+  for (const marker of markers) assert.ok(!JSON.stringify([reply, logs]).includes(marker));
 });
