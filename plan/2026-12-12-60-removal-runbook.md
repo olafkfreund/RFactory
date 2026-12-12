@@ -142,13 +142,13 @@ Every step below is a **lead step** (never a coder step). Every irreversible del
 ## Evidence
 
 - Steps 1–3: both full suites 898 passed, 0 failed (lead rerun before review); the container exclusion test passed.
-- Review round 1 (9 Codex findings): 905 passed. Round 2 (5 Codex, 4 agy): 911 passed. Round 3 (3 Codex): 917 passed. Round 4 (2 Codex: newly missing factory checks, archived tombstone): 922 passed, 0 failed. Each finding had a red test first, with offline fakes only. The lead reran both full suites after every round.
+- Review round 1 (9 Codex findings): 905 passed. Round 2 (5 Codex, 4 agy): 911 passed. Round 3 (3 Codex): 917 passed. Round 4 (2 Codex: newly missing factory checks, archived tombstone): 922 passed. Round 5 (2 Codex: redacted project IDs refused in planning, holds reread at every pre-check): 926 passed, 0 failed. Each finding had a red test first, with offline fakes only. The lead reran both full suites after every round.
 - The removal tool was never run against real services. The canary and bulk runs are lead steps that need the owner's OK after merge (see the runbook).
 - Pending implementation after plan approval.
 
 ## Review triage
 
-- Codex (gpt-6.2-astra) review: 9 confirmed (5 P1, 4 P2), all fixed. Re-check 1: 5 confirmed (factory holds for carried canaries, name-bound GitHub mutation, shared redaction, archive recovery, COPY normalization), all fixed. The GitHub delete now renames by node ID to a random tombstone and then deletes it; archive goes by node ID. Re-check 2: 3 confirmed (running work for ordinary targets, tombstone length, archived delete targets), all fixed. Re-check 3: 2 confirmed (newly missing factory checks at the GitHub boundary, an archived tombstone at the final lookup), both fixed.
+- Codex (gpt-6.2-astra) review: 9 confirmed (5 P1, 4 P2), all fixed. Re-check 1: 5 confirmed (factory holds for carried canaries, name-bound GitHub mutation, shared redaction, archive recovery, COPY normalization), all fixed. The GitHub delete now renames by node ID to a random tombstone and then deletes it; archive goes by node ID. Re-check 2: 3 confirmed (running work for ordinary targets, tombstone length, archived delete targets), all fixed. Re-check 3: 2 confirmed (newly missing factory checks at the GitHub boundary, an archived tombstone at the final lookup), both fixed. Re-check 4: 2 confirmed (unmatched redacted project IDs, a stale holds file at the GitHub boundary), both fixed.
 - agy (gemini-4-neon-medium, plan mode): unrecorded deviations (now recorded), held-set wording, holds-file rotation, and input validation. All fixed. It found no blocking safety defect.
 - Accepted residual risk: someone could take the random tombstone name between its verified lookup and the delete. The runbook covers it.
 - Review output is advice; no reviewer approved anything.
