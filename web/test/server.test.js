@@ -751,7 +751,11 @@ test('pairing HTTP routes enforce roles, strict origin, generation and project, 
   assert.equal(verified, 200);
   assert.equal(grant.scope, 'tests');
   const outside = await request('GET', grants, { project: BETA });
-  assert.deepEqual(outside, [200, { grant: null, pending: false, can_verify: false, can_approve: true, scheduled: false, display_ready: false, generation }]);
+  assert.deepEqual(outside, [200, { grant: null, pending: false, can_verify: false, can_approve: true, scheduled: false, display_ready: false }]);
+  assert.deepEqual(await (await get(grants)).json(), outside[1]);
+  assert.deepEqual(await request('GET', grants, { project: BETA, email: viewer }), [200, { ...outside[1], can_approve: false }]);
+  assert.deepEqual(await request('GET', grants, { project: HIDDEN }), [403, { error: 'project-not-allowed' }]);
+  assert.deepEqual(await request('GET', grants), [200, { ...pendingStatus, pending: false, grant, can_approve: true }]);
   const revoked = await request('POST', `${grants}/revoke`, { body: { generation, grant_id: grant.grant_id } });
   assert.deepEqual(revoked, [200, { ok: true, revoked: true }]);
 
@@ -774,6 +778,9 @@ test('pairing HTTP routes enforce roles, strict origin, generation and project, 
   for (const secret of [link, 'fixture-only-passcode', code, submitted]) assert.ok(!published.includes(secret));
   assert.equal((await request('DELETE', `${schedules}/${slot.id}`))[0], 200);
   await stop();
+  assert.deepEqual(await request('GET', grants), outside);
+  const legacy = await start(t, { source, roles, schedule, call: w.call });
+  assert.deepEqual(await (await legacy(grants)).json(), { ...outside[1], generation });
 });
 
 test('project start: allowlist before CFactory, exact id only, failures free the slot', async (t) => {
@@ -792,7 +799,7 @@ test('project start: allowlist before CFactory, exact id only, failures free the
   ]) {
     break_();
     assert.deepEqual(await a.begin(), [status, { error }]);
-    assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: false, generation: a.w.call.generation, project: null });
+    assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: false });
     mend();
     assert.equal((await a.begin())[0], 202);
     await a.stop();
@@ -806,12 +813,12 @@ test('project start: one slot while resolving and during teardown; Stop names it
   const first = a.begin();
   await until(() => a.w.calls.length);
   assert.deepEqual(await a.begin(BETA), [409, { error: 'busy' }]);
-  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: true, generation: 0, project: null });
+  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: true });
   assert.deepEqual(await a.hang(0), [409, { error: 'starting' }]);
   open();
   assert.equal((await first)[0], 202);
   assert.equal(a.w.children.length, 1);
-  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: true, starting: false, generation: 1, project: { id: ALPHA, name: 'Alpha' } });
+  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: true, starting: false });
   for (const stale of [0, 2, '1', undefined]) assert.deepEqual(await a.hang(stale), [409, { error: 'stale-generation' }]);
   assert.equal(a.w.call.running, true);
   const stopping = a.hang(1);
@@ -842,8 +849,8 @@ test('project events: only the running project\'s stream; it ends with its call 
   const events = (text) => text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6)));
   assert.deepEqual(events(await stream(ALPHA)), [{ type: 'idle' }]);
   await a.begin(ALPHA);
-  assert.deepEqual(events(await stream(BETA)), [{ type: 'busy', project: { id: ALPHA, name: 'Alpha' } }]);
-  assert.deepEqual(events(await (await a.get('/api/call/events')).text()).map((e) => e.type), ['busy']);
+  assert.deepEqual(events(await stream(BETA)), [{ type: 'busy' }]);
+  assert.deepEqual(events(await (await a.get('/api/call/events')).text()), [{ type: 'busy' }]);
   const response = await a.get(`/api/call/events?project=${ALPHA}`);
   const whole = response.text();
   await a.stop();
@@ -2079,7 +2086,7 @@ test('workspace Jira note access follows the viewer for lists, events and decisi
     jiraTokens: { [ALPHA]: 'reader-synthetic' } });
   const events = [];
   actions.subscribe(e => events.push(e));
-  const call = { running: true, project: { id: ALPHA }, current: () => [...events, { type: 'replay-complete' }], subscribe: () => () => {} };
+  const call = { running: true, project: { id: ALPHA }, generation: 1, current: () => events, subscribe: () => () => {} };
   const get = await startActions(t, { source: projectWorld().source, scope, roles, meetings, actions, notes, call });
   await actions.startCall(1, { binding: { projectId: ALPHA, writable: true, repositories: [] } });
   notes.startCall(1, { meetingId, project: { id: ALPHA }, writable: true });
@@ -2091,7 +2098,7 @@ test('workspace Jira note access follows the viewer for lists, events and decisi
   scope.meeting_workspaces.members[ALPHA] = [ME];
   assert.deepEqual((await list(outsider)).pending, []);
   const stream = async () => {
-    const reader = (await get('/api/call/events?project=' + ALPHA, { method: 'GET', email: outsider })).body.getReader();
+    const reader = (await get('/api/call/events?project=' + ALPHA + '&generation=1', { method: 'GET', email: outsider })).body.getReader();
     try {
       let body = '';
       while (!body.includes('replay-complete')) {
@@ -2306,6 +2313,59 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
       assert.match((await res.json()).text, /Needs elevation/);
     }
     assert.equal(calls, 0);
+  }
+});
+
+test('generation checked replay refuses same-project replacement', async t => {
+  const a = await projectApp(t);
+  await a.begin();
+  const status = () => a.reply('/api/call/status?project=' + ALPHA).then(r => r[1]);
+  const first = await status();
+  await a.stop();
+  await a.begin();
+  const second = await status();
+  assert.ok(second.generation > first.generation);
+  a.w.children.at(-1).stdout.emit('data', JSON.stringify({ type: 'state', state: 'lobby' }) + '\n');
+  const open = generation => a.get('/api/call/events?project=' + ALPHA + '&generation=' + generation);
+  const old = (await open(first.generation)).text();
+  const live = (await open(second.generation)).text();
+  await a.stop();
+  const frames = text => text.split('\n').filter(l => l.startsWith('data: ')).map(l => JSON.parse(l.slice(6)));
+  assert.deepEqual(frames(await old), [{ type: 'stale-generation' }]);
+  const replay = frames(await live);
+  const boundary = replay.findIndex(e => e.type === 'replay-complete');
+  assert.ok(boundary > 0 && replay.slice(0, boundary).some(e => e.state === 'lobby'));
+  assert.deepEqual(replay.slice(boundary), [
+    { type: 'replay-complete' }, { type: 'log', message: 'stopping: requested' }, { type: 'state', state: 'stopped' }, { type: 'ended' },
+  ]);
+});
+
+test('project status and streams validate exact scope and reservation before binding', async t => {
+  const a = await projectApp(t);
+  const scoped = '?project=' + ALPHA;
+  const status = '/api/call/status';
+  const events = '/api/call/events';
+  for (const route of [status, events]) for (const query of ['?project=', '?project=alpha', scoped + '&project=' + ALPHA]) {
+    assert.deepEqual(await a.reply(route + query), [403, { error: 'project-not-allowed' }]);
+  }
+  for (const query of ['?generation=1', ...['', '01', '0', '-1', '1.0', '9007199254740992', '1&generation=1'].map(g => scoped + '&generation=' + g)]) {
+    assert.deepEqual(await a.reply(events + query), [400, { error: 'bad-request' }]);
+  }
+  for (const fail of [true, false]) {
+    let release;
+    a.w.calls.length = 0;
+    a.w.gate = new Promise(r => { release = r; });
+    const pending = a.begin();
+    await until(() => a.w.calls.length);
+    assert.deepEqual(await a.reply(status + scoped), [200, { running: false, starting: true, busy: false }]);
+    const frame = await (await a.get(events + scoped + '&generation=1')).text();
+    assert.deepEqual(frame.match(/^data: .*$/gm).map(l => JSON.parse(l.slice(6))), [{ type: 'starting' }]);
+    a.w.fail = fail ? 'listProjects' : null;
+    release();
+    assert.equal((await pending)[0], fail ? 502 : 202);
+    assert.deepEqual(await a.reply(status + scoped), [200, { running: !fail, starting: false, busy: false, ...(!fail && { generation: 1 }) }]);
+    assert.deepEqual(await a.reply(status + '?project=' + BETA), [200, { running: false, starting: false, busy: !fail }]);
+    if (!fail) await a.stop();
   }
 });
 

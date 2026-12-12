@@ -206,12 +206,14 @@ async function run(doc) {
   const button = doc.getElementById('run');
   status.textContent = 'Running the standup… this can take up to a minute.';
   button.disabled = true;
+  const shortcut = projectIds.has(doc) && doc.getElementById('project-board-link');
   try {
     const response = await fetch(scoped(doc, '/api/standup'), { method: 'POST' });
     const data = await response.json();
     if (!response.ok) status.textContent = `Failed: ${data.error}`;
     else { render(doc, data); status.textContent = ''; }
-  } catch { status.textContent = 'Failed: network'; }
+    if (shortcut) shortcut.hidden = !response.ok;
+  } catch { if (shortcut) shortcut.hidden = true; status.textContent = 'Failed: network'; }
   if (!sourceKinds.has(doc)) loadReview(doc);
   button.disabled = false;
 }
@@ -968,45 +970,91 @@ const shareStores = new WeakMap();
 const shareStoreOf = (doc) => { if (!shareStores.has(doc)) shareStores.set(doc, { items: new Map(), canApprove: false }); return shareStores.get(doc); };
 const SHARE_DONE = new Set(['stopped', 'rejected', 'expired', 'failed']); // a failed share is over too (review P3)
 
+function announce(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+const shareStage = { proposed: 'Awaiting approval', approved: 'Starting share', starting: 'Starting share',
+  running: 'Sharing board', stopping: 'Stopping share' };
+
 function renderShare(doc) {
   const store = shareStoreOf(doc);
   const ul = doc.getElementById('share-list');
-  while (ul.firstChild) ul.removeChild(ul.firstChild);
-  for (const s of store.items.values()) {
-    const li = el(doc, 'li', undefined, 'card');
-    const button = (label, fn) => {
-      const b = el(doc, 'button', label, 'btn');
-      b.setAttribute('type', 'button');
-      b.addEventListener('click', fn);
-      return b;
-    };
-    const card = s.view === 'card' && s.card_key && `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})`;
-    if (s.reason !== undefined && s.state !== 'running') li.appendChild(el(doc, 'span', `Can't share ${card || (s.view === 'card' ? 'a card' : 'the board')} right now: ${s.reason}`, 'action-text'));
-    else if (s.state === 'proposed') {
-      li.appendChild(el(doc, 'span', s.approval_text || (card ? `Share live ${card}, refreshed every 30 seconds.` : `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`), 'action-text'));
-      li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
-      if (store.canApprove) {
-        const row = el(doc, 'div', undefined, 'share-buttons');
-        row.appendChild(button('Approve', () => decideShare(doc, `${encodeURIComponent(s.id)}/approve`, s.hash)));
-        row.appendChild(button('Reject', () => decideShare(doc, `${encodeURIComponent(s.id)}/reject`, s.hash)));
-        li.appendChild(row);
-      }
-    } else {
-      const what = card || (s.view === 'log' ? 'investigation log' : 'CFactory board');
-      li.appendChild(el(doc, 'span', s.state === 'running' ? `Sharing: ${what}` : `${s.state}: ${what}`, 'action-text'));
-      const row = el(doc, 'div', undefined, 'share-buttons');
-      row.appendChild(button('Stop', () => decideShare(doc, 'stop', undefined, s.id)));
-      li.appendChild(row);
-    }
-    ul.appendChild(li);
+  const scopedShare = projectIds.has(doc);
+  if (scopedShare) {
+    const stages = [...store.items.values()].filter(s => s.view !== 'log').map(s => shareStage[s.state]);
+    announce(doc.getElementById('share-progress'), store.ready ? [store.notice, ...stages].filter(Boolean).join(' · ') : '');
   }
-  doc.getElementById('share').hidden = !store.items.size;
+  const rows = store.rows ||= new Map();
+  for (const [id, row] of rows) {
+    if (!store.items.has(id) || (scopedShare && !store.ready)) { ul.removeChild(row.li); rows.delete(id); }
+  }
+  for (const s of store.items.values()) {
+    if (scopedShare && !store.ready) break;
+    const key = s.id ?? 'unavailable';
+    let row = rows.get(key);
+    if (!row) {
+      const li = el(doc, 'li', undefined, 'card');
+      row = { stage: li.appendChild(el(doc, 'span', '', 'action-text')),
+        text: li.appendChild(el(doc, 'span', '', 'action-text')),
+        evidence: li.appendChild(el(doc, 'div', '', 'evidence')),
+        controls: li.appendChild(el(doc, 'div', '', 'share-buttons')), li };
+      rows.set(key, row);
+      ul.appendChild(li);
+    }
+    const proposed = s.state === 'proposed';
+    const board = scopedShare && s.view !== 'log';
+    const refusal = !scopedShare && s.reason !== undefined && s.state !== 'running';
+    const card = s.view === 'card' && s.card_key && `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})`;
+    const what = card || (s.view === 'log' ? 'investigation log' : 'CFactory board');
+    announce(row.stage, board ? shareStage[s.state] : '');
+    announce(row.text, refusal ? `Can't share ${card || (s.view === 'card' ? 'a card' : 'the board')} right now: ${s.reason}`
+      : proposed ? s.approval_text || (card ? `Share live ${card}, refreshed every 30 seconds.` : `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`)
+      : board && !card ? '' : s.state === 'running' ? `Sharing: ${what}` : `${s.state}: ${what}`);
+    announce(row.evidence, proposed && !refusal ? `Proposed by ${s.proposed_by} (display name, not verified)` : '');
+    row.evidence.hidden = !row.evidence.textContent;
+    const actions = refusal ? '' : proposed ? (store.canApprove ? 'decision' : '') : 'stop';
+    if (row.actions === actions) continue;
+    row.actions = actions;
+    clear(row.controls);
+    row.controls.hidden = !actions;
+    for (const label of actions === 'decision' ? ['Approve', 'Reject'] : actions === 'stop' ? ['Stop'] : []) {
+      const button = row.controls.appendChild(el(doc, 'button', label, 'btn'));
+      button.setAttribute('type', 'button');
+      button.addEventListener('click', () => {
+        if (rows.get(key) !== row || row.actions !== actions) return;
+        const current = store.items.get(key);
+        if (label === 'Stop') return decideShare(doc, 'stop', undefined, current.id);
+        return decideShare(doc, encodeURIComponent(current.id) + '/' + label.toLowerCase(), current.hash);
+      });
+    }
+  }
+  doc.getElementById('share').hidden = !rows.size;
 }
 
 function handleShare(doc, event) {
   const s = event.share;
   if (!s || typeof s !== 'object') return;
   const store = shareStoreOf(doc);
+  if (projectIds.has(doc)) {
+    if (!store.generation || [event.project_id, s.project_id].some(id => id !== undefined && id !== projectIds.get(doc)) ||
+        [event.generation, s.generation].some(g => g !== undefined && g !== store.generation)) return;
+    if (s.view !== 'log' && (event.type === 'share-unavailable' || s.state === 'failed')) {
+      const unavailable = event.type === 'share-unavailable';
+      const known = /turned off|disabled|no desktop|too large/i.test(s.reason || '');
+      store.notice = !store.ready ? 'An earlier board share failed or was unavailable. Use the project board if available.'
+        : (unavailable ? 'Board share unavailable.' : 'Board share failed.') + ' Use the project board if available.' +
+          (known ? '' : ' Try again when Factory is ready.');
+      store.items.delete(s.id);
+    } else if (typeof s.id === 'string') {
+      if (SHARE_DONE.has(s.state) || event.type === 'share-unavailable') store.items.delete(s.id);
+      else if (Object.hasOwn(shareStage, s.state)) {
+        store.items.set(s.id, { ...store.items.get(s.id), ...s });
+        if (store.ready && s.state === 'proposed' && s.view !== 'log') store.notice = '';
+      }
+    }
+    return renderShare(doc);
+  }
   const key = typeof s.id === 'string' ? s.id : 'unavailable';
   if (s.state === 'proposed') for (const [k, v] of store.items) if (v.state === 'proposed' || k === 'unavailable') store.items.delete(k);
   if (SHARE_DONE.has(s.state)) store.items.delete(key);
@@ -1016,22 +1064,25 @@ function handleShare(doc, event) {
 
 async function decideShare(doc, tail, hash, id) {
   const status = doc.getElementById('share-status');
+  const store = shareStoreOf(doc);
   try {
     const named = projectIds.has(doc) && id ? { id } : {}; // with projects, Stop names the share it was shown for
     const r = await fetch(scoped(doc, `/api/shares/${tail}`), { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify(hash ? { hash } : named) });
     const body = await r.json();
-    status.textContent = decided(r, body);
-  } catch { status.textContent = 'Failed: network'; }
+    if (store === shareStoreOf(doc)) status.textContent = decided(r, body);
+  } catch { if (store === shareStoreOf(doc)) status.textContent = 'Failed: network'; }
 }
 
 async function loadShares(doc) {
+  const store = shareStoreOf(doc);
   try {
     const r = await fetch(scoped(doc, '/api/shares'));
     if (!r.ok) return; // 404 when shares are off: the panel stays hidden
     const data = await r.json();
-    const store = shareStoreOf(doc);
-    store.canApprove = !!data.can_approve;
+    if (store !== shareStoreOf(doc)) return;
+    store.canApprove = data.can_approve === true;
+    if (projectIds.has(doc)) return renderShare(doc);
     for (const s of [...data.pending, ...(data.running ? [data.running] : [])]) store.items.set(s.id, s);
     renderShare(doc);
   } catch { /* panel stays hidden */ }
@@ -1344,7 +1395,7 @@ function wireCall(doc) {
   es.onmessage = (m) => { try { handleCall(doc, JSON.parse(m.data)); } catch { /* drop a malformed event */ } };
 }
 
-// #52: the call on a project's page. /api/call/status says whose call runs; the event stream is opened for this project's only.
+// Project pages observe only the generation confirmed by their scoped status request.
 async function loadMeetings(doc, projectId) {
   const section = doc.getElementById('call-meetings');
   if (!section || !projectId) return;
@@ -1370,7 +1421,7 @@ async function loadMeetings(doc, projectId) {
 }
 
 function wireProjectCall(doc, project) {
-  if (project) wireElevation(doc);
+  wireElevation(doc);
   const get = (id) => doc.getElementById(id);
   const error = get('call-error');
   const providers = validProviders(project?.providers);
@@ -1394,45 +1445,131 @@ function wireProjectCall(doc, project) {
     get('call-projects').appendChild(status);
     providerStatuses.set(doc, status);
   }
-  let stream = null;
-  let generation; // the call this page saw: Leave names it, so it cannot end a later one
-  const close = () => {
-    stream?.close(); stream = null;
-    const status = providerStatuses.get(doc);
-    if (status) status.textContent = '';
-  };
+  let sequence = 0, applied = 0;
+  let stream, generation, state, hearing, notice, ended = '', observed = false, lost = false;
+  const readiness = get('call-readiness');
+  readiness.hidden = get('share-progress').hidden = false;
+  get('call-state').hidden = get('call-hearing').hidden = true;
+  get('call-join').disabled = true;
+  function guidance(code) {
+    if (['lobby-timeout', 'denied'].includes(code)) return 'Ask the host to admit Factory and retry.';
+    if (['auth-required', 'blocked-by-admin'].includes(code)) return 'Ask the host to check guest access or meeting policy.';
+    if (code === 'bad-link') return 'Use a supported meeting link.';
+    if (code === 'stt-not-configured') return 'Rejoin with Captions.';
+    return 'Check the meeting link and retry.';
+  }
+  function describe() {
+    if (lost) return 'Live status unavailable.';
+    if (ended) return ended;
+    if (state === 'lobby') return 'Waiting for admission. Ask the host to admit Factory.';
+    if (state !== 'in-call') return 'Connecting. Wait for Factory to join.';
+    let text = 'Checking hearing. Ask someone to speak briefly.';
+    if (hearing?.state === 'captions-off') text = 'Checking captions. Ask the host to check captions availability.' +
+      (hearing.notConfigured ? '' : ' If unavailable, leave and rejoin with Own transcription.');
+    if (hearing?.state === 'captions') text = 'In call · Captions mode. Try “Hey Factory…”';
+    if (hearing?.state === 'no-audio') text = 'Unable to hear. Check your microphone and speak briefly. If needed, rejoin with Captions.';
+    if (hearing?.state === 'own' && Number.isFinite(hearing.dropped)) text = 'Ready for questions. Own transcription. Try “Hey Factory…”';
+    return text + (notice ? ' Call chat notice failed. Ask the host to relay how to address Factory.' : '');
+  }
+  function close() {
+    if (stream) {
+      stream.close();
+      applied = ++sequence; // In-flight reads belong to the retired stream.
+    }
+    stream = generation = state = hearing = notice = undefined;
+    const store = shareStoreOf(doc);
+    store.items.clear();
+    store.notice = '';
+    renderShare(doc);
+    shareStores.delete(doc);
+    get('call-leave').disabled = get('call-join').disabled = true;
+    const feedback = get('share-status');
+    if (feedback) feedback.textContent = '';
+    const provider = providerStatuses.get(doc);
+    if (provider) provider.textContent = '';
+  }
   async function refresh() {
-    void loadMeetings(doc, project?.id);
-    let status;
+    const seq = ++sequence;
+    void loadMeetings(doc, project.id);
     try {
-      const r = await fetch('/api/call/status');
-      if (!r.ok) return; // calls are off
-      status = await r.json();
-    } catch { return; }
-    const mine = !!project && status.running && status.project?.id === project.id;
-    const busy = status.running && !mine;
-    get('call-busy').textContent = busy ? `A call is already running for ${status.project?.name || 'another project'}` : '';
-    if (mine) {
-      generation = status.generation;
-      if (!stream) open();
-    } else if (busy || !stream) { // an open stream is closed by the server's own 'ended'
+      const r = await fetch(scoped(doc, '/api/call/status'));
+      if (!r.ok) throw Error();
+      const status = await r.json();
+      if (seq < applied) return;
+      applied = seq;
+      if (status.running === true && status.starting === false && status.busy === false && Number.isSafeInteger(status.generation) && status.generation > 0) {
+        if (generation === status.generation) return;
+        close();
+        ended = '';
+        observed = true;
+        generation = status.generation;
+        get('call-listen').disabled = true;
+        announce(readiness, describe());
+        open();
+      } else {
+        close();
+        lost = false;
+        const idle = status.running === false && status.starting === false && status.busy === false;
+        get('call-join').disabled = get('call-listen').disabled = !idle;
+        announce(readiness, status.busy ? 'A call is already running for another project.' : status.starting ? 'A call is starting.'
+          : idle ? (ended || (observed ? 'Call ended.' : 'No call running.')) : 'Live status unavailable.');
+      }
+    } catch {
+      if (seq < applied) return;
+      applied = seq;
       close();
-      get('call-join').disabled = busy || !project;
-      get('call-leave').disabled = true;
+      lost = true;
+      announce(readiness, describe());
     }
   }
   function open() {
-    stream = new EventSource(`/api/call/events?project=${encodeURIComponent(project.id)}`);
-    stream.onmessage = (m) => {
-      try {
-        const event = JSON.parse(m.data);
-        if (['ended', 'busy', 'idle'].includes(event.type)) {
-          grantRefresh.get(doc)?.(event.type);
-          close();
-          refresh();
-        } // or the browser would reconnect for ever
-        else handleCall(doc, event);
-      } catch { /* drop a malformed event */ }
+    const es = stream = new EventSource(scoped(doc, '/api/call/events') + '&generation=' + generation);
+    const store = shareStoreOf(doc);
+    store.generation = generation;
+    loadShares(doc);
+    es.onerror = () => {
+      if (es !== stream) return;
+      lost = true;
+      close();
+      announce(readiness, describe()); // The next poll retries the connection.
+    };
+    es.onmessage = (m) => {
+      if (es !== stream) return;
+      let event;
+      try { event = JSON.parse(m.data); } catch { return; }
+      if (!event || typeof event.type !== 'string') return;
+      if (['ended', 'starting', 'busy', 'idle', 'stale-generation'].includes(event.type)) {
+        grantRefresh.get(doc)?.(event.type);
+        if (event.type === 'ended') ended ||= 'Call ended.';
+        close();
+        announce(readiness, event.type === 'ended' ? ended : 'Checking call status.');
+        refresh();
+        return;
+      }
+      if (event.type === 'replay-complete') {
+        store.ready = true;
+        lost = false;
+        renderShare(doc);
+      } else if (event.type === 'state') {
+        if (!['joining', 'lobby', 'in-call', 'left', 'removed', 'error', 'stopped'].includes(event.state)) return;
+        state = event.state;
+        if (['left', 'removed', 'error', 'stopped'].includes(state)) {
+          if (!ended || event.code) ended = 'Call ended.' + (event.code || state === 'error' ? ' ' + guidance(event.code) : '');
+          store.items.clear();
+          store.notice = '';
+          renderShare(doc);
+        } else ended = '';
+        grantRefresh.get(doc)?.(state);
+        if (state === 'stopped') loadNotes(doc);
+      } else if (event.type === 'hearing') {
+        if (event.state === 'notice-failed') notice = true;
+        else if (['captions', 'captions-off', 'own', 'no-audio'].includes(event.state)) hearing = event;
+      } else {
+        if (ended && event.type.startsWith('share-')) return;
+        try { handleCall(doc, event); } catch { /* drop malformed producer data */ }
+      }
+      get('call-leave').disabled = !store.ready || !!ended;
+      if (store.ready) announce(readiness, describe());
     };
   }
   async function send(method, body) {
@@ -1441,25 +1578,30 @@ function wireProjectCall(doc, project) {
       const r = await fetch('/api/call', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) {
         const code = String((await r.json()).error);
-        error.textContent = code.startsWith('project-') ? UNAVAILABLE
-          : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : `Failed: ${code}`;
+        if (method === 'DELETE') {
+          error.textContent = code === 'stale-generation' ? 'The call changed. Review the refreshed status before leaving.'
+            : 'Could not leave the call. Review the refreshed status.';
+        } else {
+          error.textContent = code.startsWith('project-') ? UNAVAILABLE
+            : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : guidance(code);
+        }
       }
     } catch { error.textContent = 'Failed: network'; }
     await refresh();
   }
   get('call-join').addEventListener('click', () => {
-    if (!project) return;
+    if (get('call-join').disabled) return;
     const choice = picker && picker.value !== '' ? providers[Number(picker.value)] : undefined;
     if (picker && !choice) { error.textContent = PROVIDER_UNAVAILABLE; return; }
     return send('POST', { link: get('call-link').value.trim(), listen: get('call-listen').value, project_id: project.id, ...choice });
   });
-  get('call-leave').addEventListener('click', () => send('DELETE', { generation }));
+  get('call-leave').addEventListener('click', () => { if (!get('call-leave').disabled) return send('DELETE', { generation }); });
   setInterval(refresh, 5000);
   return refresh();
 }
 
 function loadPanels(doc) {
-  loadShares(doc);
+  if (!projectIds.has(doc)) loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
   loadActions(doc).then(() => setInterval(() => renderActions(doc), 30000));
@@ -1510,7 +1652,7 @@ async function openPage(doc, location, config) {
   if (!project) {
     get('age').textContent = slug ? UNAVAILABLE : 'Choose a project';
     get('run').disabled = true;
-    return wireProjectCall(doc, null);
+    return;
   }
   projectIds.set(doc, project.id);
   get('project-info').textContent = `${project.name}: ${project.repositories.map((repo) => repo.path).join(', ')}`;
@@ -1525,7 +1667,7 @@ if (typeof document !== 'undefined') {
     if (!value) return;
     renderFooter(document, value.commit);
     document.getElementById('call-listen').value = value.listen || 'auto';
-    if (!value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
+    if (value.projects === false && !value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
   });
   openPage(document, window.location, config);
 }
