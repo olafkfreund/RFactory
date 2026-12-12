@@ -17,6 +17,7 @@ reviewers:
   - codex  # independent plan and diff review of grants.check() enforcement, TOCTOU pre-dispatch checks, and expiry races
   - agy    # independent plan and diff review of switch-off invariants, red tests, deploy scripts, and UI rendering
 files:
+  - core/src/sinks/cfactory-write.js
   - plan/2026-12-12-22-elevated-slice2.md
   - core/src/scope.js
   - core/test/scope.test.js
@@ -130,7 +131,9 @@ bash deploy/k8s/bootstrap-secrets.test.sh
 
 ## Deviations
 
-None yet.
+- Review fix P1 (Codex): the last grant check also runs inside the writer, in `core/src/sinks/cfactory-write.js:99–106`, after `getClient()` connects and before `callTool`. That file is outside the planned list. A check before `writer.apply` cannot catch grant loss while the connection is pending; the two connection-race tests cover it.
+- An empty `RFACTORY_ELEVATED_BUILDS` counts as unset (off), like the five sibling switches and both deploy scripts. agy asked for this; Codex read the spec as requiring a rejection. The lead decided for consistency (it fails safe: empty can only mean off) and amended the spec wording.
+- Review fixes for the other five Codex findings (pod.sh validates before `down`, bootstrap guards, refusal reasons on audit rows, the UI mock shape) are in the same commit.
 
 ## Evidence
 

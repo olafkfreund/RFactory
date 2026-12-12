@@ -17,12 +17,12 @@ No new manager, HTTP routes, UI panel, container file copy, desktop/bot guest im
 Follow the exact `#18` dual-switch pattern (`core/src/scope.js:92-96`):
 
 - **Scope field:** optional boolean `scope.elevated_builds_enabled` (default `false` when omitted).
-- **Environment variable:** `RFACTORY_ELEVATED_BUILDS` (`'on'` or `'off'`, default unset/`'off'`).
+- **Environment variable:** `RFACTORY_ELEVATED_BUILDS` (`'on'` or `'off'`, default unset/`'off'`; an empty value counts as unset, like the sibling switches — lead decision 2026-12-12).
 - **Validation in `loadScope()` (`core/src/scope.js:75-100,250`):**
   - Reject `elevated_builds_enabled: true` on `jira` (`:75-78`) and `github` standalone (`:250`) scopes (`invalid-scope`).
   - Reject non-boolean `elevated_builds_enabled` (`elevated-builds-enabled`).
   - Require `env.RFACTORY_ELEVATED_BUILDS === 'on'` when `scope.elevated_builds_enabled === true` (`elevated-builds-enabled`).
-  - Reject any `env.RFACTORY_ELEVATED_BUILDS` other than unset/`'off'` when `scope.elevated_builds_enabled !== true` (`elevated-builds-enabled-env`).
+  - Reject any `env.RFACTORY_ELEVATED_BUILDS` other than unset, empty or `'off'` when `scope.elevated_builds_enabled !== true` (`elevated-builds-enabled-env`).
   - Require `scope.writes_enabled === true` when `scope.elevated_builds_enabled === true` (`elevated-builds-need-writes`).
 - **Deployment scripts:**
   - `deploy/pod.sh:85-92,142-145`: forward `-e RFACTORY_ELEVATED_BUILDS="$RFACTORY_ELEVATED_BUILDS"` when set, rejecting any value other than `on` or `off` (exit 2).
