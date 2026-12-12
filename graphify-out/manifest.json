@@ -78,8 +78,8 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1797083844.4215307,
-    "seen": 1797083894.481348,
+    "mtime": 1797083844.0,
+    "seen": 1797084555.9081485,
     "ast_hash": "173f7a334f92953331537d16407b3542",
     "semantic_hash": ""
   },
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797083844.4219413,
-    "seen": 1797083894.4818087,
-    "ast_hash": "0737a7960a38d819a529459bfda85f59",
+    "mtime": 1797084521.9880114,
+    "seen": 1797084555.9085631,
+    "ast_hash": "1b69b37bc928c25c2c0c575f3c3ac54d",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -828,8 +828,8 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797083844.4246957,
-    "seen": 1797083894.4818413,
+    "mtime": 1797083844.0,
+    "seen": 1797084555.9085944,
     "ast_hash": "904e3c5eb180b0906b6cde353b3a8151",
     "semantic_hash": ""
   },
@@ -3042,9 +3042,9 @@
     "semantic_hash": ""
   },
   "web/test/agents.test.js": {
-    "mtime": 1797083816.2519503,
-    "seen": 1797083894.4820235,
-    "ast_hash": "2fa8c03b37d293af2b7f9d206a3b8a77",
+    "mtime": 1797084513.1170974,
+    "seen": 1797084555.9087708,
+    "ast_hash": "95e519ca85590b22a399849e025768ae",
     "semantic_hash": ""
   },
   "intent/2026-11-27-27-mcp-server.md": {
@@ -3834,9 +3834,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-27-propose-action.md": {
-    "mtime": 1797083862.1444137,
-    "seen": 1797083894.4827473,
-    "ast_hash": "c11e061621e0c0c9247fbbecc360f483",
+    "mtime": 1797084521.9880114,
+    "seen": 1797084555.9094067,
+    "ast_hash": "d5fd8bf03d8a7bb519f1f36b67eb1f4c",
     "semantic_hash": ""
   },
   "spec/2026-12-12-27-propose-action.md": {

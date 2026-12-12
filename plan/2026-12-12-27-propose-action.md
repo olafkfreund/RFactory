@@ -91,6 +91,7 @@ The lead can remove configured write-scope entries or change them to read before
 
 ## Deviations
 
+- Step 2 also checks the selected repository path for Unicode format and control characters and line and paragraph separators before enqueueing an MCP proposal. The path appears in the approval panel and in descriptions for multi-repository calls.
 - Step 2 now rejects Unicode control characters and line and paragraph separators as well as format characters in MCP arguments. The same check covers the derived effects text, which can contain a fetched card title.
 - The action and field allowlist runs before the bounded view is created. This adds `core/src/actions/allowlist.js` to the changed files so both checks use the same allowlist. Snapshot membership is still checked after the read.
 - MCP proposals carry a server-set origin with the authenticated key name. The approval panel uses it to distinguish agent keys from meeting display names, including names beginning with `MCP: `. This adds `web/public/app.js` and its regression suite `web/test/app.test.js` to the changed files.

@@ -191,14 +191,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
     const effects = deriveEffects(action, args, before);
-    if (agentLive && UNSAFE_DISPLAY.test(effects.text)) return reply(400, 'Invalid display character.');
+    const repositoryPath = repositories?.find((repo) => repo.id === repositoryId).path;
+    if (agentLive && (UNSAFE_DISPLAY.test(effects.text) || UNSAFE_DISPLAY.test(repositoryPath)))
+      return reply(400, 'Invalid display character.');
     const proposed_at = new Date(now()).toISOString();
     const safeArgs = structuredClone(args);
     if (safeArgs.acceptance_criteria) Object.freeze(safeArgs.acceptance_criteria);
     const payload = Object.freeze({ id: randomUUID(), action, ...(requiresElevation ? { grant_id: grantId } : {}), args: Object.freeze(safeArgs),
       effects: Object.freeze(structuredClone(effects)), card_key, card_updated_at: before?.updated_at || null,
       ...(repositories ? { project_id: target.binding.projectId, repository_id: repositoryId,
-        repository_path: repositories.find((repo) => repo.id === repositoryId).path } : {}),
+        repository_path: repositoryPath } : {}),
       ...(origin && { origin }), proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
       ...(proof ? { evidence: Object.freeze({ ...proof, stages: Object.freeze(proof.stages.map((stage) => Object.freeze(stage))) }) } : {}),
       expires_at: new Date(now() + LIFETIME).toISOString() });

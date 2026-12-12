@@ -338,6 +338,21 @@ test('MCP proposal refuses unsafe display text derived from a card', async t => 
   assert.deepEqual(f.events, []);
 });
 
+for (const [label, character] of [['direction control', '\u202e'], ['line separator', '\u2028']]) {
+  test('MCP proposal refuses a selected repository path with a ' + label, async t => {
+    const f = await proposals(t, { repositories: [{ id: 2, path: 'o/a' + character + 'b' }, { id: 3, path: 'o/c' }] });
+    for (const proposal of [
+      { ...create, args: { ...create.args, repository_id: 2 } },
+      { action: 'plan_card', args: { card_key: 'AF-1' } },
+    ]) {
+      assert.deepEqual(await f.propose(proposal), { error: 'bad-request' });
+      assert.deepEqual(f.rows, []);
+      assert.deepEqual(f.events, []);
+    }
+    assert.equal((await f.propose({ ...create, args: { ...create.args, repository_id: 3 } })).state, 'pending');
+  });
+}
+
 test('MCP proposal rejects unknown actions and fields before snapshot', async t => {
   let snapshots = 0;
   const f = await proposals(t, { view: { snapshot() { snapshots++; return { items: [] }; } } });
