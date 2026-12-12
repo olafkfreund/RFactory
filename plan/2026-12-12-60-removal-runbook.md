@@ -134,7 +134,10 @@ Every step below is a **lead step** (never a coder step). Every irreversible del
 
 ## Deviations
 
-None yet.
+- Inventory accepts an unpaired release carrying `node_id` and `aifactory_project_id` so subsequent approvals retain the GitHub and manual actions after CFactory removal. Factory observations for that ID determine eligibility, including running-work holds. The same handoff supports recovery of an archive decision.
+- The read-only inventory module exports `readInventoryConfig` so the pre-check and write client share one source snapshot. Inventory and removal use shared embedded-key redaction.
+- Planning rejects a single-set canary on a shared project with `shared-project`. In `--phase all` an intermediate inventory checks CFactory removal before the first GitHub mutation.
+- Each GitHub mutation checks the approved repository identity. Archive uses GraphQL by node ID. Delete first renames the approved node to a random tombstone, verifies the tombstone name and node ID, then deletes that name. After-checks track surviving renamed nodes.
 
 ## Evidence
 

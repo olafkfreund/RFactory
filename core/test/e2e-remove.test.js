@@ -273,6 +273,20 @@ function makeHarness(world, {
       events.push('gh:user');
       return respond({ login: writeLogin }), child;
     }
+    if (args[0] === 'api' && args[1] === 'graphql') {
+      const field = key => args.find(a => a.startsWith(key + '='))?.slice(key.length + 1);
+      const query = field('query');
+      const repo = world.github.find(r => r.node_id === field('id'));
+      if (!repo) return respond({}, 1), child;
+      const rename = query.includes('updateRepository(input:{repositoryId:$id,name:$name})');
+      const archive = query.includes('archiveRepository(input:{repositoryId:$id})');
+      if (rename) repo.full_name = repo.full_name.split('/')[0] + '/' + field('name');
+      else if (archive) repo.archived = true;
+      else return respond({}, 1), child;
+      events.push(rename ? 'gh:rename:' + repo.full_name : 'gh:archive-id:' + repo.node_id);
+      const repository = { id: repo.node_id, nameWithOwner: repo.full_name, isArchived: repo.archived };
+      return respond({ data: { [rename ? 'updateRepository' : 'archiveRepository']: { repository } } }), child;
+    }
     if (args[0] === 'api' && args.at(-1).startsWith('/repos/')) {
       const repo = world.github.find(r => '/repos/' + r.full_name === args.at(-1));
       return respond(repo ?? {}, repo ? 0 : 1), child;
@@ -430,14 +444,15 @@ test('CLI --apply runs pre-check, ordered CFactory and GitHub deletions, closes 
     ['cfactory_delete_git_repository', { repository_id: 11 }],
   ]);
   const ghMut = h.ghCalls.filter((c) => c.args[0] === 'repo');
-  assert.deepEqual(ghMut, [
-    { command: 'gh', args: ['repo', 'delete', repoPath(10), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
-    { command: 'gh', args: ['repo', 'archive', repoPath(11), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
-  ]);
-  for (const call of ghMut) {
-    const before = h.ghCalls[h.ghCalls.indexOf(call) - 1];
-    assert.deepEqual(before.args, ['api', '--method', 'GET', '/repos/' + call.args[2]]);
-  }
+  assert.equal(ghMut.length, 1);
+  const tombstone = ghMut[0].args[2];
+  assert.match(tombstone, /^olafkfreund\/e2e-20261212-P1-10-rfx-del-[0-9a-f]{32}$/);
+  assert.deepEqual(ghMut[0].args, ['repo', 'delete', tombstone, '--yes']);
+  const i = h.ghCalls.indexOf(ghMut[0]);
+  assert.ok(h.ghCalls[i - 2].args.includes('id=node-10'));
+  assert.ok(h.ghCalls[i - 2].args.includes('name=' + tombstone.split('/')[1]));
+  assert.deepEqual(h.ghCalls[i - 1].args, ['api', '--method', 'GET', '/repos/' + tombstone]);
+  assert.ok(h.events.indexOf('gh:archive-id:node-11') > h.events.indexOf('gh:delete:' + tombstone));
   assert.equal(h.writeCloses.length, 1);
   assert.equal(h.sourceCloses.length, 3);
   // held set 12 and kept entries 1, 2 remain untouched
@@ -473,7 +488,7 @@ test('CLI --apply phased workflow (--phase cfactory then --phase github) and --o
     writeClientFactory: () => { throw new Error('writeClientFactory must not run in --phase github'); },
   });
   assert.equal(rGh.code, 0, rGh.lines.join('\n'));
-  assert.equal(hGh.ghCalls.filter((c) => c.args[0] === 'repo').length, 2);
+  assert.equal(hGh.events.filter(e => /^gh:(delete:|archive-id:)/.test(e)).length, 2);
   assert.equal(rGh.lines.at(-1), '[after-check] ok');
 
   // Canary 1: --only single set without a card, --phase cfactory
@@ -507,9 +522,7 @@ test('CLI --apply phased workflow (--phase cfactory then --phase github) and --o
     ['cfactory_delete_card', { card_key: 'E2E-10' }],
     ['cfactory_delete_git_repository', { repository_id: 10 }],
   ]);
-  assert.deepEqual(hc2.ghCalls.filter((c) => c.args[0] === 'repo').map((c) => c.args), [
-    ['repo', 'delete', repoPath(10), '--yes'],
-  ]);
+  assert.ok(hc2.events.some(e => e.startsWith('gh:delete:' + repoPath(10) + '-rfx-del-')));
   assert.equal(rCanary2.lines.at(-1), '[after-check] ok');
 });
 
@@ -767,7 +780,7 @@ test('canary handoff binds the surviving repository and manual ID into the next 
   const list = t.put('bulk.json', next);
   t.put('holds.json', world.holds);
   const bulk = makeHarness(world, {
-    onGhWrite: ({ fullName }) => fullName === repoPath(10) ? 0 : undefined,
+    onGhWrite: ({ fullName }) => fullName.startsWith(repoPath(10) + '-rfx-del-') ? 0 : undefined,
   });
   const bulkResult = await runCli(applyArgs({ ...t, listFile: list, approved: next }), t.env, bulk);
   assert.equal(bulkResult.code, 1);
@@ -786,4 +799,72 @@ test('only rejects a project shared with another eligible set', () => {
   r.sets[0].project.repository_ids.push(11);
   r.hash = hashOf(r);
   assert.throws(() => buildRemovalPlan(r, { only: r.sets[0].key }), /shared-project/);
+});
+
+test('planner rejects malformed kept projects and default repository IDs', () => {
+  for (const change of [r => { r.kept.projects = {}; }, r => { r.default_repository_id = '1'; }]) {
+    const r = fixture();
+    change(r);
+    r.hash = hashOf(r);
+    assert.throws(() => buildRemovalPlan(r), /^Error: invalid-plan$/);
+  }
+});
+
+test('inventory JSON and Markdown redact embedded write-key shapes', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world, { branchName: () => 'branch' + ALT_WRITE_KEY });
+  const markdown = [];
+  const output = t.file('embedded.json');
+  assert.equal(await inventoryMain(['--holds', t.holdsFile, '--out', output], t.env, l => markdown.push(l), h), 0);
+  for (const rendered of [fs.readFileSync(output, 'utf8'), markdown.join('\n')]) {
+    assert.ok(rendered.includes('branch[redacted]'));
+    assert.ok(!rendered.includes(ALT_WRITE_KEY));
+  }
+});
+
+for (const running of [true, false]) {
+  test(running ? 'running carried project stays held' : 'archive recovery keeps identity and manual action', async () => {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world);
+    const key = repoPath(11).toLowerCase();
+    assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory', '--only', key), t.env, h)).code, 0);
+    world.holds.archive = [{ github: key, by: 'owner', link: COMMENT }];
+    world.holds.releases = [{ github: key, kind: 'unpaired', by: 'owner', link: COMMENT,
+      node_id: 'node-11', aifactory_project_id: 'p11' }];
+    world.factories.p11.pfactory.running = running;
+    const record = await takeInventory({ ...h, env: t.env, factories: world.factories, holds: world.holds });
+    const set = record.sets.find(s => s.key === key);
+    assert.equal(set.state, running ? 'held' : 'archive');
+    assert.deepEqual(set.reasons, running ? ['running-work'] : []);
+    assert.deepEqual(set.actions, running ? [] : ['unregister aifactory project p11', 'archive repository ' + repoPath(11)]);
+    assert.equal(set.github.node_id, 'node-11');
+    if (!running) {
+      t.put('archive.json', record);
+      t.put('holds.json', world.holds);
+      world.factories.p11.pfactory.running = true;
+      t.put('factories.json', world.factories);
+      const changed = await runCli(applyArgs({ ...t, approved: record, listFile: t.file('archive.json') },
+        '--only', key, '--phase', 'github'), t.env, h);
+      assert.equal(changed.code, 1);
+      assert.ok(!world.github.find(r => r.node_id === 'node-11').archived);
+    }
+  });
+}
+
+test('refuses deletion when the tombstone lookup returns a different node ID', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const spawn = (cmd, args, opts) => {
+    if (args.at(-1).startsWith('/repos/') && args.at(-1).includes('-rfx-del-')) {
+      world.github.find(r => '/repos/' + r.full_name === args.at(-1)).node_id = 'replacement';
+    }
+    return h.spawn(cmd, args, opts);
+  };
+  const r = await runCli(applyArgs(t), t.env, h, { spawn });
+  assert.equal(r.code, 4);
+  assert.equal(r.lines.at(-1), 'error: github-delete-failed');
+  assert.ok(!h.events.some(e => e.startsWith('gh:delete:') || e.startsWith('gh:archive-id:')));
 });

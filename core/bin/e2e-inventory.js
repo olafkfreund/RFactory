@@ -66,11 +66,10 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     set.entry = entryProjection(entry);
     const project = projectById.get(entry.aifactory_project_id ?? `repo:${entry.id}`);
     set.project = projectProjection(project);
-    set.factories = Object.fromEntries(names.map((name) => [name, { checked: factories[project.id]?.[name]?.checked ?? false,
-      running: factories[project.id]?.[name]?.running ?? false }]));
   }
   for (const repo of github.repos) {
-    const key = keyOf(repo.full_name);
+    // A surviving renamed target still belongs to its approved set during an after-check.
+    const key = keyOf(repo.full_name) ?? approved?.sets.find(s => s.github?.node_id === repo.node_id)?.key;
     if (!key) continue;
     const set = setFor(key);
     if (set.github) invalid('inventory-ambiguous');
@@ -145,6 +144,20 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     .map((line) => Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === 'github' ? v.toLowerCase() : v])))]));
   const scopeIds = new Set([...scopes.cluster, ...scopes.p620]);
   for (const set of sets) {
+    // An owner-released CFactory canary still has GitHub and manual work on the next list.
+    const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
+    if (carry) {
+      if (set.entry || set.github?.node_id !== carry.node_id ||
+          scopeIds.has(carry.aifactory_project_id) || projectById.has(carry.aifactory_project_id)) invalid('invalid-holds');
+      set.aifactory_project_id = carry.aifactory_project_id;
+    }
+    const projectId = set.project?.id ?? set.aifactory_project_id;
+    if (projectId != null) {
+      set.factories = Object.fromEntries(names.map(name => [name, {
+        checked: factories[projectId]?.[name]?.checked ?? false,
+        running: factories[projectId]?.[name]?.running ?? false,
+      }]));
+    }
     const reasons = [];
     const protectedCards = set.cards.filter((card) => card.card_key.startsWith('FCT-'));
     if (protectedCards.length) {
@@ -156,7 +169,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     if (holds.holds.some((line) => targets(line)[0] === set)) reasons.push('named');
     if (!set.github || !set.entry || connectionById.get(set.entry.connection_id)?.provider !== 'github') reasons.push('unpaired');
     if (set.key.startsWith('freundcloud/')) reasons.push('owner');
-    if (!set.project || names.some((name) => !set.factories[name].checked)) reasons.push('not-checked');
+    if (projectId == null || names.some((name) => !set.factories[name].checked)) reasons.push('not-checked');
     if (scopeIds.has(set.project?.id)) reasons.push('scope');
     if (set.entry?.id === cfactory.default_repository_id) reasons.push('default');
     if (set.cards.some((card) => card.status !== 'backlog' || card.stage_runs > 0 || card.correlation_key) ||
@@ -173,13 +186,6 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   for (const set of sets) {
     const archive = holds.archive.some((line) => targets(line)[0] === set);
     set.state = set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
-    // An owner-released CFactory canary still has GitHub and manual work on the next list.
-    const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
-    if (carry) {
-      if (set.state !== 'remove' || set.entry || set.github?.node_id !== carry.node_id ||
-          scopeIds.has(carry.aifactory_project_id) || projectById.has(carry.aifactory_project_id)) invalid('invalid-holds');
-      set.aifactory_project_id = carry.aifactory_project_id;
-    }
     const manualProject = set.entry?.aifactory_project_id ?? set.aifactory_project_id;
     set.actions = set.state === 'held' ? [] : [
       ...set.cards.map((card) => `delete card ${card.card_key}`),
@@ -265,7 +271,7 @@ const USAGE = 'usage: e2e-inventory --holds <file> --out <file> [--factories <fi
   'e2e-inventory --check <list.json> --holds <file> [--factories <file>] [--after]';
 
 // every gh call is a GET with fixed arguments and no shell; stderr is dropped so no raw error text can leak
-function readGithub(spawn) {
+function readGithub(spawn, approved) {
   const get = (endpoint) => new Promise((resolve, reject) => {
     const bad = () => reject(fail('github-read-failed'));
     let child;
@@ -302,8 +308,13 @@ function readGithub(spawn) {
       if (!seen.has(row.full_name)) seen.set(row.full_name, row);
     }
     const repos = [];
+    const approvedIds = new Set(approved?.sets.map(s => s.github?.node_id));
     for (const row of seen.values()) {
-      if (!E2E_NAME.test(row.name) || !['olafkfreund', 'freundcloud'].includes(row.owner.login.toLowerCase())) continue;
+      if (!['olafkfreund', 'freundcloud'].includes(row.owner.login.toLowerCase())) continue;
+      if (!approvedIds.has(row.node_id) && !E2E_NAME.test(row.name)) {
+        if (/^e2e-\d{8}-p1-\d+-rfx-del-[0-9a-f]{32}$/i.test(row.name)) throw fail('inventory-ambiguous');
+        continue;
+      }
       if (row.full_name !== `${row.owner.login}/${row.name}`) throw fail('github-read-failed');
       const base = `/repos/${row.full_name}`;
       const branches = (await list(`${base}/branches?per_page=100`)).map((b) => {
@@ -440,7 +451,7 @@ async function readInventory({ config, expectedSource, holds, factories = {}, ap
       await source.start();
       cfactory = await source.inventory();
     } catch { throw fail('inventory-read-failed'); }
-    const github = await readGithub(spawn);
+    const github = await readGithub(spawn, approved);
     // redaction before the hash, so the file on disk verifies
     const record = redactor.logSafe(build({ cfactory, github, scopes: { cluster: scopes.cluster, p620: scopes.p620 }, factories, holds,
       approved }));

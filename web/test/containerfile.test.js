@@ -25,10 +25,20 @@ test('Containerfile copies every relative require of the web desktop path', () =
 
 function copiedPaths(contents) {
   const copied = [...contents.matchAll(/^COPY (?:--chown=\S+ )?(.+) \S+$/gm)]
-    .flatMap((m) => m[1].split(/\s+/));
-  return (rel) => copied.some((c) => path.resolve('/', c) === '/' || rel === c || rel.startsWith(`${c.replace(/\/$/, '')}/`));
+    .flatMap((m) => m[1].split(/\s+/))
+    .map(src => path.posix.normalize(src).replace(/\/$/, ''));
+  return (rel) => copied.some((c) => c === '.' || rel === c || rel.startsWith(`${c}/`));
 }
 
 test('whole-context COPY includes the removal tool', () => {
   assert.ok(copiedPaths('COPY . /app')('core/tools/e2e-remove.js'));
+});
+
+test('directory COPY sources use normalized POSIX paths', () => {
+  for (const src of ['./core', 'core/']) {
+    const copied = copiedPaths(`COPY ${src} /app/core`);
+    assert.ok(copied('core/tools/e2e-remove.js'));
+    assert.ok(copied('core'));
+    assert.ok(!copied('core-other/file'));
+  }
 });

@@ -199,8 +199,11 @@ function makeRedactor(secrets) {
   function redactString(input) {
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
+    for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
+      spans.push([match.index, match.index + match[0].length]);
+    }
     if (spans.length) {
-      // Match both against the original string so an overlap cannot hide part of either credential.
+      // Match all against the original string so an overlap cannot hide part of either credential.
       for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
       let cursor = 0;
       result = '';

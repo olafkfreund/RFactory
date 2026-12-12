@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { spawn: nodeSpawn } = require('node:child_process');
 const { isDeepStrictEqual: equal } = require('node:util');
@@ -32,7 +33,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const fail = (code) => { throw new Error(code); };
 
 function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
-  if (!object(approved) || approved.version !== 1 || !Array.isArray(approved.sets) || !object(approved.kept) ||
+  if (!object(approved) || approved.version !== 1 || !Array.isArray(approved.sets) || !Array.isArray(approved.kept?.projects) ||
+      !Number.isInteger(approved.default_repository_id) ||
       !approved.sets.every(s => object(s) && typeof s.key === 'string' && ['remove', 'archive', 'held'].includes(s.state)) ||
       !Array.isArray(approved.scopes?.cluster) || !Array.isArray(approved.scopes?.p620)) fail('invalid-plan');
   if (hashOf(approved) !== approved.hash) fail('list-hash-mismatch');
@@ -112,6 +114,10 @@ function comparePartial(approved, fresh, options, intermediate) {
       if (cards.has(card.card_key)) changes.push(`changed ${set.key} card ${card.card_key} remains`);
     }
 
+    if (intermediate && Object.hasOwn(set, 'aifactory_project_id') &&
+        (!equal(set.factories, now?.factories) || set.state !== now?.state || !equal(set.reasons, now?.reasons))) {
+      changes.push(`changed ${set.key} factory eligibility`);
+    }
     if (intermediate && set.github) {
       if (!equal(set.github, now?.github)) changes.push(`changed ${set.key} github`);
     } else if (!intermediate && set.state === 'archive') {
@@ -232,15 +238,36 @@ async function verifyGithubLogin(spawn, timeoutMs) {
   if (!object(user) || user.login !== 'olafkfreund') fail('github-delete-failed');
 }
 
+async function ghJson(spawn, args, timeoutMs) {
+  const text = await runGh(spawn, args, timeoutMs);
+  try { return JSON.parse(text); } catch { fail('github-delete-failed'); }
+}
+
+async function verifyGithubRepo(spawn, fullName, nodeId, timeoutMs) {
+  const repo = await ghJson(spawn, ['api', '--method', 'GET', `/repos/${fullName}`], timeoutMs);
+  if (repo?.node_id !== nodeId || repo.full_name !== fullName) fail('github-delete-failed');
+}
+
 async function applyGithubStep(spawn, step, timeoutMs) {
-  if ((step.kind !== 'github_delete_repo' && step.kind !== 'github_archive_repo') ||
-      typeof step.fullName !== 'string' || !setKeyPattern.test(step.fullName.toLowerCase())) fail('internal');
-  const verb = step.kind === 'github_archive_repo' ? 'archive' : 'delete';
-  const text = await runGh(spawn, ['api', '--method', 'GET', `/repos/${step.fullName}`], timeoutMs);
-  let repo;
-  try { repo = JSON.parse(text); } catch { fail('github-delete-failed'); }
-  if (repo?.node_id !== step.nodeId || repo.full_name !== step.fullName) fail('github-delete-failed');
-  await runGh(spawn, ['repo', verb, step.fullName, '--yes'], timeoutMs);
+  const { fullName, nodeId } = step;
+  if (!setKeyPattern.test(fullName.toLowerCase())) fail('internal');
+  await verifyGithubRepo(spawn, fullName, nodeId, timeoutMs);
+  if (step.kind === 'github_archive_repo') {
+    const query = 'mutation($id:ID!){archiveRepository(input:{repositoryId:$id}){repository{id nameWithOwner isArchived}}}';
+    const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId], timeoutMs);
+    const repo = result?.data?.archiveRepository?.repository;
+    if (result?.errors || repo?.id !== nodeId || repo.nameWithOwner !== fullName || repo.isArchived !== true) fail('github-delete-failed');
+    return;
+  }
+  const [owner, name] = fullName.split('/');
+  const tombstone = name + '-rfx-del-' + randomBytes(16).toString('hex');
+  const target = owner + '/' + tombstone;
+  const query = 'mutation($id:ID!,$name:String!){updateRepository(input:{repositoryId:$id,name:$name}){repository{id nameWithOwner}}}';
+  const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId, '-f', 'name=' + tombstone], timeoutMs);
+  const repo = result?.data?.updateRepository?.repository;
+  if (result?.errors || repo?.id !== nodeId || repo.nameWithOwner !== target) fail('github-delete-failed');
+  await verifyGithubRepo(spawn, target, nodeId, timeoutMs);
+  await runGh(spawn, ['repo', 'delete', target, '--yes'], timeoutMs);
 }
 
 function describeStep(step) {
@@ -278,7 +305,7 @@ async function main(argv, env, write, {
   githubTimeoutMs = GITHUB_TIMEOUT_MS,
 } = {}) {
   let redactor = makeRedactor([]);
-  const out = (line) => write(redactor.logSafe(String(line).replace(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g, '[redacted]')));
+  const out = (line) => write(redactor.logSafe(String(line)));
   const args = parseArgs(argv);
   if (!args) { out(USAGE); return 2; }
 

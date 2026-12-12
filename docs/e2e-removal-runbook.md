@@ -12,7 +12,8 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
   - project `5d78d4b9-35f9-4445-92c1-78f3ff60a494` or any project listed in configured scope files;
   - `olafkfreund/tfactory-testing`, `olafkfreund/aifactory-demo`, or any non-`e2e-*` GitHub repository;
   - any `FCT-*` card key (including `FCT-164` and `FCT-165`);
-  - any set with non-empty `reasons` or `state: "held"`.
+  - a selected set with non-empty `reasons`.
+- Held sets are skipped in bulk. Selecting a held set with `--only` returns `unknown-set` (exit `4`).
 
 ## CLI reference
 
@@ -120,7 +121,7 @@ Verify card-then-entry deletion on one `remove` set that has a `backlog` card (`
    node core/tools/e2e-remove.js \
      --list ~/.config/rfactory/e2e-list-2.json \
      --approve-hash <new-hash> \
-     --holds ~/.config/rfactory/e2e-holds.json \
+     --holds ~/.config/rfactory/e2e-holds-2.json \
      --factories ~/.config/rfactory/e2e-factories.json \
      --only <set-with-card> \
      --phase cfactory \
@@ -132,11 +133,11 @@ Verify card-then-entry deletion on one `remove` set that has a `backlog` card (`
 
 ### Carry each CFactory canary into the next approval
 
-Keep each approved list and its holds and factories files. From the canary's original approved row, record the exact GitHub full name, `node_id`, and `entry.aifactory_project_id` (including a JSON null) on issue #60. The surviving GitHub repository now lacks a CFactory entry, so a fresh inventory would normally classify it as held for `unpaired` and `not-checked`.
+Keep each approved list with the holds and factories files used to produce it. Before editing, copy the previous holds file to `e2e-holds-2.json` for Canary 2 or `e2e-holds-bulk.json` for bulk removal. Use that copy with `--holds` for the new inventory and every apply or check against its list. If factory observations change, save the refreshed facts in a new file and use its path with that list. From the canary's original approved row, record the exact GitHub full name, `node_id`, and `entry.aifactory_project_id` (including a JSON null) on issue #60. The surviving GitHub repository now lacks a CFactory entry, so a fresh inventory would normally classify it as held for `unpaired` and `not-checked`.
 
 Recheck the three factories against the saved project ID and confirm the GitHub identity. Obtain the owner's issue-comment authorization for the remaining GitHub deletion and manual AIFactory action and for each release. Reconcile holds, releases and archive decisions in the next holds file. Replace obsolete entry-ID selectors for the canary with its exact GitHub name, retaining the authority and reason for each decision. Keep unrelated holds intact. For these delete canaries, stop on a conflicting archive decision or unresolved hold.
 
-Add a GitHub-keyed `unpaired` release carrying the two IDs from the original row, and a separate GitHub-keyed `not-checked` release. Use the owner's name and actual issue #60 comment link for both. For example, the two objects in `releases` have this form:
+Add a GitHub-keyed `unpaired` release carrying the two IDs from the original row, and, only for an owner-accepted inspection gap, a separate GitHub-keyed `not-checked` release. The carried project ID supplies factory observations. Running work holds the set even with both releases. Use the owner's name and actual issue #60 comment link for both. For example, the two objects in `releases` have this form:
 
 ```json
 [
@@ -168,7 +169,7 @@ Execute in strict order: CFactory first, manual AIFactory second, GitHub last.
    node core/tools/e2e-remove.js \
      --list ~/.config/rfactory/e2e-list-bulk.json \
      --approve-hash <bulk-hash> \
-     --holds ~/.config/rfactory/e2e-holds.json \
+     --holds ~/.config/rfactory/e2e-holds-bulk.json \
      --factories ~/.config/rfactory/e2e-factories.json \
      --phase cfactory \
      --apply
@@ -185,7 +186,7 @@ AIFactory project unregistration has no MCP delete tool. With **explicit owner O
 
 ### Phase C: bulk GitHub repository removal and archiving
 
-`--phase github` verifies the exact post-CFactory intermediate state (including unchanged GitHub `node_id`s and unchanged held/kept sets) and confirms `gh` is signed in as `olafkfreund` before each batch. Immediately before each mutation it looks up the exact name and refuses a different full name or node ID. A residual race remains if the repository name is reassigned between that lookup and the name-based `gh repo` command. Coordinate a window without renames, transfers or replacements before running `gh repo delete <repo> --yes` or `gh repo archive <repo> --yes`.
+`--phase github` verifies the exact post-CFactory intermediate state (including unchanged GitHub `node_id`s and unchanged held/kept sets) and confirms `gh` is signed in as `olafkfreund` before each batch. Each write first checks the approved name and node ID. Archiving uses GraphQL `archiveRepository` with the approved node ID. Deletion renames that node with `updateRepository` to `<name>-rfx-del-<32 random hex digits>`, verifies the returned identity and looks up the exact tombstone name. Only a matching node ID and full name permit `gh repo delete <owner>/<tombstone> --yes`. The residual race requires another actor to take over that random name between the final lookup and deletion.
 
 1. **Obtain explicit owner OK at run time**, then apply:
 
@@ -193,7 +194,7 @@ AIFactory project unregistration has no MCP delete tool. With **explicit owner O
    node core/tools/e2e-remove.js \
      --list ~/.config/rfactory/e2e-list-bulk.json \
      --approve-hash <bulk-hash> \
-     --holds ~/.config/rfactory/e2e-holds.json \
+     --holds ~/.config/rfactory/e2e-holds-bulk.json \
      --factories ~/.config/rfactory/e2e-factories.json \
      --phase github \
      --apply
@@ -208,7 +209,7 @@ Run the standalone post-removal check against the bulk approved list:
 ```bash
 node core/bin/e2e-inventory.js \
   --check ~/.config/rfactory/e2e-list-bulk.json \
-  --holds ~/.config/rfactory/e2e-holds.json \
+  --holds ~/.config/rfactory/e2e-holds-bulk.json \
   --factories ~/.config/rfactory/e2e-factories.json \
   --after
 ```
@@ -239,9 +240,11 @@ Repository 21 (`363c82fe-ac47-4e9b-8322-0108275b8f54`) stays held until its own 
 ## Partial-failure recovery and rollback
 
 - **On any non-zero exit (exit `1` drift or exit `4` `[stopped] after <n>/<total> actions`):** Stop immediately. Do not retry with the old list or old hash.
+- If a rename may have succeeded, look up the approved node ID and inspect its current owner and name. A surviving tombstone is unfinished work even if the old name is absent. Record it on issue #60. With explicit owner OK, restore the verified node to its original name before fresh inventory. Stop if another repository occupies that name or identity is uncertain.
+- Preserve every outstanding archive decision. If its CFactory entry disappeared, copy the old holds file to a new recovery file, change the archive selector from the vanished entry ID to the exact surviving GitHub name, and retain its author and issue link. Carry the approved node ID and outstanding manual project ID in the GitHub-keyed unpaired release. Recheck factory activity. Verify the fresh list shows the same node ID, `archive repository <full-name>` and `unregister aifactory project <id>` for outstanding manual work. Record any completed manual action on the issue and reconcile it with the owner before approval.
 - **Recovery sequence:** Inspect what `[applied]` lines succeeded, reconcile the holds for any deleted entries as in the canary handoff, then run `node core/bin/e2e-inventory.js --holds <holds.json> --factories <factories.json> --out <new-list.json>` (omit `--factories` only when the approved workflow used no factories file) to capture the actual live state, post the new list and hash on issue #60, and obtain a new Gate 2 `OK <new-hash>` before continuing.
 - **Rollback capabilities:**
   - **GitHub `gh repo delete`:** **Irreversible** (which is why GitHub runs last after both canaries, pre-checks, and explicit owner runtime OK).
-  - **GitHub `gh repo archive`:** Reversible with `gh repo unarchive <owner/repo>`.
+  - **GitHub archive:** Reversible with `gh repo unarchive <owner/repo>`.
   - **CFactory repository entries:** Deleted entries can be re-registered from the archived approved inventory JSON.
   - **CFactory cards:** Soft-deleted cards remain in CFactory's database audit history.
