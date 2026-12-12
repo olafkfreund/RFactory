@@ -5,13 +5,22 @@ const http = require('node:http');
 const { test } = require('node:test');
 const { createShare, titleFor, callLaunchArgs, installCaptureGuard } = require('./share');
 const { URL_BOARD } = require('./viewer/route');
+const { encode, createDecoder } = require('../../runner/protocol');
 const board = () => ({ project: 'factory', at: '2026-11-19T00:00:00.000Z',
   columns: Object.fromEntries(['backlog', 'ready', 'in_progress', 'blocked', 'done'].map((key) => [key, { total: 0, shown: 0, omitted: 0 }])), cards: [] });
+const logData = (over = {}) => ({ repo: 'notes-api', sha: 'a'.repeat(40), at: '2026-11-19T09:05:00Z', lines: ['first'], ...over });
+const cardData = (over = {}, cardOver = {}) => ({
+  project: 'factory', repository_id: 2, at: '2026-11-19T09:05:00Z',
+  card: { key: 'FCT-12', title: 'Fix build', column: 'in_progress', priority: 2, tier: 'hard',
+    stages: { plan: 'done', code: 'running', test: 'none' }, ...cardOver },
+  ...over,
+});
 
 let chromium;
 try { ({ chromium } = require('playwright-core')); } catch { /* browser unavailable */ }
 const chrome = process.env.RF_TEST_CHROME || '/etc/profiles/per-user/olafkfreund/bin/google-chrome-stable';
-const browser = { skip: !chromium && 'playwright-core unavailable' };
+const required = process.env.RFACTORY_REQUIRE_BROWSER === '1';
+const browser = { skip: !required && !chromium && 'playwright-core unavailable' };
 
 test('one nonce fixes the Chrome capture source at call launch', () => {
   assert.deepEqual(callLaunchArgs('once'), ['--auto-select-desktop-capture-source=RFactory share once']);
@@ -85,6 +94,7 @@ test('viewer navigation, popup and window close report target change', browser, 
 });
 
 async function fixture(t) {
+  assert.ok(chromium, 'playwright-core is required');
   const serve = (handler) => new Promise((resolve) => {
     const server = http.createServer(handler).listen(0, '127.0.0.1', () => resolve(server));
   });
@@ -264,5 +274,90 @@ test('a second stop during a teardown waits for it: the tab is gone when it retu
   await share.stop();
   assert.equal(page.isClosed(), true);
   await first;
+});
+
+function wireRoundTrip(msg) {
+  const out = [];
+  createDecoder((m) => out.push(m), (r) => assert.fail(`unexpected drop: ${r}`)).write(encode(msg));
+  assert.equal(out.length, 1);
+  return out[0];
+}
+
+test('card view round-trips FCT-12 over the runner protocol, pins its tuple, and refuses FCT-13 and mismatches before render', browser, async (t) => {
+  const f = await fixture(t);
+  const events = [];
+  const share = createShare({ context: f.context, callPage: f.callPage, callNonce: 'once', clickShare: pick('once'), send: (m) => events.push(m) });
+
+  // Invalid card frame on openView fails before opening any tab.
+  await assert.rejects(share.openView({ share_id: 'bad', nonce: 'once', view: 'card', data: cardData({ extra: 1 }) }), /invalid view/);
+  assert.equal(share.active, null);
+
+  // Round-trip valid tagged FCT-12 frame on the runner wire and render it.
+  const openMsg = wireRoundTrip({ type: 'view-open', share_id: 'c1', nonce: 'once', view: 'card', data: cardData() });
+  await share.openView(openMsg);
+  assert.equal(share.active.page.url(), URL_BOARD);
+  assert.equal(await share.active.page.title(), titleFor('once'));
+  assert.match(await share.active.page.locator('.rf-banner').innerText(), /CFactory card · read-only/);
+  assert.equal(await share.active.page.locator('.rf-key').textContent(), 'FCT-12');
+  assert.equal(await share.active.page.locator('.rf-title').textContent(), 'Fix build');
+  const beforeDom = await share.active.page.locator('#rf-board').innerHTML();
+
+  // Try to update that active share to FCT-13 (valid on wire, refused by guest pin before render).
+  const otherCardMsg = wireRoundTrip({ type: 'view-data', share_id: 'c1', view: 'card', data: cardData({}, { key: 'FCT-13', title: 'Wrong card' }) });
+  await assert.rejects(share.updateView(otherCardMsg));
+  assert.equal(await share.active.page.locator('#rf-board').innerHTML(), beforeDom);
+
+  // Reject wrong ID, omitted tag, mismatched tag, project, repository_id and bad shape before render.
+  for (const bad of [
+    { share_id: 'foreign', view: 'card', data: cardData({}, { title: 'Tampered' }) },
+    { share_id: 'c1', data: cardData({}, { title: 'Untagged' }) },
+    { share_id: 'c1', view: 'board', data: cardData({}, { title: 'Board tag' }) },
+    { share_id: 'c1', view: 'log', data: cardData({}, { title: 'Log tag' }) },
+    { share_id: 'c1', view: 'card', data: cardData({ project: 'other' }, { title: 'Other project' }) },
+    { share_id: 'c1', view: 'card', data: cardData({ repository_id: 99 }, { title: 'Other repo' }) },
+    { share_id: 'c1', view: 'card', data: cardData({ extra: true }, { title: 'Extra outer' }) },
+    { share_id: 'c1', view: 'card', data: cardData({}, { description: 'MEMBER-ONLY', title: 'Extra inner' }) },
+    { share_id: 'c1', view: 'card', data: board() },
+  ]) {
+    await assert.rejects(share.updateView(bad), JSON.stringify(bad));
+    assert.equal(await share.active.page.locator('#rf-board').innerHTML(), beforeDom);
+  }
+
+  // Valid tagged FCT-12 update with identical pinned tuple renders the new title and column.
+  const sameCardMsg = wireRoundTrip({ type: 'view-data', share_id: 'c1', view: 'card', data: cardData({}, { title: 'Updated build', column: 'done' }) });
+  await share.updateView(sameCardMsg);
+  assert.equal(await share.active.page.locator('.rf-title').textContent(), 'Updated build');
+  assert.equal(await share.active.page.locator('.rf-column h2').textContent(), 'done');
+
+  // Capture guard, stop, close and closed-ID handling remain intact.
+  await share.startShare('c1');
+  await share.stopShare('c1');
+  await share.closeView('c1');
+  assert.equal(share.active, null);
+  await assert.rejects(share.openView(openMsg), /invalid view/);
+  assert.deepEqual(events, []);
+});
+
+test('legacy untagged updates match shape to the active board or log view', browser, async (t) => {
+  const f = await fixture(t);
+  const share = createShare({ context: f.context, callPage: f.callPage, callNonce: 'once' });
+
+  await share.openView({ share_id: 'b1', nonce: 'once', view: 'board', data: board() });
+  const boardDom = await share.active.page.locator('#rf-board').innerHTML();
+  await assert.rejects(share.updateView({ share_id: 'b1', data: logData() }));
+  await assert.rejects(share.updateView({ share_id: 'b1', data: cardData() }));
+  assert.equal(await share.active.page.locator('#rf-board').innerHTML(), boardDom);
+  await share.updateView({ share_id: 'b1', data: { ...board(), project: 'board-ok' } });
+  assert.match(await share.active.page.locator('.rf-project').innerText(), /board-ok/);
+  await share.closeView('b1');
+
+  await share.openView({ share_id: 'l1', nonce: 'once', view: 'log', data: logData() });
+  const logDom = await share.active.page.locator('#rf-board').innerHTML();
+  await assert.rejects(share.updateView({ share_id: 'l1', data: board() }));
+  await assert.rejects(share.updateView({ share_id: 'l1', data: cardData() }));
+  assert.equal(await share.active.page.locator('#rf-board').innerHTML(), logDom);
+  await share.updateView({ share_id: 'l1', data: logData({ lines: ['log-ok'] }) });
+  assert.equal(await share.active.page.locator('.rf-log').textContent(), 'log-ok');
+  await share.closeView('l1');
 });
 

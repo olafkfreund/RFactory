@@ -18,8 +18,10 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
 need_kube; need_cmds curl jq node
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_ADMIN_COOKIE VERIFY_OTHER_SCOPE
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_ADMIN_COOKIE VERIFY_OTHER_SCOPE
 VERIFY_SCOPE=${VERIFY_SCOPE:-verify-scope}
 MARKER=rfmark-$(cat /proc/sys/kernel/random/uuid)
 LUKS=4c554b53babe # "LUKS" 0xba 0xbe
