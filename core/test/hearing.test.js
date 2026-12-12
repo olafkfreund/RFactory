@@ -608,6 +608,63 @@ test('K and Kay wake only at sentence boundaries in platform captions', () => {
   }
 });
 
+test('card share parsing covers full addressed requests and prefix corrections per caption slot', () => {
+  const { heard, clock, addressed } = setup(20);
+  const say = (id, text) => { heard(id, text); clock.tick(20); };
+  say('a', 'Factory, show FCT-1. Factory, please, could you display card abc2-3?');
+  say('a', 'Factory, show FCT-12. Factory, please, could you display card ABC2-3!');
+  say('a', 'Factory, show FCT-12!');
+  assert.deepEqual(addressed.map((a) => [a.kind, a.target?.card_key]), [['share','FCT-1'], ['share','ABC2-3'], ['share','FCT-12']]);
+  assert.equal(addressed[0].target.slot, addressed[2].target.slot);
+  assert.notEqual(addressed[0].target.slot, addressed[1].target.slot);
+  for (const bad of ['show FCT-', 'show card', 'share FCT-1 and FCT-2', 'show board and FCT-3', 'show FCT-2 then click', 'show ABCDEFGHIJKLM-123']) {
+    say(bad, 'Factory, ' + bad);
+    assert.equal(addressed.at(-1).kind, 'share-clarify', bad);
+  }
+  say('question', 'Factory, what happened to FCT-12?');
+  assert.equal(addressed.at(-1).kind, 'question');
+});
+
+test('card corrections invalidate removed caption slots without disturbing ordinary display questions', () => {
+  const requests = [], invalidated = [];
+  const { heard } = createHearing({ onAddressed: (item) => requests.push(item),
+    onCardCorrection: (slot) => invalidated.push(slot) });
+  const say = (text) => heard({ id: 'one', text, speaker: 'Person', settled: true });
+  say('Factory, show FCT-12. Factory, show FCT-13');
+  const slots = requests.map((r) => r.target.slot);
+  say('Factory, show FCT-12');
+  assert.deepEqual(invalidated, [slots[1]]);
+  say('Someone said that in passing.');
+  assert.deepEqual(invalidated, [slots[1], slots[0]]);
+  say('Factory, show follow-up tasks');
+  assert.equal(requests.at(-1).kind, 'question');
+});
+
+test('punctuated display verbs route exact card targets and clarify incomplete or mixed targets', () => {
+  const requests = [];
+  const { heard } = createHearing({ onAddressed: (item) => requests.push(item) });
+  for (const [i, text] of ['share: card FCT-12', 'show…card fct-12!', 'share — card FCT-12', 'share | card FCT-12',
+    'share: card', 'show, card FCT-', 'share: card FCT-12 then open the screen', 'share -12'].entries()) {
+    heard({ id: i, speaker: 'Person', text: 'Factory, ' + text, settled: true });
+    assert.deepEqual([requests.at(-1).kind, requests.at(-1).target?.card_key],
+      i < 4 ? ['share', 'FCT-12'] : ['share-clarify', undefined], text);
+  }
+});
+
+test('relabelled self captions invalidate only their previously dispatched card slots', () => {
+  for (const speaker of ['You', 'Factory (AI)']) {
+    const requests = [], invalidated = [];
+    const { heard } = createHearing({ onAddressed: (item) => requests.push(item), onCardCorrection: (slot) => invalidated.push(slot) });
+    const text = 'Factory, show FCT-12. Factory, show FCT-13';
+    heard({ id: 1, speaker: 'Person', text, settled: true });
+    heard({ id: 2, speaker: 'Person', text: 'Factory, show FCT-14', settled: true });
+    heard({ id: 1, speaker, text });
+    heard({ id: 1, speaker, text });
+    assert.deepEqual(invalidated, requests.slice(0, 2).map((item) => item.target.slot));
+    assert.equal(requests.length, 3);
+  }
+});
+
 test('test watch recognizes only the enabled whole addressed request', () => {
   for (const testWatch of [undefined, false, true]) {
     const out = [];
@@ -652,4 +709,20 @@ test('a pre-call caption can gain ordinary commands after joining with watches e
   edit('Factory, move FCT-12 to ready.', live);
   edit('Factory, tell me when the tests on FCT-12 finish.', live);
   assert.deepEqual(kinds, ['question', 'action']);
+});
+
+test('watch and card share dispatch distinct targets even when a caption changes origin', () => {
+  const requests = [];
+  const { heard } = createHearing({ testWatch: true, onAddressed: (item) => requests.push(item) });
+  const live = {};
+  const say = (id, text, origin = live) => heard({ id, text, speaker: 'Owner', origin, settled: true });
+  say('watch', 'Factory, tell me when the tests on FCT-12 finish.');
+  say('card', 'Pre-call caption', null);
+  say('card', 'Factory, share card FCT-12');
+  say('other', 'Factory, watch the tests on FCT-12');
+  assert.deepEqual(requests.map(({ kind, key, origin, target }) => [kind, key, origin, target?.card_key]), [
+    ['watch', 'FCT-12', live, undefined],
+    ['share', undefined, undefined, 'FCT-12'],
+    ['question', undefined, undefined, undefined],
+  ]);
 });

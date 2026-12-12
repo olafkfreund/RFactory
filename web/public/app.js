@@ -978,9 +978,10 @@ function renderShare(doc) {
       b.addEventListener('click', fn);
       return b;
     };
-    if (s.reason !== undefined && s.state !== 'running') li.appendChild(el(doc, 'span', `Can't share the board right now: ${s.reason}`, 'action-text'));
+    const card = s.view === 'card' && s.card_key && `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})`;
+    if (s.reason !== undefined && s.state !== 'running') li.appendChild(el(doc, 'span', `Can't share ${card || (s.view === 'card' ? 'a card' : 'the board')} right now: ${s.reason}`, 'action-text'));
     else if (s.state === 'proposed') {
-      li.appendChild(el(doc, 'span', s.approval_text || `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`, 'action-text'));
+      li.appendChild(el(doc, 'span', s.approval_text || (card ? `Share live ${card}, refreshed every 30 seconds.` : `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`), 'action-text'));
       li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
       if (store.canApprove) {
         const row = el(doc, 'div', undefined, 'share-buttons');
@@ -989,7 +990,7 @@ function renderShare(doc) {
         li.appendChild(row);
       }
     } else {
-      const what = s.view === 'log' ? 'investigation log' : 'CFactory board';
+      const what = card || (s.view === 'log' ? 'investigation log' : 'CFactory board');
       li.appendChild(el(doc, 'span', s.state === 'running' ? `Sharing: ${what}` : `${s.state}: ${what}`, 'action-text'));
       const row = el(doc, 'div', undefined, 'share-buttons');
       row.appendChild(button('Stop', () => decideShare(doc, 'stop', undefined, s.id)));

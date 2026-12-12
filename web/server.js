@@ -638,7 +638,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   record.prune();
   setInterval(() => record.prune(), 86400000).unref();
   if (scope.shares_enabled) {
-    shares = require('./shares.js').createShareManager({ board: () => source.boardView(), record, redactor, scope, approvers: roles, enabled: true });
+    shares = require('./shares.js').createShareManager({ board: () => source.boardView(), source, rebind, record, redactor, scope, approvers: roles, enabled: true });
     await shares.recover();
   }
   const mayUseMeeting = (id, email) => roles.has(email, 'member') && scope.projects?.allow.some(p => p.id === id) && meetingMember(scope, id, email);

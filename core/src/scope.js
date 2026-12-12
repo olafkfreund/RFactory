@@ -188,6 +188,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (Object.hasOwn(scope, 'shares_enabled') && typeof scope.shares_enabled !== 'boolean') throw new Error('shares-enabled');
   if (scope.shares_enabled === true && env.RFACTORY_SHARES !== 'on') throw new Error('shares-enabled');
   if (scope.shares_enabled !== true && env.RFACTORY_SHARES && env.RFACTORY_SHARES !== 'off') throw new Error('shares-enabled-env');
+  if (Object.hasOwn(scope, 'card_shares_enabled') &&
+      (typeof scope.card_shares_enabled !== 'boolean' || (scope.card_shares_enabled && scope.shares_enabled !== true))) throw new Error('card-shares-enabled');
   if (Object.hasOwn(scope, 'elevated_builds_enabled') && typeof scope.elevated_builds_enabled !== 'boolean') throw new Error('elevated-builds-enabled');
   if (scope.elevated_builds_enabled === true) {
     if (env.RFACTORY_ELEVATED_BUILDS !== 'on') throw new Error('elevated-builds-enabled');
