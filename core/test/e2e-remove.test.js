@@ -8,7 +8,7 @@ const nodePath = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { buildRemovalPlan, compareBeforePhase, compareAfterPhase, main } = require('../tools/e2e-remove.js');
-const { hashOf, takeInventory } = require('../bin/e2e-inventory.js');
+const { hashOf, takeInventory, main: inventoryMain } = require('../bin/e2e-inventory.js');
 
 function fixture() {
   const sets = ['remove', 'archive', 'held'].map((state, i) => {
@@ -273,6 +273,10 @@ function makeHarness(world, {
       events.push('gh:user');
       return respond({ login: writeLogin }), child;
     }
+    if (args[0] === 'api' && args.at(-1).startsWith('/repos/')) {
+      const repo = world.github.find(r => '/repos/' + r.full_name === args.at(-1));
+      return respond(repo ?? {}, repo ? 0 : 1), child;
+    }
     if (args[0] === 'repo' && (args[1] === 'delete' || args[1] === 'archive')) {
       const verb = args[1];
       const fullName = args[2];
@@ -430,8 +434,12 @@ test('CLI --apply runs pre-check, ordered CFactory and GitHub deletions, closes 
     { command: 'gh', args: ['repo', 'delete', repoPath(10), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
     { command: 'gh', args: ['repo', 'archive', repoPath(11), '--yes'], options: { stdio: ['ignore', 'pipe', 'ignore'] } },
   ]);
+  for (const call of ghMut) {
+    const before = h.ghCalls[h.ghCalls.indexOf(call) - 1];
+    assert.deepEqual(before.args, ['api', '--method', 'GET', '/repos/' + call.args[2]]);
+  }
   assert.equal(h.writeCloses.length, 1);
-  assert.equal(h.sourceCloses.length, 2);
+  assert.equal(h.sourceCloses.length, 3);
   // held set 12 and kept entries 1, 2 remain untouched
   assert.deepEqual(world.cfactory.repositories.map((r) => r.id), [1, 2, 12]);
   assert.deepEqual(world.cfactory.cards.map((c) => c.card_key), ['E2E-12']);
@@ -677,4 +685,105 @@ test('CLI --apply returns 1 when post-check finds a leftover item and redacts bo
   assert.ok(r.lines.includes('[manual] unregister aifactory project prefix[redacted]'));
   assert.ok(!r.lines.join('\n').includes(WRITE_KEY));
   assert.ok(!r.lines.join('\n').includes(READ_KEY));
+});
+
+function applyArgs(t, ...flags) {
+  return ['--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply', ...flags];
+}
+
+test('refuses a name replaced after the phase inventory', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const spawn = (cmd, args, opts) => {
+    if (args.at(-1) === '/user' && !args.includes('--slurp')) {
+      world.github.find(r => r.full_name === repoPath(10)).node_id = 'replacement';
+    }
+    return h.spawn(cmd, args, opts);
+  };
+  const r = await runCli(applyArgs(t), t.env, h, { spawn });
+  assert.equal(r.code, 4);
+  assert.ok(world.github.some(r => r.node_id === 'replacement'));
+});
+
+test('changing scope mid-inventory cannot redirect the write client', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const sourceFactory = opts => {
+    const scope = JSON.parse(fs.readFileSync(t.file('scope.json')));
+    scope.source.mcp_url = 'https://replacement.example/mcp';
+    t.put('scope.json', scope);
+    return h.sourceFactory(opts);
+  };
+  const r = await runCli(applyArgs(t), t.env, h, { sourceFactory });
+  assert.ok(h.events.includes('write:connect:https://cf.example/mcp'));
+  assert.equal(r.code, 4);
+  assert.equal(r.lines.at(-1), 'error: scope-read-failed');
+  assert.ok(!h.events.includes('write:connect:https://replacement.example/mcp'));
+});
+
+test('all stops before GitHub when acknowledged CFactory deletes had no effect', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world, { mutateCfactory: false });
+  const r = await runCli(applyArgs(t), t.env, h);
+  assert.equal(r.code, 1);
+  assert.equal(h.ghCalls.filter(c => c.args[0] === 'repo').length, 0);
+});
+
+test('dry-run, pre-check and GitHub-only output hide embedded credential shapes', async () => {
+  const world = makeWorld();
+  const embedded = 'prefix' + ALT_WRITE_KEY;
+  world.cfactory.repositories.find(r => r.id === 10).aifactory_project_id = embedded;
+  world.cfactory.projects.find(p => p.id === 'p10').id = embedded;
+  world.factories[embedded] = world.factories.p10;
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const dry = await runCli(applyArgs(t).slice(0, 4), { HOME: '/nonexistent' }, h);
+  const pre = await runCli(applyArgs(t), t.env, makeHarness(world, { branchName: () => embedded }));
+  assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, h)).code, 0);
+  const github = await runCli(applyArgs(t, '--phase', 'github'), t.env, h);
+  assert.deepEqual([dry.code, pre.code, github.code], [0, 1, 0]);
+  for (const r of [dry, pre, github]) assert.doesNotMatch(r.lines.join('\n'), /acw_AltWriteKey/);
+});
+
+test('canary handoff binds the surviving repository and manual ID into the next approval', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const only = repoPath(10).toLowerCase();
+  const h = makeHarness(world);
+  assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory', '--only', only), t.env, h)).code, 0);
+  for (const kind of ['unpaired', 'not-checked']) {
+    world.holds.releases.push({ github: only, kind, by: 'owner', link: COMMENT,
+      ...(kind === 'unpaired' ? { node_id: 'node-10', aifactory_project_id: 'p10' } : {}) });
+  }
+  const next = await takeInventory({ holds: world.holds, factories: world.factories, env: t.env,
+    spawn: h.spawn, sourceFactory: h.sourceFactory });
+  const plan = buildRemovalPlan(next, { only });
+  assert.deepEqual(plan.manual.map(m => m.projectId), ['p10']);
+  assert.deepEqual(plan.steps.map(s => s.nodeId), ['node-10']);
+  const list = t.put('bulk.json', next);
+  t.put('holds.json', world.holds);
+  const bulk = makeHarness(world, {
+    onGhWrite: ({ fullName }) => fullName === repoPath(10) ? 0 : undefined,
+  });
+  const bulkResult = await runCli(applyArgs({ ...t, listFile: list, approved: next }), t.env, bulk);
+  assert.equal(bulkResult.code, 1);
+  const lines = [];
+  const afterArgs = ['--check', list, '--after', '--holds', t.holdsFile, '--factories', t.factoriesFile];
+  const check = () => inventoryMain(afterArgs, t.env, line => lines.push(line), h);
+  assert.equal(await check(), 1);
+  assert.deepEqual(lines, ['changed ' + only + ' repository remains']);
+  world.github = world.github.filter(r => r.node_id !== 'node-10');
+  assert.equal(await check(), 0);
+});
+
+test('only rejects a project shared with another eligible set', () => {
+  const r = fixture();
+  r.sets[1].project = r.sets[0].project;
+  r.sets[0].project.repository_ids.push(11);
+  r.hash = hashOf(r);
+  assert.throws(() => buildRemovalPlan(r, { only: r.sets[0].key }), /shared-project/);
 });

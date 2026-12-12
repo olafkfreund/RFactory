@@ -7,7 +7,7 @@ const { spawn: nodeSpawn } = require('node:child_process');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { hashOf, compare, compareAfter, takeInventory } = require('../bin/e2e-inventory.js');
+const { hashOf, compare, compareAfter, takeInventory, readInventoryConfig } = require('../bin/e2e-inventory.js');
 const { makeRedactor } = require('../src/redact.js');
 const { createCfactorySource, boundedFetch } = require('../src/sources/cfactory.js');
 
@@ -20,7 +20,7 @@ const CFACTORY_TIMEOUT_MS = 30000;
 const GITHUB_TIMEOUT_MS = 60000;
 const FIXED = new Set([
   'list-read-failed', 'list-hash-mismatch', 'approve-hash-mismatch', 'invalid-plan', 'unknown-set',
-  'nothing-to-remove', 'protected-target', 'holds-read-failed', 'factories-read-failed', 'scope-read-failed',
+  'nothing-to-remove', 'shared-project', 'protected-target', 'holds-read-failed', 'factories-read-failed', 'scope-read-failed',
   'key-read-failed', 'write-key-read-failed', 'inventory-read-failed', 'inventory-ambiguous',
   'invalid-holds', 'invalid-factories', 'github-read-failed', 'cfactory-delete-failed', 'github-delete-failed',
 ]);
@@ -40,13 +40,15 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
   const targets = approved.sets.filter(s => ['remove', 'archive'].includes(s.state) && (only === null || only === s.key));
   if (only !== null && (typeof only !== 'string' || !setKeyPattern.test(only) || targets.length !== 1)) fail('unknown-set');
   if (!targets.length) fail('nothing-to-remove');
+  if (only && targets[0].project && approved.sets.some(s => s.key !== only &&
+      s.state !== 'held' && s.project?.id === targets[0].project.id)) fail('shared-project');
   targets.sort((a, b) => order(a.key, b.key));
   const targetKeys = targets.map(s => s.key);
   if (new Set(approved.sets.map(s => s.key)).size !== approved.sets.length) fail('invalid-plan');
   const protectedProjects = new Set([keptProject, ...approved.scopes.cluster, ...approved.scopes.p620]);
   const protectedEntries = new Set([1, 2, approved.default_repository_id]);
   const cards = [], entries = [], repos = [], manual = [];
-  for (const { key: setKey, github, entry, project, cards: rows, reasons, state, actions } of targets) {
+  for (const { key: setKey, github, entry, project, aifactory_project_id: carriedProject, cards: rows, reasons, state, actions } of targets) {
     if (!Array.isArray(rows) || !rows.every(c => object(c) && typeof c.card_key === 'string') ||
         !Array.isArray(reasons) || (github !== null && typeof github?.full_name !== 'string') ||
         (entry !== null && typeof entry?.project !== 'string')) fail('invalid-plan');
@@ -67,10 +69,12 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
     if (entry) {
       expected.push(`delete entry ${entry.id}`);
       entries.push({ kind: 'cfactory_delete_git_repository', setKey, repositoryId: entry.id });
-      if (entry.aifactory_project_id != null) {
-        expected.push(`unregister aifactory project ${entry.aifactory_project_id}`);
-        manual.push({ kind: 'manual_aifactory_unregister', setKey, projectId: entry.aifactory_project_id });
-      }
+    }
+    const manualProject = entry?.aifactory_project_id ?? carriedProject;
+    if (manualProject != null) {
+      if (protectedProjects.has(manualProject) || approved.kept.projects.some(p => p.id === manualProject)) fail('protected-target');
+      expected.push(`unregister aifactory project ${manualProject}`);
+      manual.push({ kind: 'manual_aifactory_unregister', setKey, projectId: manualProject });
     }
     if (github) {
       const verb = state === 'archive' ? 'archive' : 'delete';
@@ -147,20 +151,6 @@ function readKeyFile(file, code) {
     if (!KEY_PATTERN.test(key)) throw new Error('format');
     return { key, stat, real: fs.realpathSync(file) };
   } catch { fail(code); }
-}
-
-function readSourceConfig(dir) {
-  const scope = readJson(path.join(dir, 'scope.json'), 'scope-read-failed');
-  if (!object(scope)) fail('scope-read-failed');
-  const source = scope.source;
-  let url;
-  try {
-    if (source?.kind !== 'cfactory' || typeof source.mcp_url !== 'string' || !URL.canParse(source.mcp_url)) throw new Error('shape');
-    url = new URL(source.mcp_url);
-    if (url.protocol !== 'https:' && (url.protocol !== 'http:' || url.hostname !== '127.0.0.1')) throw new Error('shape');
-  } catch { fail('key-read-failed'); }
-  const readInfo = readKeyFile(source.key_file, 'key-read-failed');
-  return { readKey: readInfo.key, readStat: readInfo.stat, readReal: readInfo.real, mcpUrl: source.mcp_url, scopeWriteKeyFile: source.write_key_file };
 }
 
 function readWriteKey(candidate, readInfo) {
@@ -246,6 +236,10 @@ async function applyGithubStep(spawn, step, timeoutMs) {
   if ((step.kind !== 'github_delete_repo' && step.kind !== 'github_archive_repo') ||
       typeof step.fullName !== 'string' || !setKeyPattern.test(step.fullName.toLowerCase())) fail('internal');
   const verb = step.kind === 'github_archive_repo' ? 'archive' : 'delete';
+  const text = await runGh(spawn, ['api', '--method', 'GET', `/repos/${step.fullName}`], timeoutMs);
+  let repo;
+  try { repo = JSON.parse(text); } catch { fail('github-delete-failed'); }
+  if (repo?.node_id !== step.nodeId || repo.full_name !== step.fullName) fail('github-delete-failed');
   await runGh(spawn, ['repo', verb, step.fullName, '--yes'], timeoutMs);
 }
 
@@ -284,7 +278,7 @@ async function main(argv, env, write, {
   githubTimeoutMs = GITHUB_TIMEOUT_MS,
 } = {}) {
   let redactor = makeRedactor([]);
-  const out = (line) => write(redactor.logSafe(String(line)));
+  const out = (line) => write(redactor.logSafe(String(line).replace(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g, '[redacted]')));
   const args = parseArgs(argv);
   if (!args) { out(USAGE); return 2; }
 
@@ -312,14 +306,10 @@ async function main(argv, env, write, {
 
     const holds = readJson(args['--holds'], 'holds-read-failed');
     const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
-    const configDir = env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`;
-
-    // pre-check runs via read-only takeInventory; phase github passes approved because CFactory targets are already gone
-    const before = await takeInventory({
-      holds, factories, approved: phase === 'github' ? approved : null, env, spawn, sourceFactory,
-    });
-    const sourceInfo = readSourceConfig(configDir);
-    redactor = makeRedactor([sourceInfo.readKey]);
+    const config = readInventoryConfig(env);
+    const inputs = { holds, factories, env, spawn, sourceFactory, expectedSource: config.scopes.scope.source };
+    redactor = makeRedactor([config.key]);
+    const before = await takeInventory({ ...inputs, config, approved: phase === 'github' ? approved : null });
 
     const preDiff = compareBeforePhase(approved, before, { only, phase });
     if (preDiff.length) {
@@ -330,8 +320,8 @@ async function main(argv, env, write, {
     const hasCfactory = plan.steps.some((s) => s.kind === 'cfactory_delete_card' || s.kind === 'cfactory_delete_git_repository');
     let writeKey = null;
     if (hasCfactory) {
-      writeKey = readWriteKey(args['--write-key-file'] ?? sourceInfo.scopeWriteKeyFile, sourceInfo);
-      redactor = makeRedactor([sourceInfo.readKey, writeKey]);
+      writeKey = readWriteKey(args['--write-key-file'] ?? config.scopes.scope.source.write_key_file, config);
+      redactor = makeRedactor([config.key, writeKey]);
     }
 
     executing = true;
@@ -340,7 +330,7 @@ async function main(argv, env, write, {
         let timedOut = false;
         try {
           const pending = Promise.resolve().then(() => writeClientFactory({
-            mcpUrl: sourceInfo.mcpUrl, key: writeKey, redactor, timeoutMs: cfactoryTimeoutMs,
+            mcpUrl: config.mcpUrl, key: writeKey, redactor, timeoutMs: cfactoryTimeoutMs,
           }));
           // if the factory resolves after timeout, close the late client instead of leaking it
           pending.then((client) => { if (timedOut) try { client?.close?.(); } catch {} }, () => {});
@@ -359,6 +349,15 @@ async function main(argv, env, write, {
           await invokeDelete(writeClient, 'cfactory_delete_git_repository', { repository_id: step.repositoryId }, cfactoryTimeoutMs);
         } else if (step.kind === 'github_delete_repo' || step.kind === 'github_archive_repo') {
           if (!githubVerified) {
+            if (phase === 'all') {
+              const boundary = await takeInventory({ ...inputs, approved });
+              const diff = compareBeforePhase(approved, boundary, { only, phase: 'github' });
+              if (diff.length) {
+                for (const line of diff) out(line);
+                out(`[stopped] after ${applied}/${totalSteps} actions`);
+                return 1;
+              }
+            }
             await verifyGithubLogin(spawn, githubTimeoutMs);
             githubVerified = true;
           }
@@ -376,7 +375,7 @@ async function main(argv, env, write, {
 
     for (const item of plan.manual) out(`[manual] unregister aifactory project ${item.projectId}`);
 
-    const after = await takeInventory({ holds, factories, approved, env, spawn, sourceFactory });
+    const after = await takeInventory({ ...inputs, approved });
     const postDiff = compareAfterPhase(approved, after, { only, phase });
     if (postDiff.length) {
       for (const line of postDiff) out(line);

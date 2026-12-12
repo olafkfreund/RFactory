@@ -7,9 +7,7 @@ const path = require('node:path');
 // every relative require of the desktop path must be copied into the image
 test('Containerfile copies every relative require of the web desktop path', () => {
   const root = path.join(__dirname, '..', '..');
-  const copied = [...fs.readFileSync(path.join(root, 'web/Containerfile'), 'utf8').matchAll(/^COPY (?:--chown=\S+ )?(.+) \S+$/gm)]
-    .flatMap((m) => m[1].split(/\s+/));
-  const isCopied = (rel) => copied.some((c) => rel === c || rel.startsWith(`${c.replace(/\/$/, '')}/`));
+  const isCopied = copiedPaths(fs.readFileSync(path.join(root, 'web/Containerfile'), 'utf8'));
   for (const file of ['server.js', 'desktop-routes.js', 'vm-call.js', 'live-view.js', 'call.js']) {
     const text = fs.readFileSync(path.join(root, 'web', file), 'utf8');
     for (const [, spec] of text.matchAll(/require\('(\.[^']+)'\)/g)) {
@@ -23,4 +21,14 @@ test('Containerfile copies every relative require of the web desktop path', () =
   assert.ok(isCopied('web/public/meeting.html'));
   assert.ok(isCopied('web/public/meeting.js'));
   assert.ok(!isCopied('core/tools/e2e-remove.js'), 'removal tool must not be copied into the production web image');
+});
+
+function copiedPaths(contents) {
+  const copied = [...contents.matchAll(/^COPY (?:--chown=\S+ )?(.+) \S+$/gm)]
+    .flatMap((m) => m[1].split(/\s+/));
+  return (rel) => copied.some((c) => path.resolve('/', c) === '/' || rel === c || rel.startsWith(`${c.replace(/\/$/, '')}/`));
+}
+
+test('whole-context COPY includes the removal tool', () => {
+  assert.ok(copiedPaths('COPY . /app')('core/tools/e2e-remove.js'));
 });

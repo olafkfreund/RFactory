@@ -119,7 +119,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     const seen = new Set();
     for (const line of holds[list]) {
       const allowed = list === 'holds' ? ['repository_id', 'github', 'reason'] :
-        list === 'releases' ? ['repository_id', 'github', 'kind', 'by', 'link'] : ['repository_id', 'github', 'by', 'link'];
+        list === 'releases' ? ['repository_id', 'github', 'kind', 'by', 'link', 'node_id', 'aifactory_project_id'] : ['repository_id', 'github', 'by', 'link'];
       if (!plain(line) || Object.keys(line).some((key) => !allowed.includes(key)) ||
           (Object.hasOwn(line, 'repository_id') ? !Number.isInteger(line.repository_id) || Object.hasOwn(line, 'github')
             : typeof line.github !== 'string') ||
@@ -130,6 +130,12 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
         ? set.entry?.id === line.repository_id : set.key === line.github.toLowerCase());
       const token = `${matches[0]?.key}:${line.kind ?? ''}`;
       if (matches.length !== 1 || seen.has(token) || (list === 'archive' && !matches[0].github)) invalid('invalid-holds');
+      if (Object.hasOwn(line, 'node_id') || Object.hasOwn(line, 'aifactory_project_id')) {
+        const set = matches[0];
+        if (line.kind !== 'unpaired' || !line.github || set.entry || !set.github ||
+            !line.node_id || line.node_id !== set.github.node_id ||
+            !(line.aifactory_project_id === null || typeof line.aifactory_project_id === 'string' && line.aifactory_project_id.trim())) invalid('invalid-holds');
+      }
       seen.add(token);
     }
   }
@@ -167,10 +173,18 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   for (const set of sets) {
     const archive = holds.archive.some((line) => targets(line)[0] === set);
     set.state = set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
+    // An owner-released CFactory canary still has GitHub and manual work on the next list.
+    const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
+    if (carry) {
+      if (set.state !== 'remove' || set.entry || set.github?.node_id !== carry.node_id ||
+          scopeIds.has(carry.aifactory_project_id) || projectById.has(carry.aifactory_project_id)) invalid('invalid-holds');
+      set.aifactory_project_id = carry.aifactory_project_id;
+    }
+    const manualProject = set.entry?.aifactory_project_id ?? set.aifactory_project_id;
     set.actions = set.state === 'held' ? [] : [
       ...set.cards.map((card) => `delete card ${card.card_key}`),
       ...(set.entry ? [`delete entry ${set.entry.id}`] : []),
-      ...(set.entry?.aifactory_project_id != null ? [`unregister aifactory project ${set.entry.aifactory_project_id}`] : []),
+      ...(manualProject != null ? [`unregister aifactory project ${manualProject}`] : []),
       ...(set.github ? [`${archive ? 'archive' : 'delete'} repository ${set.github.full_name}`] : [])];
   }
   const record = { version: 1, taken_at: new Date().toISOString(), hash: '', default_repository_id: cfactory.default_repository_id,
@@ -346,14 +360,15 @@ function readKey(scope) {
       try { writeReal = fs.realpathSync(source.write_key_file); } catch {} // a path that does not exist cannot be the read key
       if (writeReal !== undefined && writeReal === fs.realpathSync(source.key_file)) throw new Error('same-key');
     }
-    const fd = fs.openSync(source.key_file, 'r');
-    let key;
+    const fd = fs.openSync(source.key_file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    let key, stat;
     try {
-      if (fs.fstatSync(fd).mode & 0o077) throw new Error('mode');
+      stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o077)) throw new Error('mode');
       key = fs.readFileSync(fd, 'utf8').trim();
     } finally { fs.closeSync(fd); }
     if (!/^(acw|cfk)_[A-Za-z0-9]{16,}$/.test(key)) throw new Error('shape');
-    return { key, mcpUrl: source.mcp_url, repositoryId: source.repository_id };
+    return { key, readStat: stat, readReal: fs.realpathSync(source.key_file), mcpUrl: source.mcp_url, repositoryId: source.repository_id };
   } catch { throw fail('key-read-failed'); }
 }
 
@@ -408,11 +423,16 @@ function parseArgs(argv) {
   return got;
 }
 
-async function readInventory({ holds, factories = {}, approved = null, env, spawn = nodeSpawn, sourceFactory = createCfactorySource }) {
+function readInventoryConfig(env) {
+  const scopes = readScopes(env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`);
+  return { scopes, ...readKey(scopes.scope) };
+}
+
+async function readInventory({ config, expectedSource, holds, factories = {}, approved = null, env, spawn = nodeSpawn, sourceFactory = createCfactorySource }) {
   let source;
   try {
-    const scopes = readScopes(env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`);
-    const { key, mcpUrl, repositoryId } = readKey(scopes.scope);
+    const { scopes, key, mcpUrl, repositoryId } = config ?? readInventoryConfig(env);
+    if (expectedSource && JSON.stringify(canon(scopes.scope.source)) !== JSON.stringify(canon(expectedSource))) throw fail('scope-read-failed');
     const redactor = makeRedactor([key]);
     let cfactory;
     try {
@@ -470,4 +490,4 @@ if (require.main === module) {
   main(process.argv.slice(2), process.env, (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { main, build, hashOf, compare, compareAfter, takeInventory };
+module.exports = { main, build, hashOf, compare, compareAfter, takeInventory, readInventoryConfig };

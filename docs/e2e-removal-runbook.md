@@ -29,7 +29,7 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
 - **Flags:**
   - `--list <list.json>`: required; inventory JSON to execute against.
   - `--approve-hash <sha256>`: required; 64-character lowercase hex SHA-256 matching `approved.hash` and the computed file hash.
-  - `--only <set-key>`: optional; restricts execution to one exact `remove` or `archive` set key.
+  - `--only <set-key>`: optional; restricts execution to one exact `remove` or `archive` set key. Choose a canary whose project belongs to that set alone (`shared-project` otherwise).
   - `--phase <cfactory|github|all>`: optional (default `all`); selects CFactory only, GitHub only, or both.
   - `--holds <holds.json>`: required when `--apply` is set (ignored in dry-run).
   - `--factories <factories.json>`: optional; passed to live pre-check/post-check `takeInventory` under `--apply`.
@@ -37,7 +37,7 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
   - `--apply`: enables live execution after pre-check verification.
 - **Exit codes:**
   - `0`: dry-run succeeded, or `--apply` completed all steps and post-check passed (`[after-check] ok`).
-  - `1`: live pre-check drift before any mutation, or post-check diff after execution.
+  - `1`: live pre-check drift before any mutation, a failed CFactory boundary check before the first GitHub mutation in `--phase all`, or a post-check diff after execution.
   - `2`: invalid, duplicate, or missing CLI flags.
   - `4`: validation or execution failure (`error: <fixed-code>`). On mid-batch failure, prints `[stopped] after <n>/<total> actions` first.
 
@@ -45,7 +45,7 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
 
 1. **Gate 1 — Campaign finished:** Obtain explicit confirmation on the agent bus from the campaign session that the `e2e-*` campaign is finished, no run needs the repositories under `olafkfreund` or `Freundcloud`, and nothing outside the factories uses the public repositories. Record the answer and event ID on issue #60.
 2. **Factories inspection:** Inspect AIFactory, PFactory, and TFactory read-only for every listed project (or obtain written owner acceptance of any gap).
-3. **Fresh inventory:** Take a fresh read-only inventory (remove any old output file first because `--out` uses exclusive creation):
+3. **Fresh inventory:** Take a fresh read-only inventory (choose a new output filename because `--out` uses exclusive creation):
 
    ```bash
    node core/bin/e2e-inventory.js \
@@ -98,7 +98,7 @@ Verify deployed CFactory behavior on one `remove` set that has no cards (`<set-n
    ```
 
 3. Confirm `[after-check] ok` (exit `0`) and verify only that entry and its derived project disappeared (`default_repository_id` and all other projects remain unchanged).
-4. Take a fresh inventory to a new file and obtain a new Gate 2 `OK <new-hash>` on issue #60 before Canary 2.
+4. Follow the canary handoff below. Write the next inventory to `e2e-list-2.json` and obtain Gate 2 approval before Canary 2.
 
 ## Canary 2: single `remove` set with a `backlog` card
 
@@ -128,7 +128,24 @@ Verify card-then-entry deletion on one `remove` set that has a `backlog` card (`
    ```
 
 3. Confirm `[after-check] ok` (exit `0`) and verify only that card, entry, and derived project disappeared.
-4. Take a fresh inventory to a new file and obtain a new Gate 2 `OK <bulk-hash>` on issue #60 before bulk removal.
+4. Repeat the handoff for both canaries. Write the next inventory to `e2e-list-bulk.json` and obtain Gate 2 approval before bulk removal.
+
+### Carry each CFactory canary into the next approval
+
+Keep each approved list and its holds and factories files. From the canary's original approved row, record the exact GitHub full name, `node_id`, and `entry.aifactory_project_id` (including a JSON null) on issue #60. The surviving GitHub repository now lacks a CFactory entry, so a fresh inventory would normally classify it as held for `unpaired` and `not-checked`.
+
+Recheck the three factories against the saved project ID and confirm the GitHub identity. Obtain the owner's issue-comment authorization for the remaining GitHub deletion and manual AIFactory action and for each release. Reconcile holds, releases and archive decisions in the next holds file. Replace obsolete entry-ID selectors for the canary with its exact GitHub name, retaining the authority and reason for each decision. Keep unrelated holds intact. For these delete canaries, stop on a conflicting archive decision or unresolved hold.
+
+Add a GitHub-keyed `unpaired` release carrying the two IDs from the original row, and a separate GitHub-keyed `not-checked` release. Use the owner's name and actual issue #60 comment link for both. For example, the two objects in `releases` have this form:
+
+```json
+[
+  {"github":"<full-name>","kind":"unpaired","by":"<owner>","link":"<issue-comment-url>","node_id":"<approved-node-id>","aifactory_project_id":"<original-project-id>"},
+  {"github":"<full-name>","kind":"not-checked","by":"<owner>","link":"<issue-comment-url>"}
+]
+```
+
+Use the fresh inventory command with the reconciled inputs and a new output filename. Check every prior canary is present as `remove` with the original node ID, the GitHub deletion and, for each non-null project ID, the manual unregistration. Stop if any is missing or held. Post the remaining actions and new hash, obtain the owner's `OK <hash>`, and review the offline dry-run. Keep these mappings through the bulk list so the final `--after` reports a surviving canary as drift.
 
 ## Phased bulk removal
 
@@ -168,7 +185,7 @@ AIFactory project unregistration has no MCP delete tool. With **explicit owner O
 
 ### Phase C: bulk GitHub repository removal and archiving
 
-`--phase github` verifies the exact post-CFactory intermediate state (including unchanged GitHub `node_id`s and unchanged held/kept sets) and confirms `gh` is signed in as `olafkfreund` before running `gh repo delete <repo> --yes` or `gh repo archive <repo> --yes`.
+`--phase github` verifies the exact post-CFactory intermediate state (including unchanged GitHub `node_id`s and unchanged held/kept sets) and confirms `gh` is signed in as `olafkfreund` before each batch. Immediately before each mutation it looks up the exact name and refuses a different full name or node ID. A residual race remains if the repository name is reassigned between that lookup and the name-based `gh repo` command. Coordinate a window without renames, transfers or replacements before running `gh repo delete <repo> --yes` or `gh repo archive <repo> --yes`.
 
 1. **Obtain explicit owner OK at run time**, then apply:
 
@@ -216,12 +233,13 @@ Repository 21 (`363c82fe-ac47-4e9b-8322-0108275b8f54`) stays held until its own 
 1. Confirm issue `#52` no longer needs Repository 21.
 2. Resolve `FCT-165` using the manual `FCT-*` test card procedure above (with explicit owner runtime OK).
 3. With **explicit owner OK**, an **agent bus announcement**, and **no active call or investigation**, remove `363c82fe-ac47-4e9b-8322-0108275b8f54` from `scope.cluster.json` and apply via `deploy/k8s/bootstrap-secrets.sh`.
-4. Re-run Gate 1, fresh `e2e-inventory.js`, Gate 2 `OK <hash>`, dry-run, and `--apply` for Repository 21.
+4. Reconfirm Gate 1. Before the fresh inventory, record the owner-authorized named release in the holds file's `releases` array with `repository_id: 21`, `kind: "named"`, the owner's `by` and the authorizing issue #60 comment `link`. Preserve the original named hold.
+5. Take fresh inventory with the holds and factories files. Verify entry 21 is eligible with empty reasons and exactly the intended actions. Obtain Gate 2 `OK <hash>`, review the dry-run, then obtain explicit runtime OK before applying to its exact set key.
 
 ## Partial-failure recovery and rollback
 
 - **On any non-zero exit (exit `1` drift or exit `4` `[stopped] after <n>/<total> actions`):** Stop immediately. Do not retry with the old list or old hash.
-- **Recovery sequence:** Inspect what `[applied]` lines succeeded, run `core/bin/e2e-inventory.js --out <new-list.json>` to capture the actual live state, post the new list and hash on issue #60, and obtain a new Gate 2 `OK <new-hash>` before continuing.
+- **Recovery sequence:** Inspect what `[applied]` lines succeeded, reconcile the holds for any deleted entries as in the canary handoff, then run `node core/bin/e2e-inventory.js --holds <holds.json> --factories <factories.json> --out <new-list.json>` (omit `--factories` only when the approved workflow used no factories file) to capture the actual live state, post the new list and hash on issue #60, and obtain a new Gate 2 `OK <new-hash>` before continuing.
 - **Rollback capabilities:**
   - **GitHub `gh repo delete`:** **Irreversible** (which is why GitHub runs last after both canaries, pre-checks, and explicit owner runtime OK).
   - **GitHub `gh repo archive`:** Reversible with `gh repo unarchive <owner/repo>`.
