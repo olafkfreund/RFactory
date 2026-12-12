@@ -24,7 +24,7 @@ const FIXED = new Set([
   'list-read-failed', 'list-hash-mismatch', 'approve-hash-mismatch', 'invalid-plan', 'unknown-set',
   'nothing-to-remove', 'shared-project', 'protected-target', 'holds-read-failed', 'factories-read-failed', 'scope-read-failed',
   'key-read-failed', 'write-key-read-failed', 'inventory-read-failed', 'inventory-ambiguous',
-  'invalid-holds', 'invalid-factories', 'github-read-failed', 'cfactory-delete-failed', 'github-delete-failed',
+  'invalid-holds', 'invalid-factories', 'github-read-failed', 'cfactory-delete-failed', 'cfactory-tenant-unverified', 'github-delete-failed',
 ]);
 const USAGE = 'usage: e2e-remove --list <list.json> --approve-hash <sha256> ' +
   '[--only <set-key>] [--phase cfactory|github|all] ' +
@@ -47,7 +47,7 @@ function requireRawIdentifier(value, type = 'string') {
 function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
   if (!object(approved) || approved.version !== 1 || !Array.isArray(approved.sets) || !Array.isArray(approved.kept?.projects) ||
       !Number.isInteger(approved.default_repository_id) ||
-      !approved.sets.every(s => object(s) && typeof s.key === 'string' && ['remove', 'archive', 'held'].includes(s.state)) ||
+      !approved.sets.every(s => object(s) && typeof s.key === 'string' && ['remove', 'archive', 'held', 'tombstone-orphan'].includes(s.state)) ||
       !Array.isArray(approved.scopes?.cluster) || !Array.isArray(approved.scopes?.p620)) fail('invalid-plan');
   if (hashOf(approved) !== approved.hash) fail('list-hash-mismatch');
   if (!['all', 'cfactory', 'github'].includes(phase)) fail('invalid-plan');
@@ -55,7 +55,7 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
   if (only !== null && (typeof only !== 'string' || !setKeyPattern.test(only) || targets.length !== 1)) fail('unknown-set');
   if (!targets.length) fail('nothing-to-remove');
   if (only && targets[0].project && approved.sets.some(s => s.key !== only &&
-      s.state !== 'held' && s.project?.id === targets[0].project.id)) fail('shared-project');
+      ['remove', 'archive'].includes(s.state) && s.project?.id === targets[0].project.id)) fail('shared-project');
   targets.sort((a, b) => order(a.key, b.key));
   const targetKeys = targets.map(s => s.key);
   if (new Set(approved.sets.map(s => s.key)).size !== approved.sets.length) fail('invalid-plan');
@@ -110,7 +110,7 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
     if (github) {
       if (state === 'remove') {
         const name = github.full_name.split('/')[1];
-        if (github.archived || name.length > GITHUB_NAME_LIMIT) fail('invalid-plan');
+        if (github.archived || github.forks_count !== 0 || name.length > GITHUB_NAME_LIMIT) fail('invalid-plan');
         requireRawIdentifier(tombstoneBase(name));
       }
       const verb = state === 'archive' ? 'archive' : 'delete';
@@ -142,6 +142,7 @@ function comparePartial(approved, fresh, options, intermediate) {
       if (!equal(set, now)) changes.push(`changed ${set.key}`);
       continue;
     }
+    if (now?.state === 'tombstone-orphan') changes.push(`changed ${set.key} tombstone-orphan`);
     if (set.entry && entries.has(set.entry.id)) changes.push(`changed ${set.key} entry remains`);
     if (set.project && projects.has(set.project.id)) changes.push(`changed ${set.key} project remains`);
     for (const card of set.cards) {
@@ -228,6 +229,34 @@ async function defaultWriteClientFactory({ mcpUrl, key, timeoutMs = CFACTORY_TIM
     try { await client.close(); } catch {}
     throw error;
   }
+}
+
+async function openRemovalClient(factory, options) {
+  let timedOut = false;
+  try {
+    const pending = Promise.resolve().then(() => factory(options));
+    pending.then(async client => {
+      if (timedOut) try { await client?.close?.(); } catch {}
+    }, () => {});
+    return await withTimeout(pending, options.timeoutMs, 'cfactory-delete-failed');
+  } catch {
+    timedOut = true;
+    fail('cfactory-delete-failed');
+  }
+}
+
+// CFactory's read-only card list returns the caller's tenant_id on every card.
+async function readTenant(client, timeoutMs) {
+  try {
+    const reply = await withTimeout(client.callTool({ name: 'cfactory_list_cards', arguments: {} }),
+      timeoutMs, 'cfactory-tenant-unverified');
+    if (reply?.isError || reply?.content?.length !== 1 || reply.content[0].type !== 'text') fail('cfactory-tenant-unverified');
+    const { cards, error } = JSON.parse(reply.content[0].text);
+    const id = cards?.[0]?.tenant_id;
+    if (error || !Array.isArray(cards) || typeof id !== 'string' || !id.trim() ||
+        !cards.every(c => c?.tenant_id === id)) fail('cfactory-tenant-unverified');
+    return id;
+  } catch { fail('cfactory-tenant-unverified'); }
 }
 
 async function invokeDelete(client, name, args, timeoutMs) {
@@ -317,8 +346,10 @@ async function applyGithubStep(spawn, step, timeoutMs) {
   const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId, '-f', 'name=' + tombstone], timeoutMs);
   const repo = result?.data?.updateRepository?.repository;
   if (result?.errors || repo?.id !== nodeId || repo.nameWithOwner !== target) fail('github-delete-failed');
+  const forks = await ghJson(spawn, ['api', '--method', 'GET', `/repos/${target}/forks?per_page=1`], timeoutMs);
+  if (!Array.isArray(forks) || forks.length) fail('github-delete-failed');
   const renamed = await verifyGithubRepo(spawn, target, nodeId, timeoutMs);
-  if (renamed.archived !== false) fail('github-delete-failed');
+  if (renamed.archived !== false || renamed.forks_count !== 0) fail('github-delete-failed');
   await runGh(spawn, ['repo', 'delete', target, '--yes'], timeoutMs);
 }
 
@@ -411,18 +442,13 @@ async function main(argv, env, write, {
     executing = true;
     try {
       if (hasCfactory) {
-        let timedOut = false;
-        try {
-          const pending = Promise.resolve().then(() => writeClientFactory({
-            mcpUrl: config.mcpUrl, key: writeKey, redactor, timeoutMs: cfactoryTimeoutMs,
-          }));
-          // if the factory resolves after timeout, close the late client instead of leaking it
-          pending.then((client) => { if (timedOut) try { client?.close?.(); } catch {} }, () => {});
-          writeClient = await withTimeout(pending, cfactoryTimeoutMs, 'cfactory-delete-failed');
-        } catch {
-          timedOut = true;
-          fail('cfactory-delete-failed');
-        }
+        const options = { mcpUrl: config.mcpUrl, redactor, timeoutMs: cfactoryTimeoutMs };
+        const reader = await openRemovalClient(writeClientFactory, { ...options, key: config.key });
+        let tenant;
+        try { tenant = await readTenant(reader, cfactoryTimeoutMs); }
+        finally { try { await reader.close(); } catch {} }
+        writeClient = await openRemovalClient(writeClientFactory, { ...options, key: writeKey });
+        if (await readTenant(writeClient, cfactoryTimeoutMs) !== tenant) fail('cfactory-tenant-unverified');
       }
 
       let githubVerified = false;

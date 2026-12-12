@@ -15,7 +15,7 @@ function fixture() {
     const id = i + 10;
     const fullName = 'olafkfreund/e2e-20261212-P1-' + id;
     return { key: fullName.toLowerCase(), state, reasons: state === 'held' ? ['named'] : [],
-      github: { full_name: fullName, node_id: 'node-' + id, archived: false },
+      github: { full_name: fullName, node_id: 'node-' + id, archived: false, forks_count: 0 },
       project: { id: 'p' + id, repository_ids: [id] },
       entry: { id, aifactory_project_id: 'p' + id, project: fullName },
       cards: [{ card_key: 'E2E-' + id }], factories: {},
@@ -177,9 +177,9 @@ function makeWorld({ cardsFor = [10, 11, 12] } = {}) {
       })),
     },
     github: [
-      { full_name: 'olafkfreund/tfactory-testing', node_id: 'node-kept-1', archived: false },
-      { full_name: 'olafkfreund/aifactory-demo', node_id: 'node-kept-2', archived: false },
-      ...ids.map((id) => ({ full_name: repoPath(id), node_id: `node-${id}`, archived: false })),
+      { full_name: 'olafkfreund/tfactory-testing', node_id: 'node-kept-1', archived: false, forks_count: 0 },
+      { full_name: 'olafkfreund/aifactory-demo', node_id: 'node-kept-2', archived: false, forks_count: 0 },
+      ...ids.map((id) => ({ full_name: repoPath(id), node_id: `node-${id}`, archived: false, forks_count: 0 })),
     ],
     factories: Object.fromEntries(ids.map((id) => [`p${id}`, Object.fromEntries(
       ['aifactory', 'pfactory', 'tfactory'].map((name) => [name, { checked: true, running: false }]))])),
@@ -194,6 +194,7 @@ function makeWorld({ cardsFor = [10, 11, 12] } = {}) {
 function makeHarness(world, {
   readLogin = 'olafkfreund',
   writeLogin = 'olafkfreund',
+  writeTenant = 'tenant-a',
   onWriteTool,
   onGhWrite,
   branchName = () => 'main',
@@ -216,6 +217,11 @@ function makeHarness(world, {
     events.push(`write:connect:${mcpUrl}`);
     return {
       callTool: async ({ name, arguments: args }) => {
+        if (name === 'cfactory_list_cards') {
+          events.push('tenant-read:' + (key === READ_KEY ? 'read' : 'write'));
+          const tenant_id = key === READ_KEY ? 'tenant-a' : writeTenant;
+          return { content: [{ type: 'text', text: JSON.stringify({ cards: [{ tenant_id }] }) }] };
+        }
         writeCalls.push({ name, args, key });
         events.push(`write:${name}:${JSON.stringify(args)}`);
         if (onWriteTool) {
@@ -235,13 +241,13 @@ function makeHarness(world, {
         }
         return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
       },
-      close: async () => { events.push('write:close'); writeCloses.push(true); },
+      close: async () => { events.push('write:close'); if (key !== READ_KEY) writeCloses.push(true); },
     };
   };
 
   const ghRow = (r) => ({
     node_id: r.node_id, full_name: r.full_name, name: r.full_name.split('/')[1],
-    owner: { login: r.full_name.split('/')[0] }, visibility: 'private', archived: r.archived,
+    owner: { login: r.full_name.split('/')[0] }, visibility: 'private', archived: r.archived, forks_count: r.forks_count,
     pushed_at: 'p', updated_at: 'u',
   });
 
@@ -286,6 +292,10 @@ function makeHarness(world, {
       events.push(rename ? 'gh:rename:' + repo.full_name : 'gh:archive-id:' + repo.node_id);
       const repository = { id: repo.node_id, nameWithOwner: repo.full_name, isArchived: repo.archived };
       return respond({ data: { [rename ? 'updateRepository' : 'archiveRepository']: { repository } } }), child;
+    }
+    if (args[0] === 'api' && args.at(-1).endsWith('/forks?per_page=1')) {
+      const repo = world.github.find(r => '/repos/' + r.full_name + '/forks?per_page=1' === args.at(-1));
+      return respond(repo?.forks ?? [], repo ? 0 : 1), child;
     }
     if (args[0] === 'api' && args.at(-1).startsWith('/repos/')) {
       const repo = world.github.find(r => '/repos/' + r.full_name === args.at(-1));
@@ -449,8 +459,9 @@ test('CLI --apply runs pre-check, ordered CFactory and GitHub deletions, closes 
   assert.match(tombstone, /^olafkfreund\/e2e-20261212-P1-10-rfx-del-[0-9a-f]{32}$/);
   assert.deepEqual(ghMut[0].args, ['repo', 'delete', tombstone, '--yes']);
   const i = h.ghCalls.indexOf(ghMut[0]);
-  assert.ok(h.ghCalls[i - 2].args.includes('id=node-10'));
-  assert.ok(h.ghCalls[i - 2].args.includes('name=' + tombstone.split('/')[1]));
+  assert.ok(h.ghCalls[i - 3].args.includes('id=node-10'));
+  assert.ok(h.ghCalls[i - 3].args.includes('name=' + tombstone.split('/')[1]));
+  assert.deepEqual(h.ghCalls[i - 2].args, ['api', '--method', 'GET', '/repos/' + tombstone + '/forks?per_page=1']);
   assert.deepEqual(h.ghCalls[i - 1].args, ['api', '--method', 'GET', '/repos/' + tombstone]);
   assert.ok(h.events.indexOf('gh:archive-id:node-11') > h.events.indexOf('gh:delete:' + tombstone));
   assert.equal(h.writeCloses.length, 1);
@@ -892,7 +903,7 @@ test('refuses deletion when the tombstone lookup returns a different node ID', a
   const t = await setupCli(world);
   const h = makeHarness(world);
   const spawn = (cmd, args, opts) => {
-    if (args.at(-1).startsWith('/repos/') && args.at(-1).includes('-rfx-del-')) {
+    if (args.at(-1).startsWith('/repos/') && args.at(-1).includes('-rfx-del-') && !args.at(-1).includes('/forks?')) {
       world.github.find(r => '/repos/' + r.full_name === args.at(-1)).node_id = 'replacement';
     }
     return h.spawn(cmd, args, opts);
@@ -1003,7 +1014,7 @@ test('final lookup leaves an archived tombstone for recovery', async () => {
   const h = makeHarness(world);
   const spawn = (cmd, args, opts) => {
     const endpoint = args.at(-1);
-    if (endpoint.startsWith('/repos/') && endpoint.includes('-rfx-del-')) {
+    if (endpoint.startsWith('/repos/') && endpoint.includes('-rfx-del-') && !endpoint.includes('/forks?')) {
       world.github.find(r => '/repos/' + r.full_name === endpoint).archived = true;
     }
     return h.spawn(cmd, args, opts);
@@ -1074,3 +1085,65 @@ for (const decision of ['hold', 'archive']) {
     assert.ok(r.lines.includes('changed holds'));
   });
 }
+
+test('inventory fork count prohibits deletion while allowing archive', async () => {
+  const world = makeWorld();
+  world.github.find(r => r.node_id === 'node-10').forks_count = 1;
+  world.github.find(r => r.node_id === 'node-11').forks_count = 2;
+  const { approved } = await setupCli(world);
+  assert.equal(approved.sets.find(s => s.entry.id === 10).github.forks_count, 1);
+  assert.throws(() => buildRemovalPlan(approved), /invalid-plan/);
+  assert.ok(buildRemovalPlan(approved, { only: repoPath(11).toLowerCase() }).steps.some(s => s.kind === 'github_archive_repo'));
+});
+
+for (const change of [{ forks_count: 1 }, { forks: [{ id: 99 }] }]) {
+  test('final lookup refuses tombstone with ' + Object.keys(change)[0], async () => {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world);
+    const spawn = (cmd, args, opts) => {
+      if (args.at(-1).startsWith('/repos/') && args.at(-1).includes('-rfx-del-')) {
+        Object.assign(world.github.find(r => r.node_id === 'node-10'), change);
+      }
+      return h.spawn(cmd, args, opts);
+    };
+    const r = await runCli(applyArgs(t), t.env, h, { spawn });
+    assert.equal(r.code, 4);
+    assert.ok(!h.events.some(e => e.startsWith('gh:delete:')));
+    assert.match(world.github.find(repo => repo.node_id === 'node-10').full_name, /-rfx-del-/);
+  });
+}
+
+for (const writeTenant of ['tenant-b', null]) {
+  test('tenant check blocks mutations for ' + writeTenant, async () => {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, { writeTenant });
+    const r = await runCli(applyArgs(t), t.env, h);
+    assert.equal(h.writeCalls.length, 0);
+    assert.equal(r.code, 4);
+    assert.deepEqual(h.events.filter(e => e.startsWith('tenant-read:')), ['tenant-read:read', 'tenant-read:write']);
+    assert.ok(!h.ghCalls.some(c => c.args[1] === 'graphql' || c.args[0] === 'repo'));
+  });
+}
+
+test('unrelated removal preserves both nodes when a released canary name is occupied', async () => {
+  const world = makeWorld();
+  const original = repoPath(10);
+  const saved = world.github.find(r => r.full_name === original);
+  saved.full_name += '-rfx-del-' + 'c'.repeat(32);
+  world.github.push({ full_name: original, node_id: 'replacement', archived: false, forks_count: 0 });
+  world.cfactory.repositories = world.cfactory.repositories.filter(r => r.id !== 10);
+  world.cfactory.projects = world.cfactory.projects.filter(p => p.id !== 'p10');
+  world.cfactory.cards = world.cfactory.cards.filter(c => c.repository_id !== 10);
+  world.holds.releases.push({ github: original, node_id: saved.node_id, aifactory_project_id: 'p10',
+    kind: 'unpaired', by: 'owner', link: COMMENT });
+  const t = await setupCli(world);
+  assert.equal(t.approved.sets.find(s => s.key === original.toLowerCase()).state, 'tombstone-orphan');
+  const h = makeHarness(world);
+  const r = await runCli(applyArgs(t), t.env, h);
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.deepEqual(h.events.filter(e => /^gh:(rename|delete|archive-id):/.test(e)), ['gh:archive-id:node-11']);
+  assert.ok(world.github.some(repo => repo.full_name === original && repo.node_id === 'replacement'));
+  assert.ok(world.github.some(repo => repo.full_name === saved.full_name && repo.node_id === 'node-10'));
+});

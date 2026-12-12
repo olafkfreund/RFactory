@@ -81,10 +81,15 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     const set = setFor(key);
     if (set.github) invalid('inventory-ambiguous');
     set.github = { node_id: repo.node_id, full_name: repo.full_name, visibility: repo.visibility,
-      archived: repo.archived, pushed_at: repo.pushed_at, updated_at: repo.updated_at,
+      archived: repo.archived, forks_count: repo.forks_count, pushed_at: repo.pushed_at, updated_at: repo.updated_at,
       branches: sorted(repo.branches.map((b) => ({ name: b.name, sha: b.sha })), (b) => b.name),
       issues: sorted(repo.issues.map((i) => ({ number: i.number, pull: i.pull, state: i.state, updated_at: i.updated_at })), (i) => i.number),
       hooks: sorted(repo.hooks.map((h) => ({ id: h.id, host: h.host })), (h) => h.id) };
+  }
+  for (const { key, full_name, node_id } of github.orphans ?? []) {
+    const set = setsByKey.get(key);
+    if (!set?.github?.node_id || node_id === set.github.node_id) invalid('inventory-ambiguous');
+    (set.tombstones ??= []).push({ full_name, node_id });
   }
   const cardProjection = (card) => ({ card_key: card.card_key, repository_id: card.repository_id,
     issue_ref: card.issue_ref, status: card.status, stage_runs: card.stage_runs ? Object.keys(card.stage_runs).length : 0,
@@ -138,8 +143,9 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
       if (matches.length !== 1 || seen.has(token) || (list === 'archive' && !matches[0].github)) invalid('invalid-holds');
       if (Object.hasOwn(line, 'node_id') || Object.hasOwn(line, 'aifactory_project_id')) {
         const set = matches[0];
-        if (line.kind !== 'unpaired' || !line.github || set.entry || !set.github ||
-            !line.node_id || line.node_id !== set.github.node_id ||
+        const orphanRelease = set.tombstones?.some(t => t.node_id === line.node_id);
+        if (line.kind !== 'unpaired' || !line.github || !line.node_id ||
+            (!orphanRelease && (set.entry || line.node_id !== set.github?.node_id)) ||
             !(line.aifactory_project_id === null || typeof line.aifactory_project_id === 'string' && line.aifactory_project_id.trim())) invalid('invalid-holds');
       }
       seen.add(token);
@@ -153,14 +159,14 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   for (const set of sets) {
     // An owner-released CFactory canary still has GitHub and manual work on the next list.
     const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
-    if (carry) {
+    if (carry && !set.tombstones) {
       if (set.entry || set.github?.node_id !== carry.node_id ||
           scopeIds.has(carry.aifactory_project_id) || projectById.has(carry.aifactory_project_id)) invalid('invalid-holds');
       set.aifactory_project_id = carry.aifactory_project_id;
     }
     const projectId = set.project?.id ?? set.aifactory_project_id;
     if (projectId != null) set.factories = factoryObservations(factories[projectId]);
-    const reasons = [];
+    const reasons = set.tombstones ? ['tombstone-orphan'] : [];
     const protectedCards = set.cards.filter((card) => card.card_key.startsWith('FCT-'));
     if (protectedCards.length) {
       const id = set.entry?.id;
@@ -187,9 +193,9 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   }
   for (const set of sets) {
     const archive = holds.archive.some((line) => targets(line)[0] === set);
-    set.state = set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
+    set.state = set.tombstones ? 'tombstone-orphan' : set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
     const manualProject = set.entry?.aifactory_project_id ?? set.aifactory_project_id;
-    set.actions = set.state === 'held' ? [] : [
+    set.actions = set.reasons.length ? [] : [
       ...set.cards.map((card) => `delete card ${card.card_key}`),
       ...(set.entry ? [`delete entry ${set.entry.id}`] : []),
       ...(manualProject != null ? [`unregister aifactory project ${manualProject}`] : []),
@@ -239,6 +245,11 @@ function compareAfter(approved, fresh) {
   const approvedKeys = new Set(approved.sets.map((set) => set.key));
   for (const set of approved.sets) {
     const now = freshSets.get(set.key);
+    if (set.state === 'tombstone-orphan') {
+      if (JSON.stringify(canon(set)) !== JSON.stringify(canon(now))) changes.push(`changed ${set.key} tombstone-orphan`);
+      continue;
+    }
+    if (now?.state === 'tombstone-orphan') changes.push(`changed ${set.key} tombstone-orphan`);
     if (set.state === 'held') {
       if (!now) changes.push(`gone set ${set.key}`);
       else for (const field of ['github', 'entry', 'project', 'cards', 'factories']) {
@@ -310,14 +321,24 @@ function readGithub(spawn, approved) {
       if (!seen.has(row.full_name)) seen.set(row.full_name, row);
     }
     const repos = [];
+    const orphans = [];
     const approvedIds = new Set(approved?.sets.map(s => s.github?.node_id));
     for (const row of seen.values()) {
       if (!['olafkfreund', 'freundcloud'].includes(row.owner.login.toLowerCase())) continue;
-      if (!approvedIds.has(row.node_id) && !E2E_NAME.test(row.name)) {
-        if (/^e2e-\d{8}-p1-\d+-rfx-del-[0-9a-f]{32}$/i.test(row.name)) throw fail('inventory-ambiguous');
-        continue;
+      const tombstone = /^(e2e-\d{8}-p1-\d+)-rfx-del-[0-9a-f]{32}$/i.exec(row.name);
+      if (tombstone) {
+        // Long originals share a truncated 59-character base. Protect every possible occupant.
+        const occupants = [...seen.values()].filter(r => r.owner.login.toLowerCase() === row.owner.login.toLowerCase() &&
+          E2E_NAME.test(r.name) && r.name.slice(0, 59).toLowerCase() === tombstone[1].toLowerCase());
+        if (occupants.length) {
+          if (row.full_name !== `${row.owner.login}/${row.name}` || !row.node_id) throw fail('inventory-ambiguous');
+          for (const occupant of occupants) orphans.push({ key: occupant.full_name.toLowerCase(), full_name: row.full_name, node_id: row.node_id });
+          continue;
+        }
+        if (!approvedIds.has(row.node_id)) throw fail('inventory-ambiguous');
       }
-      if (row.full_name !== `${row.owner.login}/${row.name}`) throw fail('github-read-failed');
+      if (!approvedIds.has(row.node_id) && !E2E_NAME.test(row.name)) continue;
+      if (row.full_name !== `${row.owner.login}/${row.name}` || !Number.isSafeInteger(row.forks_count) || row.forks_count < 0) throw fail('github-read-failed');
       const base = `/repos/${row.full_name}`;
       const branches = (await list(`${base}/branches?per_page=100`)).map((b) => {
         if (!plain(b) || typeof b.name !== 'string' || typeof b.commit?.sha !== 'string') throw fail('github-read-failed');
@@ -333,10 +354,10 @@ function readGithub(spawn, approved) {
         try { host = new URL(h.config.url).host; } catch {}
         return { id: h.id, host };
       });
-      repos.push({ node_id: row.node_id, full_name: row.full_name, visibility: row.visibility, archived: row.archived === true,
+      repos.push({ node_id: row.node_id, full_name: row.full_name, visibility: row.visibility, archived: row.archived === true, forks_count: row.forks_count,
         pushed_at: row.pushed_at ?? null, updated_at: row.updated_at ?? null, branches, issues, hooks });
     }
-    return { repos, known: [...seen.keys()] };
+    return { repos, known: [...seen.keys()], orphans: sorted(orphans, r => r.full_name) };
   })();
 }
 
@@ -394,15 +415,20 @@ const code = (value) => `\`${String(value ?? '-').replace(/[`|\r\n]/g, '?')}\``;
 const codes = (values) => values.length ? values.map(code).join(', ') : code('-');
 function render(record) {
   const lines = [`# e2e-* inventory`, '', `hash: ${code(record.hash)}`, `taken_at: ${code(record.taken_at)}`, '',
-    '| set | state | reasons | actions | entry | project | cards | branches | issues and pull requests | webhooks | factories |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'];
+    '| set | state | reasons | actions | entry | project | forks | cards | branches | issues and pull requests | webhooks | factories |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'];
   for (const set of record.sets) {
-    lines.push(`| ${[code(set.key), code(set.state), codes(set.reasons), codes(set.actions), code(set.entry?.id), code(set.project?.id),
+    lines.push(`| ${[code(set.key), code(set.state), codes(set.reasons), codes(set.actions), code(set.entry?.id), code(set.project?.id), code(set.github?.forks_count),
       codes(set.cards.map((c) => `${c.card_key} ${c.status}`)),
       codes((set.github?.branches ?? []).map((b) => `${b.name} ${b.sha}`)),
       codes((set.github?.issues ?? []).map((i) => `${i.pull ? 'pull' : 'issue'} ${i.number} ${i.state}`)),
       codes((set.github?.hooks ?? []).map((h) => `${h.id} ${h.host}`)),
       codes(Object.entries(set.factories).map(([name, f]) => `${name} checked=${f.checked} running=${f.running}`))].join(' | ')} |`);
+  }
+  for (const set of record.sets.filter(s => s.tombstones)) {
+    for (const tombstone of set.tombstones) {
+      lines.push(`- tombstone-orphan ${code(tombstone.full_name)} node ${code(tombstone.node_id)}, occupied name ${code(set.github.full_name)} node ${code(set.github.node_id)}`);
+    }
   }
   lines.push('', '## Releases and archive lines', '');
   const lineOf = (kind, l) => `- ${code(kind)} ${code(l.repository_id ?? l.github)} by ${code(l.by)} ${code(l.link)}`;
