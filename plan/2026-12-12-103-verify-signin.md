@@ -160,6 +160,10 @@ Run from the repository root.
 
 ## Evidence
 
+- 1-3 red (Codex, offline fakes and dummy credentials): the default origin was missing, invalid origins reached the fetch fake, page mode joined two cookie chunks, all six guarded scripts reached a recording fake, and `web()` returned success on 302 and 500.
+- 1-3 green (lead rerun): `node --check` on each JS file, `bash -n` and `shellcheck -x` on each verify script, `node --test desktop/verify/verify.test.js` 54 passed, 0 failed; both full suites 883 passed, 0 failed.
+- 4 (lead): operator-guide section added; the same checks pass; readme tests pass; `git diff --name-only` touches only planned files.
+- Post-merge 1-3: not run (owner OK and an agent-bus post first).
 - Pending implementation.
 
 ## Review triage

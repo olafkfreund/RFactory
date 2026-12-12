@@ -18,6 +18,14 @@ Set the deployment's scope in `scope.cluster.json` and keep it aligned with the 
 
 Zoom guest calls require a desktop runner and `RFACTORY_ZOOM_CALLS=1`. The recorded release left this switch off and the live guest check is pending. The user guide describes what the merged slice supports. [Platforms and listening modes](user-guide.md#platforms-and-listening-modes) · [Release record](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130)
 
+### Verify sign-in
+
+The verify scripts sign in through the cluster, not a local proxy. Sign in at `https://rfactory.freundcloud.org.uk` in a fresh browser session. Keycloak returns you to `https://rfactory.freundcloud.org.uk/oauth2/callback`. Copy that session's cookie into a file with mode `0600`, one file per role, and load it into `VERIFY_APPROVER_COOKIE` (or `VERIFY_ADMIN_COOKIE`) only for the command that needs it. The scripts pass the cookie to curl on stdin, never on its command line, and refuse a value that contains a line break.
+
+`desktop/verify/signin.sh` and `desktop/verify/callevents.js` default to the cluster origin when `VERIFY_SERVER_URL` is unset. `signin.sh` makes one read-only request to `/api/config` and prints only the status and whether projects are enabled, never the response. It passes only on HTTP 200 with exactly one valid config object, and it never follows redirects.
+
+The scripts that change state or need a specific pod (`e2e.sh`, `handover.sh`, `liveview.sh`, `profiles.sh`, `secrets.sh`, `share.sh`) accept only a loopback origin, such as a port-forward. They check the origin before calling `kubectl` or anything else, and they refuse to run against the public cluster origin. [Verify scripts](../desktop/verify/)
+
 ## Meeting workspaces
 
 Publish matching web and desktop guest builds before enabling a workspace. Add a `meeting_workspaces` object to the Factory scope. Set `origin` to the canonical HTTPS RFactory origin and `members` to a mapping from each enabled canonical project ID to a list of lowercase sign-in emails. The project must also appear in `projects.allow` and each user must hold the corresponding global role. A workspace approver needs both membership in that mapping and the global approver role.

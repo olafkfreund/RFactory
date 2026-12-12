@@ -3372,9 +3372,9 @@
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
-    "mtime": 1797071640.2595856,
-    "seen": 1797074272.6767316,
-    "ast_hash": "2275a652a0a9b57645146613e3f50a09",
+    "mtime": 1797074409.3075087,
+    "seen": 1797074490.3540127,
+    "ast_hash": "0e859fdb56ac9e7ee39f3aa0a6e75bca",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
@@ -3576,9 +3576,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-103-verify-signin.md": {
-    "mtime": 1797073761.4121547,
-    "seen": 1797074272.676923,
-    "ast_hash": "2b6381eb80d2d707d87eb3f95215ecc6",
+    "mtime": 1797074479.3379953,
+    "seen": 1797074490.3542492,
+    "ast_hash": "c37df8bc38f50fcae72ae595d98af343",
     "semantic_hash": ""
   },
   "spec/2026-12-12-103-verify-signin.md": {
