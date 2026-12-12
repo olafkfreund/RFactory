@@ -408,20 +408,12 @@ function parseArgs(argv) {
   return got;
 }
 
-async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = createCfactorySource } = {}) {
-  let redactor = makeRedactor([]);
-  const out = (s) => write(redactor.logSafe(s));
-  const args = parseArgs(argv);
-  if (!args) { out(USAGE); return 2; }
+async function readInventory({ holds, factories = {}, approved = null, env, spawn = nodeSpawn, sourceFactory = createCfactorySource }) {
   let source;
   try {
-    const holds = readJson(args['--holds'], 'holds-read-failed');
-    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
-    const approved = args['--check'] ? readJson(args['--check'], 'list-read-failed') : null;
-    if (approved && !(plain(approved) && approved.version === 1 && typeof approved.hash === 'string' && hashOf(approved) === approved.hash)) throw fail('list-hash-mismatch');
     const scopes = readScopes(env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`);
     const { key, mcpUrl, repositoryId } = readKey(scopes.scope);
-    redactor = makeRedactor([key]);
+    const redactor = makeRedactor([key]);
     let cfactory;
     try {
       source = sourceFactory({ mcpUrl, key, repositoryId, redactor });
@@ -431,9 +423,32 @@ async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = creat
     const github = await readGithub(spawn);
     // redaction before the hash, so the file on disk verifies
     const record = redactor.logSafe(build({ cfactory, github, scopes: { cluster: scopes.cluster, p620: scopes.p620 }, factories, holds,
-      approved: args['--after'] ? approved : null }));
+      approved }));
     record.taken_at = new Date().toISOString();
     record.hash = hashOf(record);
+    return { record, redactor };
+  } finally {
+    try { await source?.close(); } catch {}
+  }
+}
+
+async function takeInventory(options) {
+  return (await readInventory(options)).record;
+}
+
+async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = createCfactorySource } = {}) {
+  let redactor = makeRedactor([]);
+  const out = (s) => write(redactor.logSafe(s));
+  const args = parseArgs(argv);
+  if (!args) { out(USAGE); return 2; }
+  try {
+    const holds = readJson(args['--holds'], 'holds-read-failed');
+    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
+    const approved = args['--check'] ? readJson(args['--check'], 'list-read-failed') : null;
+    if (approved && !(plain(approved) && approved.version === 1 && typeof approved.hash === 'string' && hashOf(approved) === approved.hash)) throw fail('list-hash-mismatch');
+    const result = await readInventory({ holds, factories, approved: args['--after'] ? approved : null, env, spawn, sourceFactory });
+    const { record } = result;
+    redactor = result.redactor;
     if (approved) {
       const changes = args['--after'] ? compareAfter(approved, record) : compare(approved, record);
       for (const line of changes) out(line);
@@ -448,8 +463,6 @@ async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = creat
   } catch (e) {
     out(`error: ${FIXED.has(e?.message) ? e.message : 'internal'}`);
     return 4;
-  } finally {
-    try { await source?.close(); } catch {}
   }
 }
 
@@ -457,4 +470,4 @@ if (require.main === module) {
   main(process.argv.slice(2), process.env, (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { main, build, hashOf, compare, compareAfter };
+module.exports = { main, build, hashOf, compare, compareAfter, takeInventory };

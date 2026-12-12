@@ -7,7 +7,7 @@ const os = require('node:os');
 const nodePath = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { build, hashOf, compare, compareAfter, main } = require('../bin/e2e-inventory.js');
+const { build, hashOf, compare, compareAfter, main, takeInventory } = require('../bin/e2e-inventory.js');
 
 const keptId = '5d78d4b9-35f9-4445-92c1-78f3ff60a494';
 const comment = 'https://github.com/olafkfreund/RFactory/issues/60#issuecomment-123';
@@ -528,4 +528,19 @@ test('main: bad arguments return 2', async () => {
     assert.equal(r.code, 2, args.join(' '));
     assert.equal(r.gh.calls.length, 0);
   }
+});
+
+test('takeInventory returns a redacted, hash-bound record using only read calls', async () => {
+  const f = world();
+  const { env } = setup(f);
+  f.cfactory.projects[0].name = KEY;
+  const gh = ghFake(f);
+  const src = sourceFake(f);
+  const record = await takeInventory({ holds: f.holds, factories: f.factories, env,
+    spawn: gh.spawn, sourceFactory: src.sourceFactory });
+  assert.equal(record.hash, hashOf(record));
+  assert.ok(!JSON.stringify(record).includes(KEY));
+  assert.deepEqual(src.calls, ['start', 'inventory', 'close']);
+  assert.deepEqual(gh.calls.map(c => c.args[5]), endpointsOf([10, 11, 12]));
+  assert.ok(gh.calls.every(c => c.command === 'gh' && c.args[2] === 'GET'));
 });
