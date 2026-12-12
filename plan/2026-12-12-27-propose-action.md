@@ -117,3 +117,18 @@ The lead can remove configured write-scope entries or change them to read before
 - codex r1 F1 [blocker] A non-elevated MCP action may send after its call ends => fixed (step 2 writer pre-send check and held-connection test)
 - codex r1 F2 [blocker] Unicode format controls can alter the browser approval text => fixed (step 2 format-control refusal and regression test)
 - codex r1 F3 MCP submissions can occupy the entire pending queue => fixed (step 2 aggregate cap and human capacity test)
+
+Lead triage of the diff reviews:
+
+- codex diff r1: P2 Cc/Zl/Zp not refused; P2 card-derived approval text unchecked; P2 snapshot read before the allowlist => all fixed in 1d06fd2 (recorded in Deviations).
+- agy diff r1 (plan mode): NOT READY. Moderate: MCP proposals were labelled as an unverified display name and a participant named `MCP: x` could imitate one => fixed in 1d06fd2 with a server-set origin. Low: snapshot read before validation => same fix as codex r1 F3.
+- codex diff r2: P2 repository path unchecked => fixed in 5dbd8e1.
+- codex diff r3: no P1 or P2.
+
+Lead evidence, 2026-12-12:
+
+- 1-2 red: with the changed sources from the approved-plan commit, the changed suites → 137 passed, 15 failed; with 9334e00 → 152 passed, 0 failed.
+- Review fix 1 red: with 9334e00's sources → 5 failed; with 1d06fd2 → 63 passed.
+- Review fix 2 red: with 1d06fd2's `web/actions.js` → 2 failed; with 5dbd8e1 → 25 passed.
+- Full: `node --test web/test/*.test.js core/test/*.test.js` → 1147 passed, 0 failed, 1 skipped.
+- Not checked: a live MCP client proposing through the deployed endpoint; the write key is not provisioned in production.
