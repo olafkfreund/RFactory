@@ -137,7 +137,7 @@ function createClient(target, session) {
     if (!Number.isFinite(session.expires_at) || session.expires_at <= Date.now()) throw relogin();
   }
 
-  async function request(path, { method = 'GET', query, body, accept404, signal, expected, onResponse } = {}) {
+  async function request(path, { method = 'GET', query, body, decision, accept404, signal, expected, onResponse } = {}) {
     const url = new URL(path, base);
     if (url.origin !== origin) throw relogin();
     if (query) url.search = new URLSearchParams(query);
@@ -148,6 +148,7 @@ function createClient(target, session) {
         headers: {
           Authorization: 'Bearer ' + session.access_token, Accept: 'application/json',
           ...(body && { 'Content-Type': 'application/json' }),
+          ...(decision && { 'X-RFactory-Action': 'cli' }),
         },
         ...(body && { body: JSON.stringify(body) }),
       });
@@ -159,6 +160,12 @@ function createClient(target, session) {
       if ([302, 401, 403].includes(status)) {
         await response.body?.cancel();
         throw status === 403 ? failure(3, 'Access forbidden (HTTP 403).') : relogin();
+      }
+      if (decision && status >= 400) {
+        const result = await response.json().catch(() => null);
+        const detail = typeof result?.text === 'string' ? sanitize(result.text).replaceAll(session.access_token, '[redacted]') : '';
+        const refused = [400, 404, 409].includes(status);
+        throw failure(refused ? 4 : 1, 'Decision failed (HTTP ' + status + ').' + (detail ? ' ' + detail : ''));
       }
       if ([400, 404, 409].includes(status)) {
         const error = (await response.json().catch(() => null))?.error;
@@ -214,7 +221,7 @@ function createClient(target, session) {
     return id;
   }
 
-  return async function run(command, { project: name, listen, arg }, emit) {
+  return async function run(command, { project: name, listen, arg, proposalId, hash }, emit) {
     const config = await request('api/config');
     if (config.projects === false) throw failure(4, 'This server has no project scope.');
     if (config.projects !== true) throw failure(1, 'Invalid server project configuration.');
@@ -235,6 +242,15 @@ function createClient(target, session) {
     const id = await projectId(name);
     const query = { project: id };
     switch (command) {
+      case 'approve':
+      case 'reject':
+      case 'stop': {
+        const stop = command === 'stop';
+        const path = 'api/' + arg + 's/' + (stop ? 'stop' : proposalId + '/' + command);
+        const result = await request(path, { method: 'POST', query, decision: true, body: stop ? { id: proposalId } : { hash } });
+        if (typeof result.text !== 'string') throw failure(1, 'Invalid server decision response.');
+        return result;
+      }
       case 'standup': {
         const { counts, unknown, freshness, headline, fetched_at, newest_update } =
           await request('api/standup', { method: 'POST', query });
