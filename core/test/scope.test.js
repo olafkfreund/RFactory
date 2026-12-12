@@ -700,3 +700,21 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
 });
+
+test('test watches require an enabled CFactory project scope', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.load().test_watch_enabled, undefined);
+    f.scope.test_watch_enabled = false;
+    assert.equal(f.load().test_watch_enabled, false);
+    for (const value of [null, 1, 'true', true]) {
+      f.scope.test_watch_enabled = value;
+      assert.throws(() => f.load(), /test-watch-enabled/);
+    }
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.lookups_enabled = false;
+    assert.deepEqual(f.load(), f.scope);
+    f.scope.source.kind = 'github';
+    assert.throws(() => f.load(), /test-watch-enabled/);
+  } finally { f.cleanup(); }
+});
