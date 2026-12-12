@@ -108,9 +108,9 @@
     "semantic_hash": "cc2c3346ea86327f4bc4bd0089aed3b0"
   },
   "core/src/call/hearing.js": {
-    "mtime": 1797073449.155996,
-    "seen": 1797073468.6705506,
-    "ast_hash": "2b97215cd574e9d3ee79e3d1e3a5713e",
+    "mtime": 1797073979.116767,
+    "seen": 1797073995.7090504,
+    "ast_hash": "98aea8d420ee36983eeaa682e5cfe492",
     "semantic_hash": ""
   },
   "core/src/call/speech.js": {
@@ -276,9 +276,9 @@
     "semantic_hash": "4b1abd4cfef945500e8211589f1b5bd3"
   },
   "core/test/hearing.test.js": {
-    "mtime": 1797073409.8560722,
-    "seen": 1797073468.6707132,
-    "ast_hash": "846e65208c63fcab56bde161ae27f492",
+    "mtime": 1797073938.9580193,
+    "seen": 1797073995.7091599,
+    "ast_hash": "48aee1b57115a687b3387714358d4da1",
     "semantic_hash": ""
   },
   "core/test/items.test.js": {
@@ -882,9 +882,9 @@
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
-    "mtime": 1797073438.270063,
-    "seen": 1797073468.6711915,
-    "ast_hash": "d55578c59d54d351c1a84e47a5813eb9",
+    "mtime": 1797073968.1041508,
+    "seen": 1797073995.709635,
+    "ast_hash": "3aaf92cc0ca6466b8f94b0dc4811d278",
     "semantic_hash": ""
   },
   "web/test/containerfile.test.js": {
@@ -3564,9 +3564,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-113-test-watch.md": {
-    "mtime": 1797072931.5307903,
-    "seen": 1797072942.5850408,
-    "ast_hash": "5f6bb632c971d445c89fd93e97b7fae7",
+    "mtime": 1797073955.0456638,
+    "seen": 1797073995.7102304,
+    "ast_hash": "7d163c8b9b483d60e330ef866a432999",
     "semantic_hash": ""
   },
   "spec/2026-12-12-113-test-watch.md": {

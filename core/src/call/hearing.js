@@ -39,7 +39,6 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
 
   function heard({ id, speaker, text, settled = false, source, origin }) {
     let block = blocks.get(id);
-    if (block && block.origin !== origin) return;
     if (!block) {
       block = { text: '', slots: [], timer: null, origin };
       blocks.set(id, block);
@@ -86,8 +85,13 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, selfNa
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
           // A question fragment can grow into a watch. Only the first complete watch owns this slot.
-          const alreadyDispatched = watch ? slot.watched : slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
-          if (accepted && n && canDispatchMove && !alreadyDispatched) {
+          const canDispatch = watch
+            ? !slot.watched && block.origin === origin
+            : !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+          // A final edit to the leave that closed watch intake must not interrupt its farewell.
+          const replayedLeave = kind === 'leave' && slot.leaveOrigin && slot.leaveOrigin !== origin;
+          if (accepted && n && canDispatchMove && canDispatch && !replayedLeave) {
+            if (kind === 'leave' && testWatch) slot.leaveOrigin = origin;
             if (watch) slot.watched = true;
             slot.history.push(n);
             if (move) slot.moved = true;

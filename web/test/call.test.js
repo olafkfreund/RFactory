@@ -2509,12 +2509,24 @@ test('test watch rejects a caption from the previous presence', async (t) => {
   assert.deepEqual(c.reads.map(read => read.key), ['FCT-12']);
 });
 
+test('a reused caption ID after re-entry dispatches leave and suppresses the stale watch', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('reused', 'The tests are running.');
+  c.state('lobby');
+  c.state('in-call');
+  await f.heard('reused', watchRequest + ' Factory, leave.');
+  assert.equal(c.reads.length, 0);
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  c.ack();
+});
+
 test('replayed leave caption preserves the farewell already playing', async (t) => {
   const f = watchCall(t), c = await f.start();
   await f.heard('leave', 'Factory, leave.');
   assert.deepEqual(c.speech(), ['Leaving now.']);
   const writes = c.writes.slice();
   await f.heard('leave', 'Factory, leave!');
+  await f.heard('leave', 'Factory, please leave.');
   assert.deepEqual(c.writes, writes);
   c.ack();
 });

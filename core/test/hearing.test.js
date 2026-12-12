@@ -614,3 +614,15 @@ test('a partial question can complete one watch in the same caption slot', () =>
   edit(partial.replace('12', '13') + ' finish.');
   assert.deepEqual(out, [['question', undefined], ['watch', 'FCT-12']]);
 });
+
+test('a pre-call caption can gain ordinary commands after joining with watches enabled', () => {
+  const kinds = [];
+  const hearing = createHearing({ testWatch: true, onAddressed: ({ kind }) => kinds.push(kind) });
+  const edit = (text, origin) => hearing.heard({ id: 'same', speaker: 'Owner', settled: true, text, origin });
+  edit('Before joining.', null);
+  const live = {};
+  edit('Factory, what changed?', live);
+  edit('Factory, move FCT-12 to ready.', live);
+  edit('Factory, tell me when the tests on FCT-12 finish.', live);
+  assert.deepEqual(kinds, ['question', 'action']);
+});
