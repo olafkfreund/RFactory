@@ -667,14 +667,8 @@ test('CLI --apply fails fast on wrong GitHub login, CFactory tool error, timeout
   }
 });
 
-test('CLI --apply returns 1 when post-check finds a leftover item and redacts both keys without word boundaries', async () => {
-  // Embed non-word-boundary READ_KEY in pre-check diff and WRITE_KEY in [manual] output to prove exact-secret redaction
+test('CLI pre-check redacts embedded read keys and post-check reports leftover items', async () => {
   const world = makeWorld();
-  const gluedWrite = `prefix${WRITE_KEY}`;
-  world.cfactory.repositories.find((r) => r.id === 10).aifactory_project_id = gluedWrite;
-  world.cfactory.projects.find((p) => p.id === 'p10').id = gluedWrite;
-  world.factories[gluedWrite] = world.factories.p10;
-  delete world.factories.p10;
   const t = await setupCli(world);
 
   // First check: pre-check drift with glued READ_KEY in branch name redacts READ_KEY
@@ -687,7 +681,7 @@ test('CLI --apply returns 1 when post-check finds a leftover item and redacts bo
   assert.ok(rPre.lines.some((l) => l.includes('prefix[redacted]')));
   assert.ok(!rPre.lines.join('\n').includes(READ_KEY));
 
-  // Second check: leftover item in post-check returns 1 and glued WRITE_KEY in [manual] line is redacted
+  // A successful acknowledgment with leftover items still fails the post-check.
   const h = makeHarness(world, { mutateCfactory: false });
   const r = await runCli([
     '--list', t.listFile, '--approve-hash', t.approved.hash,
@@ -695,7 +689,7 @@ test('CLI --apply returns 1 when post-check finds a leftover item and redacts bo
   ], t.env, h);
   assert.equal(r.code, 1);
   assert.ok(r.lines.some((l) => l.includes('remains')));
-  assert.ok(r.lines.includes('[manual] unregister aifactory project prefix[redacted]'));
+  assert.ok(r.lines.includes('[manual] unregister aifactory project p10'));
   assert.ok(!r.lines.join('\n').includes(WRITE_KEY));
   assert.ok(!r.lines.join('\n').includes(READ_KEY));
 });
@@ -749,19 +743,14 @@ test('all stops before GitHub when acknowledged CFactory deletes had no effect',
 test('dry-run, pre-check and GitHub-only output hide embedded credential shapes', async () => {
   const world = makeWorld();
   const embedded = 'prefix' + ALT_WRITE_KEY;
-  world.cfactory.repositories.find(r => r.id === 10).aifactory_project_id = embedded;
-  world.cfactory.projects.find(p => p.id === 'p10').id = embedded;
-  // The redacted project ID cannot identify the raw factory row in a later phase.
-  // Approve the inspection gap so this fixture still exercises successful GitHub-only output.
-  world.holds.releases.push({ repository_id: 10, kind: 'not-checked', by: 'owner', link: COMMENT });
+  world.cfactory.cards[0].card_key = embedded;
   const t = await setupCli(world);
   const h = makeHarness(world);
   const dry = await runCli(applyArgs(t).slice(0, 4), { HOME: '/nonexistent' }, h);
   const pre = await runCli(applyArgs(t), t.env, makeHarness(world, { branchName: () => embedded }));
-  assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, h)).code, 0);
   const github = await runCli(applyArgs(t, '--phase', 'github'), t.env, h);
-  assert.deepEqual([dry.code, pre.code, github.code], [0, 1, 0]);
-  assert.ok(github.lines.includes('[manual] unregister aifactory project prefix[redacted]'));
+  assert.deepEqual([dry.code, pre.code, github.code], [0, 1, 1]);
+  for (const r of [dry, pre, github]) assert.ok(r.lines.some(line => line.includes('prefix[redacted]')));
   for (const r of [dry, pre, github]) assert.doesNotMatch(r.lines.join('\n'), /acw_AltWriteKey/);
 });
 
@@ -777,6 +766,10 @@ test('canary handoff binds the surviving repository and manual ID into the next 
   }
   const next = await takeInventory({ holds: world.holds, factories: world.factories, env: t.env,
     spawn: h.spawn, sourceFactory: h.sourceFactory });
+  const mismatched = structuredClone(next);
+  mismatched.holds.releases.find(line => line.kind === 'unpaired').aifactory_project_id = 'different';
+  mismatched.hash = hashOf(mismatched);
+  assert.throws(() => buildRemovalPlan(mismatched, { only }), /invalid-plan/);
   const plan = buildRemovalPlan(next, { only });
   assert.deepEqual(plan.manual.map(m => m.projectId), ['p10']);
   assert.deepEqual(plan.steps.map(s => s.nodeId), ['node-10']);
@@ -999,3 +992,47 @@ test('unchanged approved not-checked release survives factory normalization', as
   assert.equal(r.code, 0, r.lines.join('\n'));
   assert.equal(world.github.find(repo => repo.node_id === 'node-11').archived, true);
 });
+
+test('planning rejects a redacted project ID even with an approved inspection gap', async () => {
+  const world = makeWorld();
+  const raw = 'prefix' + ALT_WRITE_KEY;
+  world.cfactory.repositories.find(r => r.id === 10).aifactory_project_id = raw;
+  world.cfactory.projects.find(p => p.id === 'p10').id = raw;
+  world.holds.releases.push({ repository_id: 10, kind: 'not-checked', by: 'owner', link: COMMENT });
+  const t = await setupCli(world);
+  assert.equal(t.approved.sets.find(s => s.entry.id === 10).project.id, 'prefix[redacted]');
+  world.factories[raw] = { pfactory: { checked: false, running: true } };
+  t.put('factories.json', world.factories);
+  const h = makeHarness(world);
+  for (const args of [applyArgs(t).slice(0, 4), applyArgs(t)]) {
+    const result = await runCli(args, t.env, h);
+    assert.deepEqual(result, { code: 4, lines: ['error: invalid-plan'] });
+    assert.equal(h.events.length, 0);
+    assert.equal(h.ghCalls.length, 0);
+  }
+});
+
+test('planning refuses inconsistent entry and project IDs', () => {
+  const approved = fixture();
+  approved.sets[0].project.id = 'different';
+  approved.hash = hashOf(approved);
+  assert.throws(() => buildRemovalPlan(approved), /invalid-plan/);
+});
+
+for (const decision of ['hold', 'archive']) {
+  test(`a new ${decision} decision at the all-phase boundary stops GitHub writes`, async () => {
+    const world = makeWorld();
+    const t = await setupCli(world);
+    const h = makeHarness(world, { onWriteTool: ({ name, args }) => {
+      if (name !== 'cfactory_delete_git_repository' || args.repository_id !== 10) return;
+      if (decision === 'hold') world.holds.holds.push({ github: repoPath(10), reason: 'owner paused' });
+      else world.holds.archive.push({ github: repoPath(10), by: 'owner', link: COMMENT });
+      t.put('holds.json', world.holds);
+    } });
+    const r = await runCli(applyArgs(t, '--phase', 'all'), t.env, h);
+    assert.equal(h.writeCalls.length, 4);
+    assert.equal(h.ghCalls.filter(c => c.args[1] === 'graphql' || c.args[0] === 'repo').length, 0);
+    assert.equal(r.code, 1);
+    assert.ok(r.lines.includes('changed holds'));
+  });
+}

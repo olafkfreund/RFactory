@@ -63,6 +63,14 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
         (entry && (!Number.isSafeInteger(entry.id) || entry.id <= 0 || entry.project.toLowerCase() !== setKey)) ||
         (!github && state === 'archive')) fail('invalid-plan');
 
+    const projectId = project?.id ?? carriedProject;
+    if (projectId != null && (typeof projectId !== 'string' || !projectId.trim() ||
+        projectId.includes('[redacted]'))) fail('invalid-plan');
+    if (entry ? project?.id !== (entry.aifactory_project_id ?? `repo:${entry.id}`) : project != null) fail('invalid-plan');
+    const release = approved.holds?.releases?.find(line => line.kind === 'unpaired' && line.node_id &&
+      line.github?.toLowerCase() === setKey);
+    if (carriedProject !== release?.aifactory_project_id || (release && (entry || release.node_id !== github?.node_id))) fail('invalid-plan');
+
     const expected = [];
     for (const cardKey of rows.map(c => c.card_key).sort(order)) {
       if (!cardKey.trim()) fail('invalid-plan');
@@ -346,14 +354,14 @@ async function main(argv, env, write, {
       return 0;
     }
 
-    const holds = readJson(args['--holds'], 'holds-read-failed');
+    const readHolds = () => readJson(args['--holds'], 'holds-read-failed');
     const readFactories = () => args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
     const config = readInventoryConfig(env);
-    const inputs = { holds, env, spawn, sourceFactory, expectedSource: config.scopes.scope.source };
+    const inputs = { env, spawn, sourceFactory, expectedSource: config.scopes.scope.source };
     redactor = makeRedactor([config.key]);
     async function preCheck(checkPhase, initialConfig) {
       const factories = readFactories();
-      const fresh = await takeInventory({ ...inputs, config: initialConfig, factories,
+      const fresh = await takeInventory({ ...inputs, config: initialConfig, holds: readHolds(), factories,
         approved: checkPhase === 'github' ? approved : null });
       return compareBeforePhase(approved, fresh, { only, phase: checkPhase, factories });
     }
@@ -421,7 +429,7 @@ async function main(argv, env, write, {
 
     for (const item of plan.manual) out(`[manual] unregister aifactory project ${item.projectId}`);
 
-    const after = await takeInventory({ ...inputs, approved, factories: readFactories() });
+    const after = await takeInventory({ ...inputs, approved, holds: readHolds(), factories: readFactories() });
     const postDiff = compareAfterPhase(approved, after, { only, phase });
     if (postDiff.length) {
       for (const line of postDiff) out(line);
