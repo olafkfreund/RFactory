@@ -14,6 +14,7 @@ tiers:
   5: "standard — integrate the switch, operator guidance and cross-layer regression"
 reviewers: [codex, agy] # Codex checks the auth contract; agy independently checks audit and failure paths.
 files:
+  - web/Containerfile
   - plan/2026-12-12-26-cli-approvals.md
   - web/server.js
   - web/cli-decision-auth.js
@@ -84,6 +85,7 @@ Lead removes the web switch to disable CLI decisions. Revert slice B if necessar
 
 ## Deviations
 
+- Review fix (Codex finding 1): the page decision path refuses any request carrying an `Authorization` header, with the CLI switch on or off. This tightens the switch-off path on purpose: without it, a proxy-authenticated bearer client could reach a page decision by forging the page markers. It is safe because both proxy configs (`deploy/oauth2-proxy.yaml`, factory-gitops `apps/rfactory/manifests/manifests.yaml`) inject only `X-Forwarded-Email`, so browser requests carry no `Authorization`. The operator guide warns against adding an `Authorization` injection. agy raised the hazard; the lead checked both configs on 2026-12-12.
 - Steps 2–4 ran before step 1 (lead decision 2026-12-12, recorded on step 1's Deps line). The PR merges only after step 1 passes.
 - After merging steps 2–4 the Containerfile check failed: the image did not copy `web/cli-decision-auth.js`. The lead fixed it in a separate commit.
 - Step 5 was done by agy (standard tier), not the lead.

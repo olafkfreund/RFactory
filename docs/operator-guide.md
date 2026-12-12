@@ -77,3 +77,5 @@ Remove or unset `RFACTORY_CLI_APPROVALS=1` and restart the web deployment to dis
 | Captions garble a request or a Meet dialog blocks the view | Check the **Call** log for the recognised request and compare it with what was said. If the log shows captions arrived without a question, check how the sentence starts. A garbled repository name or card key can prevent the intended action or lookup. The “Captions and translation” dialog and these recognition problems are tracked together. The live check is pending. [Caption recognition issue](https://github.com/olafkfreund/RFactory/issues/80) · [Recorded captions results](https://github.com/olafkfreund/RFactory/issues/52#issuecomment-7228637873) |
 
 For an authorised multi-participant check, use the [test runbook](multi-participant-test.md).
+
+> **Do not make the proxy inject `Authorization`.** RFactory treats a decision request that carries an `Authorization` header as a CLI request (#26). If oauth2-proxy were configured to set `Authorization` on browser requests, every approve, reject and stop from the page would be refused. Keep `injectRequestHeaders` to `X-Forwarded-Email` only.
