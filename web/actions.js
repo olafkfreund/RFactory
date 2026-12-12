@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
 const { deriveEffects, describe, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
+const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
 
 const LIMIT = 10;
@@ -162,10 +163,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       if (callGeneration !== generation) return reply(409, 'The call has ended.');
       if (args.description) {
         const card = found?.card;
+        const issue = parseIssueRef(card?.issue_ref);
+        const repository = repositories?.find(repo => repo.id === found?.repositoryId);
         if (found?.error || !found?.inRepository || card?.card_key !== card_key ||
             typeof card.updated_at !== 'string' || !Number.isFinite(Date.parse(card.updated_at)) ||
             !(card.description === null || previewableText(card.description, redactor)) ||
-            !(card.issue_ref === null || (previewableText(card.issue_ref, redactor) && /^[^\s#]+\/[^\s#]+#[1-9]\d*$/.test(card.issue_ref))))
+            !(card.issue_ref === null || (issue && previewableText(card.issue_ref, redactor) &&
+              (!repositories || issue.project === repository?.path))))
           return reply(409, DESCRIPTION_CONFLICT);
       }
       if (found.error || !found.inRepository) return reply(400, "I can't do that.");
@@ -352,6 +356,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               (entry.payload.args.description && (found.card.card_key !== entry.payload.card_key ||
                 found.card.description !== entry.payload.prior_description || found.card.issue_ref !== entry.payload.issue_ref)) ||
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
+              (entry.payload.args.description && found.card.issue_ref && entry.binding &&
+                parseIssueRef(found.card.issue_ref)?.project !== repository.path) ||
               (entry.payload.evidence && canonical(safe(closeEvidence(found.card))) !== canonical(entry.payload.evidence))) state = 'expired';
           else before = found.card;
         } catch { state = 'expired'; } // re-check could not read the card: nothing was sent, so not uncertain
@@ -378,9 +384,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         return result;
       }
       let result;
-      try { result = await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
+      const dispatchCheck = entry.payload.args.description
+        ? () => withinLifetime(entry) ? { ok: true } : { ok: false, reason: 'proposal-expired' }
+        : checkBeforeSend;
+      try { result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck); }
       catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
       if (checkBeforeSend && result?.outcome === 'refused') return await refuseElevation(result.reason);
+      if (entry.payload.args.description && result?.outcome === 'refused' && result.reason === 'proposal-expired') {
+        entry.budget.used -= reserved;
+        const item = await finish(entry, 'expired', { approved_by: base.approved_by, detail: DESCRIPTION_CONFLICT });
+        emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
+        return reply(409, item.detail, item);
+      }
       const conflict = entry.payload.args.description && result?.reason === 'description_conflict';
       state = conflict ? 'refused' : FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
       const detail = conflict ? DESCRIPTION_CONFLICT : entry.payload.args.description && state === 'uncertain'
@@ -396,8 +411,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             : `${target} changed and work started.`
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
               : state === 'done' ? `${target} changed.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
-      if (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed' || result?.card?.github_sync_error))
+      if (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed'))
         sentence = detail;
+      else if (entry.payload.args.description && result?.card?.github_sync_error)
+        sentence = state === 'done' ? detail : `${sentence} ${detail}`;
       if (entry.quiet && !entry.payload.card_key) sentence = sentence[0].toUpperCase() + sentence.slice(1);
       emit('action-result', { generation: entry.generation, text: safe(sentence) }, entry.generation);
       return reply(conflict ? 409 : 200, safe(sentence), item);

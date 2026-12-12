@@ -24,7 +24,14 @@ const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
 function previewableText(value, redactor) {
   return typeof value === 'string' && value.isWellFormed() &&
     !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
-    redactor.toModel(value) === value && redactor.logSafe(value) === value;
+    redactor.toModel(value) === value && redactor.logSafe(value) === value && redactor.logSafeWindow(value) === value &&
+    (!value.includes('\n') || unchangedAcrossLineBreaks(value, redactor));
+}
+
+// A dictated line break can split a configured credential even before the log wrap width.
+function unchangedAcrossLineBreaks(value, redactor) {
+  const joined = value.replace(/\n[ \t]*/g, '');
+  return redactor.toModel(joined) === joined;
 }
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
@@ -48,7 +55,10 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
   for (const [key, value] of Object.entries(args)) {
     if (key === 'description' && (!bounded(value, 1, 4096) || !value.trim() || !previewableText(value, redactor))) return refuse();
     if (key === 'title' && !bounded(value, 1, 200)) return refuse();
-    if (key === 'acceptance_criteria' && !criteria(value)) return refuse();
+    if (key === 'acceptance_criteria') {
+      if (!criteria(value)) return refuse();
+      if (Object.hasOwn(args, 'description') && value.some(item => /^\p{White_Space}|\p{White_Space}$/u.test(item))) return refuse();
+    }
     if (key === 'tier' && !TIERS.has(value)) return refuse();
     if (key === 'status' && !(action === 'create_card' ? CREATE_STATUSES : STATUSES).has(value)) return refuse();
     if ((key === 'assignee' || key === 'milestone') && !bounded(value, 0, 80)) return refuse();

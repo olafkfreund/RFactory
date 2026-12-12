@@ -2,7 +2,13 @@
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
-const REF = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
+// CFactory uses path#number for both GitHub repositories and GitLab projects with subgroups.
+function parseIssueRef(ref) {
+  if (typeof ref !== 'string') return null;
+  const match = /^((?:[\w.-]+\/)+[\w.-]+)#([1-9]\d*)$/.exec(ref);
+  if (!match || match[1].split('/').some(segment => segment === '.' || segment === '..')) return null;
+  return { project: match[1], number: match[2] };
+}
 const STATE = { done: 'done', in_progress: 'in_progress', blocked: 'blocked', backlog: 'left', ready: 'left' };
 const FAILED = /^(failed?|failure|error(ed)?)$/i;
 const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
@@ -25,27 +31,29 @@ async function boundedFetch(url, init) {
 // Mirrors CFactory's resolution order: repository_id, then issue_ref's owner/repo (default wins a tie), then the default.
 function repositoryOf(card, repos) {
   if (Number.isInteger(card.repository_id)) return card.repository_id;
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
-  if (m) {
-    const hits = repos.repositories.filter((r) => r.project === `${m[1]}/${m[2]}`);
+  const issue = parseIssueRef(card.issue_ref);
+  if (issue) {
+    const hits = repos.repositories.filter((r) => r.project === issue.project);
     const hit = hits.find((r) => r.is_default) || hits[0];
     if (hit) return hit.id;
   }
   return repos.default_repository_id;
 }
 
-function inScope(card, repos, repositoryId) {
+function inScope(card, repos, repositoryId, { requireIssueMatch = false } = {}) {
   if (!card || card.deleted_at != null) return false;
   const id = repositoryOf(card, repos);
   if (!(Array.isArray(repositoryId) ? repositoryId.includes(id) : id === repositoryId)) return false;
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
+  const issue = parseIssueRef(card.issue_ref);
+  // Historical read views include unparseable references. A write needs a verifiable destination.
+  if (!issue) return card.issue_ref == null || !requireIssueMatch;
   const repo = repos.repositories.find((r) => r.id === id);
-  return !m || `${m[1]}/${m[2]}` === (repo?.intake_project ?? repo?.project);
+  return issue.project === (repo?.intake_project ?? repo?.project);
 }
 
 // Pure. Reads only the kept fields; description, acceptance_criteria and comments never get in.
 function mapCard(card) {
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
+  const issue = parseIssueRef(card.issue_ref);
   const state = Object.hasOwn(STATE, card.status) ? STATE[card.status] : 'unknown';
   const evidence = [];
   for (const [stage, run] of Object.entries(card.stage_runs && typeof card.stage_runs === 'object' ? card.stage_runs : {})) {
@@ -55,7 +63,7 @@ function mapCard(card) {
   if (card.status === 'done' && card.issue_state === 'open') evidence.push('board says done but the issue is open');
   return {
     id: str(card.card_key), kind: 'card', title: str(card.title),
-    url: m ? `https://github.com/${m[1]}/${m[2]}/issues/${m[3]}` : undefined,
+    url: issue?.project.split('/').length === 2 ? `https://github.com/${issue.project}/issues/${issue.number}` : undefined,
     state, source_state: str(card.status), rule: 'board', basis: 'observed',
     assignees: typeof card.assignee === 'string' && card.assignee ? [card.assignee] : [],
     updated_at: str(card.updated_at), evidence,
@@ -200,8 +208,8 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (!legacy && !hasRepo(repos)) throw missingRepo();
       if (card.error || !card.card_key) return { error: str(card.error) || 'unknown card' };
       const repositoryId = repositoryOf(card, repos);
-      const inRepository = inScope(card, repos, ids);
-      return legacy ? { card, inRepository: repositoryId === ids[0] } : { card: inRepository ? card : null, repositoryId, inRepository };
+      const inRepository = inScope(card, repos, ids, { requireIssueMatch: true });
+      return legacy ? { card, inRepository } : { card: inRepository ? card : null, repositoryId, inRepository };
     },
     async lookupCards(signal) {
       const deadline = Date.now() + timeoutMs;
@@ -308,4 +316,4 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
   };
 }
 
-module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, FAILED, boundedFetch };
+module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, parseIssueRef, FAILED, boundedFetch };

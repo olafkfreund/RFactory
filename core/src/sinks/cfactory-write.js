@@ -7,7 +7,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
 const { makeRedactor } = require('../redact.js');
-const { boundedFetch } = require('../sources/cfactory.js');
+const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
 
 const TOOLS = Object.freeze({
   create_card: 'cfactory_create_card',
@@ -83,7 +83,7 @@ function confirmsDescription(action, args, before, card) {
   if (action === 'create_card' && !(typeof card.card_key === 'string' && /^FCT-[1-9]\d*$/.test(card.card_key))) return false;
   if (before?.issue_ref) return card.issue_ref === before.issue_ref && card.description === args.description;
   if (card.issue_ref === null) return card.description === args.description;
-  if (typeof card.issue_ref !== 'string' || !/^[^\s#]+\/[^\s#]+#[1-9]\d*$/.test(card.issue_ref)) return false;
+  if (!parseIssueRef(card.issue_ref)) return false;
   if ((args.status || before?.status) !== 'ready' && (!before || before.issue_create_attempt === null)) return false;
   const criteria = args.acceptance_criteria ?? before?.acceptance_criteria ?? [];
   if (!Array.isArray(criteria) || !criteria.every(item => typeof item === 'string')) return false;

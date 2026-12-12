@@ -14,7 +14,7 @@ function setup(options = {}) {
   const card = { card_key: 'FCT-9', title: 'Card', tier: 'low', status: 'backlog',
     updated_at: '2026-11-17T11:00:00Z', repository_id: 1, stage_runs: {} };
   const entries = [], events = [], calls = [];
-  const redactor = makeRedactor([KEY]);
+  const redactor = makeRedactor([KEY, ...(options.secrets || [])]);
   const record = { append: async (entry) => { if (options.append) await options.append(entry);
     entries.push(redactor.logSafe(entry)); }, unfinished: () => options.unfinished || [] };
   const readSource = { snapshot: async () => ({ items: [{ id: 'FCT-9' }] }),
@@ -766,5 +766,79 @@ test('conflict and unconfirmed results use fixed copy in history, response and s
     assert.equal(f.entries.at(-1).detail, result.text);
     assert.equal(f.events.at(-1).action.text, result.text);
     assert.equal(f.calls.length, 1);
+  }
+});
+
+for (const cause of ['ended', 'expired']) {
+  test('review: description discovery finishes after the call ' + cause, async t => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'description-writer-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const writeKeyFile = path.join(dir, 'key');
+    fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
+    const entered = deferred(), discovery = deferred();
+    const calls = [];
+    const writer = createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]), client: {
+      listTools() { entered.resolve(); return discovery.promise; },
+      callTool(req) { calls.push(req); return { isError: true }; },
+    } });
+    const f = await descriptionFixture({ writer });
+    const action = await proposal(f);
+    const approving = approve(f, action);
+    await entered.promise;
+    if (cause === 'ended') await f.manager.endCall();
+    else f.clock.t = Date.parse(action.expires_at);
+    discovery.resolve({ tools: [{ name: 'cfactory_update_card', inputSchema: { properties: { description: { type: 'string' } } } }] });
+    const result = await approving;
+    assert.equal(calls.length, 0);
+    assert.equal(result.status, 409);
+    assert.equal(f.entries.at(-1).state, 'expired');
+  });
+}
+
+for (const field of ['prior', 'proposed']) {
+  test('review: wrapped configured secret in ' + field + ' description prevents enqueue', async () => {
+    const secret = 'synthetic~credential~fixture';
+    for (const lead of ['', 'A synthetic fixture for this test only: ']) {
+      const wrapped = lead + secret.slice(0, 9) + '\n  ' + secret.slice(9);
+      const f = await descriptionFixture({ secrets: [secret], propose: async () => ({ action: 'update_card', args: {
+        card_key: 'FCT-9', description: field === 'proposed' ? wrapped : newDescription } }) });
+      if (field === 'prior') f.card.description = wrapped;
+      assert.ok((await f.manager.request('update description', 'Caller')).status >= 400);
+      assert.deepEqual(f.entries, []);
+      assert.deepEqual(f.calls, []);
+    }
+  });
+}
+
+test('review: conflicting nested GitLab issue path cannot be proposed in a bound project', async () => {
+  const f = await descriptionFixture({ rebind: async () => binding });
+  await f.manager.startCall(2, { binding, view: projectView(f) });
+  f.card.issue_ref = 'owner/subgroup/first#9';
+  const response = await f.manager.request('update description', 'Caller');
+  assert.equal(response.status, 409);
+  assert.deepEqual(f.entries, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('review: padded criteria with a description are refused before preview', async () => {
+  const f = await descriptionFixture({ propose: async () => ({ action: 'create_card', args: {
+    title: 'New', status: 'ready', description: newDescription, acceptance_criteria: ['  verify it\t'] } }) });
+  assert.equal((await f.manager.request('create card', 'Caller')).status, 400);
+  assert.deepEqual(f.entries, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('review: spoken description sync warning includes the work outcome', async () => {
+  for (const [outcome, work] of [['done (started)', /work started/], ['done, start failed', /work did not start/]]) {
+    const f = await descriptionFixture({ result: { outcome, card: { github_sync_error: 'provider error' },
+      detail: 'The card description was saved. Issue sync reported an error. Check the linked issue.' } });
+    f.card.status = 'ready';
+    const result = await approve(f, await proposal(f));
+    assert.match(result.text, work);
+    assert.match(result.text, /card description was saved.*sync reported an error/);
+    assert.equal(f.events.at(-1).action.text, result.text);
   }
 });

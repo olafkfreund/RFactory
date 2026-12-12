@@ -528,3 +528,15 @@ test('inventory fails closed on any bad read or row', async () => {
     await assert.rejects(src(invClient(invWith(edit))).inventory(), /^Error: inventory-read-failed$/, name);
   }
 });
+
+test('review: nested issue references match the entire bound intake path on action reads', async () => {
+  const repositories = [{ id: 2, project: 'org/repo', intake_project: 'org/team/repo' }];
+  for (const issue_ref of ['org/team/repo#9', 'org/other/repo#9', 'invalid']) {
+    const card = { card_key: 'FCT-1', repository_id: 2, issue_ref };
+    const source = src(boardClient({ cfactory_list_git_repositories: { repositories }, cfactory_get_card: card }));
+    for (const view of [source, source.forRepositories([2])]) {
+      const result = await view.getCard(card.card_key);
+      assert.equal(result.inRepository, issue_ref === 'org/team/repo#9', issue_ref);
+    }
+  }
+});
