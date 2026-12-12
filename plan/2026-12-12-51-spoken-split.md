@@ -53,18 +53,18 @@ The Codex diff review found that a cancelled cue could switch the shared TTS ada
 
 ## Evidence
 
-- 1 red: `node --test --test-name-pattern='a cancelled lookup cue releases the speech queue during synthesis' web/test/call.test.js` → 1 failed. The bot received no speech while the replacement answer was expected.
-- 1 red: `node --test --test-name-pattern='a cancelled lookup cue|stop and spoken leave discard|a discarded cue cannot' web/test/call.test.js` → 3 failed, 1 passed. The replacement answer was delayed and the discarded voice was published during Stop and after supersession. Playback acknowledgement passed.
-- 1: `node --test web/test/call.test.js` → 154 passed, 0 failed.
-- O1: `node --test web/test/call.test.js` → Deferred cue resolution and rejection both allowed the replacement answer through without late playback.
-- O2: `node --test web/test/call.test.js` → Playback acknowledgement, spoken-length and provider comparison tests passed.
+Lead-run, 2026-12-12.
 
-- 1 red: `node --test --test-name-pattern='a replacement answer keeps its Piper voice' web/test/call.test.js` → 1 failed on f0a74a1. The replacement answer reported espeak-ng instead of piper:test.
-- 1: `node --test web/test/call.test.js` → 155 passed, including the overlapping fallback regression.
-- 1: `RF_TEST_CHROME=/run/current-system/sw/bin/chromium node --test web/test/{tts,boundary,meeting-browser,server}.test.js` → 97 passed, 0 skipped.
+- 1 red: with `web/call.js` from the approved-plan commit, `node --test web/test/call.test.js` → 151 passed, 3 failed (the three named cases).
+- 1: `node --test web/test/call.test.js` → 154 passed, 0 failed.
+- Review fix red: with `web/call.js` and `web/tts.js` from f0a74a1, the changed suites (`call`, `tts`, `boundary`, `meeting-browser`, `server`) → 192 passed, 59 failed (new `{ wav, voice }` shape); with the fix → 251 passed, 0 failed.
+- Full: `node --test web/test/*.test.js core/test/*.test.js` → 1130 passed, 0 failed.
+- `c.tts.say` has one caller (`web/call.js:282`); `createTts` is built only in `web/server.js:867-870`.
+- Not checked: a live Meet call with Piper fallback.
 
 ## Review triage
 
 - Codex plan review: two P2 verification gaps (Stop/leave with synthesis in flight; voice publication from a discarded cue). Both added to step 1 by the lead before approval.
-
-Pending review.
+- Codex diff review, round 1: P2 voice attribution across concurrent synthesis. Fixed in 9c0b5e7 (recorded in Deviations).
+- Codex diff review, round 2: no P1 or P2.
+- agy diff review (plan mode): READY; one minor note that `watch.speak` at `web/call.js:704` was updated outside the cited line range (same file, no behaviour change).
