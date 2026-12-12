@@ -373,8 +373,99 @@ async function loadReviewCard(doc, card_key) {
 // Actions: one store per document, keyed by id so a replayed event and the first render cannot duplicate.
 const stores = new WeakMap();
 const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), canApprove: false }); return stores.get(doc); };
+const JIRA_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9]\d*$/;
+const JIRA_PROJECT = /^[A-Z][A-Z0-9_]{1,19}$/;
+const JIRA_DONE_NOTE = /^([A-Z][A-Z0-9_]{1,19}-[1-9]\d*) (?:is )?done[.!]?$/i;
+const JIRA_STATES = new Set(['done', 'failed', 'refused', 'uncertain', 'rejected', 'expired']);
+
+function jiraOperation(a) {
+  if (a.operation === 'create' || a.action === 'jira_create') return 'create';
+  if (a.operation === 'transition' || a.action === 'jira_transition') return 'transition';
+  return null;
+}
+
+function jiraCleanNoteText(text) {
+  return typeof text === 'string' && !!text.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) &&
+    !/[^\s@]+@[^\s@]+/u.test(text) && !text.includes('[redacted]');
+}
+
+function jiraNoteEligible(set, n) {
+  const project = typeof set.jira_project === 'string' && JIRA_PROJECT.test(set.jira_project) ? set.jira_project : null;
+  if (!project || n.redacted || !jiraCleanNoteText(n.text)) return { create: false, transition: false };
+  const create = n.kind === 'action' && [...n.text].length <= 200;
+  const match = JIRA_DONE_NOTE.exec(n.text.trim());
+  const key = match?.[1];
+  const refs = [...(Array.isArray(n.cards) ? n.cards : []), ...(Array.isArray(n.unknown_cards) ? n.unknown_cards : [])];
+  const transition = !!key && key.startsWith(`${project}-`) && !refs.some((k) => k !== key);
+  return { create, transition };
+}
+
+function renderJiraAction(doc, a, op, store, now) {
+  const li = el(doc, 'li', undefined, 'card');
+  const args = a.args && typeof a.args === 'object' ? a.args : {};
+  const resultKey = typeof a.issue_key === 'string' && JIRA_KEY.test(a.issue_key) ? a.issue_key : '';
+  const targetKey = typeof args.key === 'string' && JIRA_KEY.test(args.key) ? args.key : '';
+  const badge = resultKey ? `Jira ${resultKey}` : targetKey ? `Jira ${targetKey}` : args.project ? `Jira ${args.project}` : 'Jira';
+  li.appendChild(el(doc, 'span', badge, 'card-key'));
+  const heading = a.description || (a.effects && a.effects.text) || (op === 'create' ? 'Create Jira issue' : 'Transition Jira issue');
+  li.appendChild(el(doc, 'span', heading, 'action-text'));
+  li.appendChild(el(doc, 'div', `Operation: ${op === 'create' ? 'Create Jira issue' : 'Transition Jira issue'}`, 'evidence'));
+  if (args.cloud_id) li.appendChild(el(doc, 'div', `Jira site: ${args.cloud_id}`, 'evidence'));
+  if (args.project) li.appendChild(el(doc, 'div', `Jira project: ${args.project}`, 'evidence'));
+  if (op === 'create') {
+    if (args.issue_type_id) li.appendChild(el(doc, 'div', `Issue type: ${args.issue_type_id}`, 'evidence'));
+    if (args.summary) li.appendChild(el(doc, 'div', `Summary: ${args.summary}`, 'evidence'));
+  } else {
+    if (args.key) li.appendChild(el(doc, 'div', `Issue: ${args.key}`, 'evidence'));
+    if (args.status) li.appendChild(el(doc, 'div', `Current status: ${args.status}`, 'evidence'));
+    if (args.transition || args.transition_id) {
+      const label = args.transition ? `${args.transition}${args.transition_id ? ` (${args.transition_id})` : ''}` : String(args.transition_id);
+      li.appendChild(el(doc, 'div', `Transition: ${label}`, 'evidence'));
+    }
+    if (args.destination_status || args.destination_status_id) {
+      const label = args.destination_status
+        ? `${args.destination_status}${args.destination_status_id ? ` (${args.destination_status_id})` : ''}`
+        : String(args.destination_status_id);
+      li.appendChild(el(doc, 'div', `Destination status: ${label}`, 'evidence'));
+    }
+  }
+  if (typeof a.attribution === 'string' && a.attribution) {
+    const placement = a.attribution_placement === 'description' ? 'description'
+      : a.attribution_placement === 'comment' ? 'comment' : '';
+    li.appendChild(el(doc, 'div', `Attribution${placement ? ` (${placement})` : ''}: ${a.attribution}`, 'evidence'));
+  }
+  li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
+  if (a.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by}`, 'evidence'));
+  if (a.state === 'pending') {
+    const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
+    li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
+    if (store.canApprove) {
+      if (typeof a.hash === 'string' && a.hash && typeof a.attribution === 'string' && a.attribution) {
+        const row = el(doc, 'div', undefined, 'action-buttons');
+        for (const verb of ['approve', 'reject']) {
+          const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
+          b.setAttribute('type', 'button');
+          b.addEventListener('click', () => decide(doc, a, verb));
+          row.appendChild(b);
+        }
+        li.appendChild(row);
+      } else {
+        li.appendChild(el(doc, 'div', 'Approval unavailable: approver display name is not configured.', 'evidence'));
+      }
+    }
+  } else {
+    const safeState = JIRA_STATES.has(a.state) ? a.state : 'unknown';
+    const resultText = safeState === 'done' && resultKey ? `Result: done (${resultKey})`
+      : safeState === 'uncertain' ? 'Result: uncertain (check Jira before retrying)'
+        : `Result: ${safeState}`;
+    li.appendChild(el(doc, 'div', resultText, 'evidence'));
+  }
+  return li;
+}
 
 function renderAction(doc, a, store, now) {
+  const op = jiraOperation(a);
+  if (op) return renderJiraAction(doc, a, op, store, now);
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', a.card_key || 'new card', 'card-key'));
   if (a.evidence) {
@@ -434,6 +525,7 @@ const decided = (r, body) => r.status === 409 && body.error === 'not-this-projec
   : body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
 
 async function decide(doc, a, verb) {
+  if (typeof a.hash !== 'string' || !a.hash) return;
   const status = doc.getElementById('actions-status');
   try {
     const r = await fetch(scoped(doc, `/api/actions/${encodeURIComponent(a.id)}/${verb}`), { method: 'POST',
@@ -501,7 +593,10 @@ function renderNote(doc, set, n, store) {
   if (n.redacted) li.appendChild(el(doc, 'div', 'redacted', 'evidence'));
   const proposals = (set.proposals || []).filter((p) => p.note_id === n.id);
   for (const p of proposals) {
-    const target = p.card_key || p.title || '';
+    const isJiraProposal = p.what === 'jira' || p.action === 'jira_create' || p.action === 'jira_transition';
+    const target = isJiraProposal
+      ? (typeof p.issue_key === 'string' && JIRA_KEY.test(p.issue_key) ? p.issue_key : '')
+      : (p.card_key || p.title || '');
     li.appendChild(el(doc, 'div', `${p.action}${target ? ` ${target}` : ''}: ${p.state}`, 'evidence'));
   }
   const ev = n.close_evidence;
@@ -564,6 +659,9 @@ function renderNote(doc, set, n, store) {
         if (ev) button('Propose close anyway', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close', confirm: ev.evidence_hash }));
         else button('Propose close', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close' }));
       }
+      const jira = jiraNoteEligible(set, n);
+      if (jira.create) button('Propose Jira issue', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'jira', operation: 'create' }));
+      if (jira.transition) button('Propose Jira transition', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'jira', operation: 'transition' }));
     }
     li.appendChild(row);
     li.appendChild(form);

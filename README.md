@@ -27,7 +27,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
 | Standup notes | Captures notes in a call for review and editing on the page. Approvers can propose tasks only during a writable call. After the call ends, approvers can approve the notes and members can download the approved notes as Markdown. | partly shipped (reviewed notes, Markdown download, and task proposals) | Released with the switch off (`sha-040a0e0`). | #58 |
-| Jira and Confluence | Shows a read-only standalone Jira Cloud standup (`source.kind: "jira"`) and looks up issues during calls with an approved Jira project binding. Jira writes and Confluence publication are later slices. | partly shipped (standalone and in-call Jira reads) | The standalone view was verified against Jira Cloud from a local RFactory server using an admin token (#59). The dedicated read-only account setup is still unverified. In-call lookups have passed offline tests. | #59 |
+| Jira and Confluence | Shows a read-only standalone Jira Cloud standup (`source.kind: "jira"`), looks up issues during calls with an approved `jira_read` binding, and lets approvers propose and approve Jira issue creation or Done transitions from call notes when opted in with `jira_write`. Confluence publication is a later slice. | partly shipped (standalone reads, in-call lookups, and opt-in approved note follow-ups) | The standalone view was verified against Jira Cloud from a local RFactory server using an admin token (#59). The dedicated read-only account setup is still unverified. In-call lookups and approved Jira follow-ups are off by default; offline tests pass and live verification is pending. | #59 |
 | Guest joining on an additional meeting platform | Accepts ordinary guest invites when a desktop runner is configured and `RFACTORY_ZOOM_CALLS=1`. | partly shipped (guest calls, slice A) | Released with the switch off. Live guest admission, hearing, speaking, and leaving still need verification. | [#1](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130) |
 | Elevated calls | With calls enabled and a working bot camera tile, an approver can schedule a meeting and obtain a time-limited grant through portal-verified pairing. Commands, terminals, in-call agents, and branch writes are later slices. | partly shipped (scheduling, pairing, and grants) | The live pairing check is pending. | [#22](https://github.com/olafkfreund/RFactory/issues/22#issuecomment-7237993352) |
 | CLI | `rfactory` signs members in, reads project data, starts and ends calls, and follows what Factory heard. It requires a Keycloak device-flow client and a proxy that accepts its bearer tokens. | partly shipped (sign-in, reads, and call control) | Live sign-in and smoke checks are pending. | [#26](https://github.com/olafkfreund/RFactory/issues/26#issuecomment-7237993756) |
@@ -126,6 +126,16 @@ Status rules (first match wins):
 `mapping.status` lets an admin override specific status names; Jira's `done` category includes statuses such as "Won't do", and flags are read only when `flagged_field` names the field.
 
 In this mode calls, the desktop, shares, lookups, changes, the review panel and links to Jira are off.
+
+#### Approved Jira follow-ups from call notes
+
+In a Factory (`source.kind: "cfactory"`) deployment, a project with `jira_read` can also opt into approved Jira follow-ups from call notes by adding a sibling `jira_write` binding alongside `writes_enabled: true` (`RFACTORY_WRITES=on`) and `notes_enabled: true` (`RFACTORY_NOTES=on`). Writes stay off by default and standalone Jira remains read-only.
+
+- **Credential provisioning:** Use a dedicated Jira write account granted only *Browse Projects*, *Create Issues*, and *Transition Issues* on the single configured Jira project. Mount its `write-account-email:api-token` pair in a separate regular mode-`0600` file (no reuse or aliasing of read or CFactory credentials, and never in environment variables or inline in the scope). Configure `RFACTORY_APPROVER_DISPLAY_NAMES` as a JSON map of lowercase approver emails to display names so Jira payloads carry only the email-free attribution line `Approved in RFactory by <display name>`.
+- **Safe renewal:** Create a new API token on the write account, replace the mode-`0600` credential file, restart the server, and then revoke the old token.
+- **Uncertain results:** RFactory never retries a dispatched Jira POST automatically. If a decision ends as `uncertain`, compare the redacted action journal (`/var/lib/rfactory/actions`) against Jira issue history before making any manual change.
+
+See [Jira follow-ups](docs/operator-guide.md#jira-follow-ups) in the operator guide for exact fields, failure behaviour, and rollback.
 
 ## How the bot hears
 

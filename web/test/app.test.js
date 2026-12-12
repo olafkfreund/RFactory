@@ -1248,3 +1248,231 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
 });
+
+test('Jira follow-ups: note controls appear only for opted-in eligible notes, and action previews render exact targets, distinct approvers, member view, and safe results', async (t) => {
+  const realFetch = global.fetch;
+  t.after(() => { global.fetch = realFetch; });
+
+  const hostile = '<img src=x onerror=alert(1)>';
+  const baseSet = {
+    id: 'set-jira',
+    generation: 1,
+    project: { id: 'p-jira', name: 'Alpha' },
+    jira_project: 'RFT',
+    writable: true,
+    intake: true,
+    started_at: '2026-12-12T09:00:00Z',
+    ended_at: null,
+    state: 'open',
+    notes: [
+      { id: 'n-act', kind: 'action', text: 'Write a guide.', cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-done', kind: 'decision', text: 'RFT-9 is done.', cards: [], unknown_cards: ['RFT-9'], redacted: false },
+      { id: 'n-foreign', kind: 'decision', text: 'RFX-9 is done.', cards: [], unknown_cards: ['RFX-9'], redacted: false },
+      { id: 'n-ambig', kind: 'decision', text: 'RFT-9 might be done.', cards: [], unknown_cards: ['RFT-9'], redacted: false },
+      { id: 'n-multi', kind: 'decision', text: 'RFT-9 is done.', cards: [], unknown_cards: ['RFT-9', 'RFT-8'], redacted: false },
+      { id: 'n-email', kind: 'action', text: 'Ask user@example.test', cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-long', kind: 'action', text: 'A'.repeat(201), cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-red', kind: 'action', text: 'Check [redacted]', cards: [], unknown_cards: [], redacted: true },
+    ],
+    proposals: [
+      { id: 'pr-1', note_id: 'n-act', what: 'jira', action: 'jira_create', state: 'done', issue_key: 'RFT-12' },
+      { id: 'pr-2', note_id: 'n-done', what: 'jira', action: 'jira_transition', state: 'failed', issue_key: 'https://evil.example/RFT-9' },
+    ],
+  };
+
+  // Foreign / non-opted-in project has no Jira controls
+  const foreign = notesShim();
+  const foreignLabels = () => foreign.byId['notes-list'].all().filter((n) => n.tag === 'button').map((n) => n.textContent);
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ sets: [{ ...baseSet, jira_project: undefined }], can_approve: true }) });
+  await loadNotes(foreign.doc);
+  assert.ok(!foreignLabels().some((l) => l.includes('Jira')));
+
+  // Member on opted-in project sees notes and zero buttons
+  const member = notesShim();
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ sets: [baseSet], can_approve: false }) });
+  await loadNotes(member.doc);
+  assert.deepEqual(member.byId['notes-list'].all().filter((n) => n.tag === 'button'), []);
+
+  // Approver on opted-in project sees Jira controls only on eligible notes, and clicking sends exact 2-key propose payload
+  const approver = notesShim();
+  const list = approver.byId['notes-list'];
+  const posted = [];
+  global.fetch = async (url, options = {}) => {
+    if (options.method === 'POST') {
+      posted.push([url, options.headers, JSON.parse(options.body)]);
+      return { ok: true, status: 202, json: async () => ({ text: 'Proposed.' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ sets: [baseSet], can_approve: true }) };
+  };
+  await loadNotes(approver.doc);
+  const jiraButtons = list.all().filter((n) => n.tag === 'button' && n.textContent.includes('Jira'));
+  assert.deepEqual(jiraButtons.map((b) => b.textContent), ['Propose Jira transition', 'Propose Jira issue']);
+  assert.ok(list.textContent.includes('jira_create RFT-12: done'));
+  assert.ok(!list.textContent.includes('https://evil.example/RFT-9'));
+  assert.equal(list.all().filter((n) => n.tag === 'a').length, 0);
+
+  await jiraButtons.find((b) => b.textContent === 'Propose Jira issue').listeners.click();
+  await jiraButtons.find((b) => b.textContent === 'Propose Jira transition').listeners.click();
+  assert.deepEqual(posted, [
+    ['/api/notes/set-jira/n-act/propose', { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, { what: 'jira', operation: 'create' }],
+    ['/api/notes/set-jira/n-done/propose', { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, { what: 'jira', operation: 'transition' }],
+  ]);
+
+  // Ended, non-writable, or closed-intake sets show zero Jira propose buttons
+  for (const closed of [
+    { ...baseSet, ended_at: '2026-12-12T09:30:00Z' },
+    { ...baseSet, writable: false },
+    { ...baseSet, intake: false },
+  ]) {
+    handleCall(approver.doc, { type: 'notes', set: closed });
+    assert.ok(!list.all().some((n) => n.tag === 'button' && n.textContent.includes('Jira')));
+  }
+
+  // Action previews for create and transition, two distinct approvers, member vs approver, hostile text, and traps
+  const createAction = {
+    id: 'ja-create',
+    action: 'jira_create',
+    operation: 'create',
+    args: {
+      cloud_id: '11111111-2222-3333-4444-555555555555',
+      project: 'RFT',
+      issue_type_id: '10001',
+      transition_id: '31',
+      destination_status_id: '10002',
+      summary: `Ship docs ${hostile}`,
+      url: 'https://evil.example/create',
+      token: 'jira-secret-token',
+    },
+    effects: { stages: [], startsWork: false, github: false, jira: true, text: 'Create a Jira issue in RFT.' },
+    attribution_prefix: 'Approved in RFactory by ',
+    attribution_placement: 'description',
+    proposed_by: 'olivia@example.test',
+    proposed_at: '2026-12-12T09:05:00Z',
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+    state: 'pending',
+    description: 'Create a Jira issue in RFT. Approve it on the RFactory page.',
+  };
+  const transitionAction = {
+    id: 'ja-trans',
+    action: 'jira_transition',
+    operation: 'transition',
+    args: {
+      cloud_id: '11111111-2222-3333-4444-555555555555',
+      project: 'RFT',
+      issue_type_id: '10001',
+      transition_id: '31',
+      destination_status_id: '10002',
+      key: 'RFT-9',
+      issue_id: '100',
+      updated: '2026-12-12T01:00:00Z',
+      status_id: '7',
+      status: `Ready ${hostile}`,
+      transition: `Complete ${hostile}`,
+      destination_status: `Done ${hostile}`,
+      url: 'https://evil.example/trans',
+    },
+    effects: { stages: [], startsWork: false, github: false, jira: true, text: 'Transition RFT-9 to Done.' },
+    attribution_prefix: 'Approved in RFactory by ',
+    attribution_placement: 'comment',
+    proposed_by: 'olivia@example.test',
+    proposed_at: '2026-12-12T09:06:00Z',
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+    state: 'pending',
+    description: 'Transition RFT-9 to Done. Approve it on the RFactory page.',
+  };
+
+  function actionShim() {
+    const s = shim();
+    for (const id of ['actions-pending', 'actions-history']) s.byId[id] = new Node('ul');
+    s.byId['actions-count'] = new Node('span');
+    s.byId.actions = new Node('section');
+    s.byId.history = new Node('section');
+    s.byId['actions-status'] = new Node('p');
+    return s;
+  }
+
+  // Two distinct approvers see their own attribution line and post only their own decision hash
+  const olivia = actionShim();
+  const sam = actionShim();
+  const decisions = [];
+  for (const [view, name, hash] of [
+    [olivia, `Olivia ${hostile}`, 'hash-olivia'],
+    [sam, 'Sam', 'hash-sam'],
+  ]) {
+    const pending = [
+      { ...createAction, attribution: `Approved in RFactory by ${name}`, hash: `${hash}-c` },
+      { ...transitionAction, attribution: `Approved in RFactory by ${name}`, hash: `${hash}-t` },
+    ];
+    global.fetch = async () => ({ ok: true, json: async () => ({ pending, history: [], can_approve: true }) });
+    await loadActions(view.doc);
+    const box = view.byId['actions-pending'];
+    const text = box.textContent;
+    assert.ok(!text.includes('new card'));
+    assert.ok(!text.includes('jira-secret-token'));
+    assert.ok(!text.includes('https://evil.example'));
+    assert.ok(!box.all().some((n) => ['img', 'script', 'a', 'pre'].includes(n.tag)));
+    assert.ok(text.includes('11111111-2222-3333-4444-555555555555'));
+    assert.ok(text.includes('RFT'));
+    assert.ok(text.includes('10001'));
+    assert.ok(text.includes(`Ship docs ${hostile}`));
+    assert.ok(text.includes('RFT-9'));
+    assert.ok(text.includes(`Ready ${hostile}`));
+    assert.ok(text.includes(`Complete ${hostile} (31)`));
+    assert.ok(text.includes(`Done ${hostile} (10002)`));
+    assert.ok(text.includes(`Attribution (description): Approved in RFactory by ${name}`));
+    assert.ok(text.includes(`Attribution (comment): Approved in RFactory by ${name}`));
+
+    global.fetch = async (url, options) => {
+      decisions.push([url, JSON.parse(options.body)]);
+      return { ok: true, status: 200, json: async () => ({ text: 'Updated Jira issue RFT-12.' }) };
+    };
+    const approveBtns = box.all().filter((n) => n.tag === 'button' && n.textContent === 'Approve');
+    const rejectBtns = box.all().filter((n) => n.tag === 'button' && n.textContent === 'Reject');
+    assert.equal(approveBtns.length, 2);
+    assert.equal(rejectBtns.length, 2);
+    await approveBtns[0].listeners.click();
+    await rejectBtns[1].listeners.click();
+  }
+  assert.deepEqual(decisions, [
+    ['/api/actions/ja-create/approve', { hash: 'hash-olivia-c' }],
+    ['/api/actions/ja-trans/reject', { hash: 'hash-olivia-t' }],
+    ['/api/actions/ja-create/approve', { hash: 'hash-sam-c' }],
+    ['/api/actions/ja-trans/reject', { hash: 'hash-sam-t' }],
+  ]);
+
+  // Member sees exact target/operation as text, no attribution line, and no buttons
+  const memberView = actionShim();
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      pending: [{ ...createAction, hash: null }],
+      history: [
+        { ...createAction, id: 'ja-done', state: 'done', issue_key: 'RFT-12', detail: 'raw-body-leak', url: 'https://evil.example/done' },
+        { ...transitionAction, id: 'ja-fail', state: 'failed', detail: 'HTTP 500 raw upstream jira-secret-token', url: 'https://evil.example/fail' },
+        { ...transitionAction, id: 'ja-unc', state: 'uncertain', detail: 'raw-timeout-body' },
+      ],
+      can_approve: false,
+    }),
+  });
+  await loadActions(memberView.doc);
+  assert.deepEqual(memberView.byId['actions-pending'].all().filter((n) => n.tag === 'button'), []);
+  assert.ok(!memberView.byId['actions-pending'].textContent.includes('Approved in RFactory by'));
+  assert.ok(memberView.byId['actions-pending'].textContent.includes('10001'));
+  const histText = memberView.byId['actions-history'].textContent;
+  assert.ok(histText.includes('RFT-12'));
+  assert.ok(histText.includes('failed'));
+  assert.ok(histText.includes('uncertain'));
+  assert.ok(!histText.includes('raw-body-leak'));
+  assert.ok(!histText.includes('HTTP 500 raw upstream'));
+  assert.ok(!histText.includes('jira-secret-token'));
+  assert.ok(!histText.includes('raw-timeout-body'));
+  assert.ok(!histText.includes('https://evil.example'));
+  assert.equal(memberView.byId['actions-history'].all().filter((n) => n.tag === 'a').length, 0);
+
+  // Approver without a configured display name (hash: null) gets no Approve/Reject buttons
+  const noName = actionShim();
+  global.fetch = async () => ({ ok: true, json: async () => ({ pending: [{ ...createAction, hash: null }], history: [], can_approve: true }) });
+  await loadActions(noName.doc);
+  assert.deepEqual(noName.byId['actions-pending'].all().filter((n) => n.tag === 'button'), []);
+  assert.ok(noName.byId['actions-pending'].textContent.includes('display name'));
+});
