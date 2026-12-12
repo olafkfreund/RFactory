@@ -743,6 +743,174 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
   }
 });
 
+function jiraWriteFixture(t) {
+  const f = fixture(); t.after(f.cleanup);
+  const dir = path.dirname(f.keyFile);
+  const privateFile = (name, contents) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, contents + '\n', { mode: 0o600 });
+    return file;
+  };
+  const token = 'synthetic-write-token';
+  const email = 'writer@example.com';
+  const pair = email + ':' + token;
+  const read = { cloud_id: '11111111-2222-3333-4444-555555555555', projects: ['ABC', 'XYZ'],
+    email: 'reader@example.com', token_file: privateFile('reader', 'synthetic-read-token') };
+  const write = { project: 'ABC', issue_type_id: '10001', transition_id: '21', destination_status_id: '10002',
+    token_file: privateFile('writer', pair) };
+  const project = { id: 'repo:2', jira_read: read, jira_write: write };
+  f.scope.projects = { allow: [project] };
+  f.scope.source.write_key_file = privateFile('cf-writer', 'cfk_' + 'B'.repeat(24));
+  f.scope.notes_enabled = f.scope.writes_enabled = true;
+  const env = { RFACTORY_WRITES: 'on', RFACTORY_NOTES: 'on' };
+  return { f, read, write, project, env, pair, token, email };
+}
+
+test('an enabled Jira write binding inherits its site and privately loads its own account', (t) => {
+  const { f, read, write, env, pair, token, email } = jiraWriteFixture(t);
+  const secrets = [], extras = {};
+  const scope = f.load(secrets, env, extras);
+  const { token_file, ...target } = write;
+  assert.deepEqual(extras.jiraWriteBindings, { 'repo:2': { ...target, cloud_id: read.cloud_id, email, token } });
+  assert.deepEqual(scope, f.scope);
+  assert.equal(extras.jiraTokens, undefined);
+  for (const value of [pair, token, Buffer.from(pair).toString('base64')]) {
+    assert.equal(makeRedactor(secrets).toModel(value), '[redacted]');
+    assert.ok(!JSON.stringify(scope).includes(value));
+  }
+});
+
+test('Jira write scope checks its exact binding, gates and file-only credential source', (t) => {
+  const { f, write, project, env } = jiraWriteFixture(t);
+  for (const patch of [
+    { project: 'FOREIGN' }, { issue_type_id: 0 }, { transition_id: '2.1' }, { destination_status_id: null },
+    { cloud_id: 'elsewhere' }, { token: 'inline' }, { email: 'writer@example.com' }, { token_file: 'relative' },
+  ]) {
+    project.jira_write = { ...write, ...patch };
+    assert.throws(() => f.load([], env), /invalid-projects|scope-credential/);
+  }
+  project.jira_write = write;
+  const read = project.jira_read;
+  delete project.jira_read;
+  assert.throws(() => f.load([], env), /invalid-projects/);
+  project.jira_read = read;
+  assert.throws(() => f.load([], { ...env, ATLASSIAN_API_TOKEN: 'synthetic' }), /key-in-environment/);
+  f.scope.notes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /jira-write-needs-notes/);
+  assert.throws(() => f.load([], {}), { message: 'writes-enabled' });
+  f.scope.writes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), { message: 'writes-enabled-env' });
+  fs.unlinkSync(write.token_file);
+  fs.unlinkSync(read.token_file);
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual([secrets, extras], [[key], {}]);
+});
+
+test('Jira write credentials reject aliases, copied tokens, malformed pairs and unsafe files', (t) => {
+  const { f, read, write, env, pair, email, token } = jiraWriteFixture(t);
+  const writerFile = write.token_file;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    const alias = writerFile + '-alias';
+    fs.linkSync(other, alias);
+    write.token_file = alias;
+    assert.throws(() => f.load([], env), { message: 'jira-token-file' });
+    fs.unlinkSync(alias);
+  }
+  write.token_file = writerFile;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    fs.writeFileSync(writerFile, email + ':' + fs.readFileSync(other, 'utf8').trim());
+    assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  }
+  fs.writeFileSync(writerFile, read.email.toUpperCase() + ':' + token);
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  for (const contents of [token, email + ':', 'user:' + token, pair + ':extra', pair + '\n' + pair, pair + ' ']) {
+    fs.writeFileSync(writerFile, contents);
+    assert.throws(() => f.load([], env), { message: 'invalid-jira-write-credential' });
+  }
+  fs.chmodSync(writerFile, 0o640);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+  write.token_file = path.dirname(writerFile);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+});
+
+for (const reuse of ['alias', 'token']) test('legacy GitHub credential reuse via ' + reuse, t => {
+  const { f, write, token, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-github';
+  if (reuse === 'alias') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, token, { mode: 0o600 });
+  f.scope.lookups_enabled = reuse === 'token';
+  f.scope.source.github_read = { owner: 'org', repo: 'repo', token_file: file };
+  assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+});
+
+for (const reuse of ['account', 'file', 'token']) test('two Jira projects cannot share a write ' + reuse, t => {
+  const { f, read, write, token, email, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-second';
+  if (reuse === 'file') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, (reuse === 'account' ? email.toUpperCase() : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: read, jira_write: { ...write, project: 'XYZ', token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});
+
+for (const form of ['source', 'project']) {
+  for (const reuse of ['alias', 'copied token']) test('dormant ' + form + ' GitHub credential rejects ' + reuse, t => {
+    const { f, project, write, token, env } = jiraWriteFixture(t);
+    const file = write.token_file + '-github';
+    const read = { owner: 'org', repo: 'repo', token_file: file };
+    if (form === 'source') f.scope.source.github_read = read;
+    else project.github_read = [{ ...read, repository_id: 2 }];
+    f.scope.lookups_enabled = false;
+    assert.doesNotThrow(() => f.load([], env)); // absent dormant mount
+    if (reuse === 'alias') fs.linkSync(write.token_file, file);
+    else fs.writeFileSync(file, token, { mode: 0o600 });
+    assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+  });
+}
+
+for (const reuse of ['account', 'file', 'token']) test('different Jira sites with the same key reject shared ' + reuse, t => {
+  const { f, read, write, email, token, env } = jiraWriteFixture(t);
+  const file = reuse === 'file' ? write.token_file : write.token_file + '-second';
+  if (reuse !== 'file') fs.writeFileSync(file, (reuse === 'account' ? email : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, cloud_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+    jira_write: { ...write, token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});
+
+test('Jira writes start with the notes publication mount absent when publication is off', t => {
+  const { f, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-publication';
+  f.scope.source.notes_publication_key_file = file;
+  const off = { ...env, RFACTORY_NOTES_PUBLICATION: 'off' };
+  assert.doesNotThrow(() => f.load([], off));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.throws(() => f.load([], off), { message: 'jira-write-credential-reuse' });
+  for (const mode of ['on', 'drain']) {
+    assert.throws(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: mode }), /jira-write-credential-reuse/);
+  }
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], off), { message: 'jira-token-file' });
+});
+
+test('Jira writes start with a sibling read-only mount absent when lookups are off', t => {
+  const { f, read, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-sibling';
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, token_file: file } });
+  f.scope.lookups_enabled = false;
+  assert.doesNotThrow(() => f.load([], env));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  f.scope.lookups_enabled = true;
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse/);
+  f.scope.lookups_enabled = false;
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file' });
+});
+
 test('GitLab scope binds a project and registers its token only in secrets and extras', (t) => {
   const f = fixture();
   t.after(f.cleanup);

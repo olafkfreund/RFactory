@@ -37,6 +37,49 @@ Use the scope examples for the three standalone modes. The Jira live check used 
 
 To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
 
+## Jira follow-ups
+
+Approved Jira follow-ups from call notes are off by default. Standalone Jira (`source.kind: "jira"`) stays read-only.
+
+### Opt-in and `jira_write` binding
+
+Enabling Jira follow-ups requires a Factory scope (`source.kind: "cfactory"`) with `writes_enabled: true` (`RFACTORY_WRITES=on`), `notes_enabled: true` (`RFACTORY_NOTES=on`), and an explicit `jira_write` object on an allowed project in `projects.allow` that already configures `jira_read`. When writes are off, `jira_write` remains dormant and RFactory does not read its credential file.
+
+`jira_write` accepts exactly these five fields (the Jira Cloud ID is inherited from the sibling `jira_read.cloud_id`):
+
+| Field | Requirement |
+|---|---|
+| `project` | One Jira project key already listed in the project's sibling `jira_read.projects`. |
+| `issue_type_id` | Positive numeric Jira issue type ID used for created issues. |
+| `transition_id` | Positive numeric Jira workflow transition ID used for Done transitions. |
+| `destination_status_id` | Positive numeric Jira status ID expected after the transition. |
+| `token_file` | Absolute path to a regular file with mode `0600` holding the write account credential. |
+
+Only signed-in approvers can propose or decide Jira follow-ups from the active call's notes panel. Model, MCP, and voice paths cannot select Jira writes.
+
+### Approver display names (`RFACTORY_APPROVER_DISPLAY_NAMES`)
+
+Because the identity proxy forwards only a trusted email address, RFactory reads approver display names from the server-owned `RFACTORY_APPROVER_DISPLAY_NAMES` environment variable: a JSON object keyed by lowercase approver email address, for example `{"olivia@example.com":"Olivia"}`.
+
+RFactory uses that display name solely to preview and write the email-free Jira attribution line (`Approved in RFactory by <display name>`) in the created issue description or transition comment. Approval fails closed if an approver's email is missing from the map or maps to an empty, multiline, control-character, email-bearing, or redaction-altered value. Client-supplied identity or attribution fields are rejected.
+
+### Credential provisioning
+
+- Provision one dedicated Jira write account with *Browse Projects*, *Create Issues*, and *Transition Issues* restricted to the single project named in `jira_write.project`.
+- Put a single `write-account-email:api-token` line in a separate regular file with mode `0600` at `jira_write.token_file`.
+- Do not reuse or alias (symlink or hardlink) the Jira read token file, CFactory key files, or notes publication key file, and do not reuse the Jira read email or any existing token value.
+- Never put Jira or Atlassian tokens, keys, secrets, or passwords in environment variables or inline in the scope file (startup fails with `key-in-environment` or `scope-credential`).
+
+### Safe token renewal
+
+Create a new API token on the dedicated Jira write account, atomically replace the mode-`0600` `token_file` with the updated `write-account-email:api-token` pair, restart RFactory so it loads the new credential, confirm healthy operation, and then revoke the old API token in Atlassian.
+
+### Uncertain-result reconciliation and rollback
+
+RFactory never retries a dispatched Jira POST automatically. A timeout, malformed reply, upstream server error after dispatch, or server restart while an action is `executing` records `uncertain`. Before creating or transitioning an issue manually, reconcile the redacted action journal (`/var/lib/rfactory/actions`) — matching the proposal ID, hash, approver email, operation, and target — against Jira issue history for the dedicated write account.
+
+To roll back, remove `jira_write` from the scope, restart RFactory, and revoke the write account's API token. Keep the action journal for audit and reconciliation; disabling writes does not undo issues or workflow transitions already accepted by Jira.
+
 ## Roles
 
 Configure the three comma-separated lists in `roles.env` with file mode `0600`. Apply membership changes using the bootstrap script. [Cluster role setup](../README.md#roles)

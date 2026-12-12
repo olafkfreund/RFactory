@@ -660,3 +660,43 @@ test('legacy note access fails closed when the persisted meeting binding is unre
   const [legacy] = manager.list(OWNER, 'p1').sets;
   assert.equal(manager.allowedOnLegacyRoute(legacy.id, 'p1', OWNER), true);
 });
+
+test('Jira note proposal reaches the action list before any mutation', async () => {
+  const { createActionManager } = require('../actions.js');
+  const rows = [], writes = [];
+  const project = { id: 'repo:1', name: 'Factory' };
+  const binding = { projectId: project.id, writable: true, repositories: [] };
+  const destination = { project: 'RFT', cloud_id: '12345678-1234-1234-1234-123456789abc',
+    issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  let name = 'Olivia';
+  const actions = createActionManager({ enabled: true, scope: { writes_enabled: true, notes_enabled: true },
+    roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: OWNER, RFACTORY_APPROVERS: OWNER }),
+    rebind: async () => binding, displayName: () => name,
+    jiraFor: () => ({ destination, apply: async (...args) => { writes.push(args); return { outcome: 'done', key: 'RFT-9', id: '9' }; } }),
+    redactor: makeRedactor([KEY]), record: { append: async row => rows.push(row), unfinished: () => [] } });
+  await actions.recover();
+  await actions.startCall(1, { binding });
+  const f = setup({ actions });
+  f.manager.startCall(1, { project, writable: true });
+  say(f, { kind: 'action', text: 'Write a guide.' });
+  const set = sets(f, project.id)[0];
+  const propose = () => f.manager.propose(set.id, set.notes[0].id, OWNER, { what: 'jira', operation: 'create' }, project.id);
+  assert.equal((await propose()).status, 202);
+  assert.equal((await propose()).status, 409);
+  const [item] = actions.list(false, OWNER).pending;
+  assert.equal(item.args.summary, 'Write a guide.');
+  assert.deepEqual(item.effects.stages, []);
+  assert.equal(item.attribution, 'Approved in RFactory by Olivia');
+  assert.equal(writes.length, 0);
+  name = 'Robin';
+  assert.equal((await actions.approve(item.id, OWNER, item.hash)).status, 409);
+  const hash = actions.list(false, OWNER).pending[0].hash;
+  const results = await Promise.all([actions.approve(item.id, OWNER, hash), actions.approve(item.id, OWNER, hash)]);
+  assert.deepEqual(results.map(r => r.status), [200, 409]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][2].displayName, name);
+  assert.equal(sets(f, project.id)[0].proposals[0].issue_key, 'RFT-9');
+  assert.deepEqual(rows.map(row => row.state), ['proposed', 'approved', 'executing', 'done']);
+  assert.ok(rows.every(row => row.hash === rows[0].hash));
+  assert.equal(rows.at(-1).decision_hash, hash);
+});

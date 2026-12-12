@@ -1861,6 +1861,174 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
 });
 
+test('Jira note routes resolve a bound transition and dispatch only the reviewed decision', async t => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(24), { mode: 0o600 });
+  const cloud_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const write = { project: 'RFT', issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const scope = { ...scope52, notes_enabled: true, writes_enabled: true,
+    source: { ...scope52.source, write_key_file: writeKey },
+    projects: { allow: [{ id: ALPHA, jira_read: { cloud_id, projects: ['RFT'], email: 'read@example.test' }, jira_write: write }] } };
+  const assignedRoles = rolesFor(ME + ',second@example.test,member@example.test', ME + ',second@example.test');
+  let revoked = false;
+  const roles = { has: (email, role) => !(revoked && role === 'approver') && assignedRoles.has(email, role) };
+  const binding = { projectId: ALPHA, writable: true, repositories: [] };
+  const trace = [];
+  const issue = { key: 'RFT-9', id: '100', fields: { project: { key: 'RFT' }, status: { name: 'Ready', id: '7' },
+    updated: '2026-12-12T01:00:00Z' }, transitions: [{ id: '2', name: 'Complete', to: { id: '3', name: 'Done' } }] };
+  const names = { [ME]: 'Olivia', 'second@example.test': 'Sam' };
+  let gatesOpen = true;
+  let beforePost = () => {};
+  const { actions, notes, record } = await composeWrites({ scope, roles, dir, rebind: async () => binding,
+    source, brain: { note() {} }, redactor: makeRedactor([]), approverNames: names, jiraGatesOpen: () => gatesOpen,
+    jiraWriteBindings: { [ALPHA]: { cloud_id, ...write, email: 'write@example.test', token: 'writer-synthetic' } },
+    jiraTokens: { [ALPHA]: 'reader-synthetic' }, fetch: async (url, options) => {
+      trace.push({ path: url.pathname, ...options, body: options.body && await new Response(options.body).text() });
+      if (options.method === 'POST') return new Response(null, { status: 204 });
+      if (url.pathname.endsWith('/transitions')) { beforePost(); beforePost = () => {}; return Response.json({ transitions: issue.transitions }); }
+      return Response.json({ ...issue, transitions: [] });
+    } });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  await actions.startCall(1, { binding });
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  const propose = async (text, body = { what: 'jira', operation: 'transition' }, kind = 'decision') => {
+    notes.note({ kind, text }, { generation: 1 });
+    const set = notes.list(ME, ALPHA).sets[0];
+    return get(`/api/notes/${set.id}/${set.notes.at(-1).id}/propose?project=${ALPHA}`, { body });
+  };
+  for (const text of ['RFX-9 is done', 'RFT-9 might be done', 'RFT-9 and RFT-8 are done']) assert.equal((await propose(text)).status, 409);
+  for (const text of ['Ask user@example.test', 'A'.repeat(201)]) {
+    assert.equal((await propose(text, { what: 'jira', operation: 'create' }, 'action')).status, 409);
+  }
+  assert.equal((await propose('RFT-9 is done', { what: 'jira', operation: 'transition', displayName: 'Fake' })).status, 400);
+  assert.equal((await propose('RFT-9 is done', { what: 'close', operation: 'transition' })).status, 400);
+  assert.equal(trace.length, 0);
+  const pending = async (email = ME) => (await (await get('/api/actions?project=' + ALPHA, { method: 'GET', email })).json()).pending[0];
+  assert.equal((await propose('RFT-9 is done.')).status, 202);
+  const first = await pending();
+  const approve = (item, body = { hash: item.hash }, email = ME) => get(`/api/actions/${item.id}/approve?project=${ALPHA}`, { body, email });
+  assert.equal(first.args.status, 'Ready');
+  assert.equal(first.args.destination_status, 'Done');
+  assert.equal(first.args.transition, 'Complete');
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].headers.Authorization, 'Basic ' + Buffer.from('read@example.test:reader-synthetic').toString('base64'));
+  assert.equal(trace[1].method, 'GET');
+  assert.match(trace[1].path, /issue\/100\/transitions$/);
+  assert.equal(trace[1].headers.Authorization, 'Basic ' + Buffer.from('write@example.test:writer-synthetic').toString('base64'));
+  const other = await pending('second@example.test');
+  assert.notEqual(first.hash, other.hash);
+  assert.equal((await pending('member@example.test')).hash, null);
+  assert.equal((await approve(first, { hash: first.hash }, 'member@example.test')).status, 403);
+  assert.equal((await approve(first, { hash: other.hash })).status, 409);
+  assert.equal((await approve(first, { hash: first.hash, approved_by: ME })).status, 400);
+  for (const name of ['', 'name@example.test', 'First\nLast']) {
+    names[ME] = name;
+    assert.equal((await approve(first)).status, 409);
+  }
+  names[ME] = 'Olivia';
+  write.transition_id = '4';
+  assert.equal((await approve(first)).status, 409);
+  write.transition_id = '2';
+  assert.equal(trace.length, 2);
+  assert.equal((await propose('RFT-9 is done')).status, 202);
+  const next = await pending();
+  assert.equal((await approve(next)).status, 200);
+  const [post] = trace.filter(r => r.method === 'POST');
+  assert.match(post.path, /issue\/100\/transitions$/);
+  assert.match(post.body, /Approved in RFactory by Olivia/);
+  assert.equal(post.headers.Authorization, 'Basic ' + Buffer.from('write@example.test:writer-synthetic').toString('base64'));
+  assert.equal(notes.list(ME, ALPHA).sets[0].proposals.at(-1).issue_key, 'RFT-9');
+
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => notes.closeIntake();
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { gatesOpen = false; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  gatesOpen = true;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { revoked = true; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  revoked = false;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  const append = record.append;
+  record.append = async row => { if (row.state === 'executing') throw new Error('disk'); return append(row); };
+  assert.equal((await approve(await pending())).status, 500);
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+});
+
+test('restart with all write switches off reconciles an interrupted Jira write once', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-restart-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  await record.append({ id: 'pending', action: 'jira_create', state: 'executing' });
+  for (let n = 0; n < 2; n++) {
+    const made = await require('../server.js').composeWrites({ scope: { writes_enabled: false }, callsEnabled: false, dir, redactor });
+    assert.equal(made.actions, null);
+  }
+  assert.deepEqual((await record.readDay(new Date().toISOString().slice(0, 10))).map(r => r.entry.state), ['executing', 'uncertain']);
+});
+
+test('workspace Jira note access follows the viewer for lists, events and decisions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-workspace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const outsider = 'second@example.test', members = [ME, outsider];
+  const roles = rolesFor(members.join(','), members.join(','));
+  const meetingId = require('node:crypto').randomUUID();
+  const meetings = require('../meetings.js').createMeetings({ dir: path.join(dir, 'meetings') });
+  meetings.start(meetingId, ALPHA);
+  const writeFile = path.join(dir, 'writer');
+  fs.writeFileSync(writeFile, 'cfk_' + 'A'.repeat(24), { mode: 0o600 });
+  const cloud_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const write = { project: 'RFT', issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const scope = { ...scope52, writes_enabled: true, notes_enabled: true, source: { ...scope52.source, write_key_file: writeFile },
+    meeting_workspaces: { members: { [ALPHA]: members } },
+    projects: { allow: [{ id: ALPHA, jira_read: { cloud_id, projects: ['RFT'], email: 'read@example.test' }, jira_write: write }] } };
+  const { actions, notes } = await require('../server.js').composeWrites({ scope, dir, roles, meetings, brain: { note() {} },
+    redactor: makeRedactor([]), approverNames: { [ME]: 'Owner', [outsider]: 'Second' }, jiraGatesOpen: () => true,
+    jiraWriteBindings: { [ALPHA]: { ...write, cloud_id, email: 'write@example.test', token: 'writer-synthetic' } },
+    jiraTokens: { [ALPHA]: 'reader-synthetic' } });
+  const events = [];
+  actions.subscribe(e => events.push(e));
+  const call = { running: true, project: { id: ALPHA }, current: () => [...events, { type: 'replay-complete' }], subscribe: () => () => {} };
+  const get = await startActions(t, { source: projectWorld().source, scope, roles, meetings, actions, notes, call });
+  await actions.startCall(1, { binding: { projectId: ALPHA, writable: true, repositories: [] } });
+  notes.startCall(1, { meetingId, project: { id: ALPHA }, writable: true });
+  notes.note({ kind: 'action', text: 'Private workspace task' }, { generation: 1 });
+  const [set] = notes.list(ME, ALPHA).sets;
+  assert.equal((await notes.propose(set.id, set.notes[0].id, ME, { what: 'jira', operation: 'create' }, ALPHA)).status, 202);
+  const list = async email => (await get('/api/actions?project=' + ALPHA, { method: 'GET', email })).json();
+  const [old] = (await list(outsider)).pending;
+  scope.meeting_workspaces.members[ALPHA] = [ME];
+  assert.deepEqual((await list(outsider)).pending, []);
+  const stream = async () => {
+    const reader = (await get('/api/call/events?project=' + ALPHA, { method: 'GET', email: outsider })).body.getReader();
+    try {
+      let body = '';
+      while (!body.includes('replay-complete')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        body += Buffer.from(value).toString();
+      }
+      return body;
+    } finally { await reader.cancel(); }
+  };
+  assert.doesNotMatch(await stream(), /Private workspace task/);
+  for (const verb of ['approve', 'reject']) assert.equal((await actions[verb](old.id, outsider, old.hash)).status, 409);
+  const [item] = (await list(ME)).pending;
+  assert.equal((await actions.reject(item.id, ME, item.hash)).status, 200);
+  assert.deepEqual((await list(outsider)).history, []);
+  assert.doesNotMatch(await stream(), /Private workspace task/);
+});
+
 const gitlabToken = 'synthetic-web-gitlab-token';
 const gitlabScope = (token_file) => ({
   name: 'gitlab-team', source: { kind: 'gitlab', project: 'team/project', token_file },
