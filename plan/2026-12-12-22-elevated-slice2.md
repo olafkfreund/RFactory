@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 22
 spec: spec/2026-12-12-22-elevated-slice2.md
 coders:
