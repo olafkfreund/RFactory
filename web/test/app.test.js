@@ -1145,6 +1145,12 @@ test('notes repository publication: capability gate, explicit selection, preview
       return { ok: false, status: 404, json: async () => ({}) };
     }
     if (url.startsWith('/api/notes?')) return { ok: true, status: 200, json: async () => notesResponse };
+    if (url.includes('/set-pub/confluence/preview')) return Response.json({operation_id:'op',hash:'hash',
+      title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net',space_id:'20',parent_page_id:'10',
+      markdown:hostile,audience:'Readers follow Confluence permissions. RFactory has not verified the audience.'});
+    if (url.includes('/set-pub/confluence/confirm')) return Response.json({outcome:'uncertain'});
+    if (url.includes('/set-pub/confluence/status')) return Response.json({outcome:'succeeded',page_id:'30',
+      link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'});
     if (url.startsWith('/api/notes/set-pub/publication?')) {
       return { ok: true, status: 200, json: async () => ({ repositories: [{ id: 'r1', name: 'org/repo' }, { id: 'r2', name: `org/second ${hostile}` }] }) };
     }
@@ -1181,6 +1187,22 @@ test('notes repository publication: capability gate, explicit selection, preview
   assert.ok(!btnTexts().includes('Repository publication'));
   assert.ok(list.all().some((n) => n.tag === 'a' && n.textContent === 'Download' && n.attrs.href === '/api/notes/set-pub/download?project=proj-a'));
   assert.ok(btnTexts().includes('Discard'));
+
+  const cfButton = label => list.all().find(n => n.tag === 'button' && n.textContent === label);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true,project:{id:'proj-b'}}];
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true}];
+  await loadNotes(doc);
+  await cfButton('Publish to Confluence').listeners.click();
+  assert.ok(list.all().some(n => n.tag === 'pre' && n.textContent === hostile));
+  assert.deepEqual(calls.at(-1).body,{});
+  await cfButton('Confirm Confluence publication').listeners.click();
+  assert.deepEqual(calls.at(-1).body,{operation_id:'op',hash:'hash'});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=op&project=proj-a');
+  assert.ok(list.all().some(n => n.tag === 'a' && n.attrs.href === 'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'));
 
   // With can_publish:true, Repository publication appears and loads repositories on click
   notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };

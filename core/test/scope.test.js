@@ -1023,3 +1023,51 @@ test('test watches require an enabled CFactory project scope', () => {
     assert.throws(() => f.load(), /test-watch-enabled/);
   } finally { f.cleanup(); }
 });
+
+test('Confluence loads one isolated token, independently of repository publication', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const token_file = path.join(path.dirname(f.keyFile), 'notes-token');
+  const token = 'synthetic-notes-token';
+  fs.writeFileSync(token_file, token, {mode: 0o600});
+  const binding = {cloud_id: '00000000-0000-4000-8000-000000000001', site: 'https://example.atlassian.net',
+    space_id: '21', parent_page_id: '34', approver_email: 'owner@example.org', token_file};
+  f.scope.notes_enabled = true;
+  f.scope.projects = {allow: [{id:'repo:2', confluence_notes: binding}]};
+  const env = {RFACTORY_NOTES:'on', RFACTORY_CONFLUENCE_NOTES:'on'};
+  const secrets = [], extras = {};
+  f.load(secrets, env, extras);
+  assert.equal(extras.confluenceToken, token);
+  const pair = binding.approver_email + ':' + token;
+  for (const value of [token, pair, Buffer.from(pair).toString('base64')]) assert.ok(secrets.includes(value));
+  f.scope.projects.allow.push({id:'repo:3', confluence_notes: binding});
+  assert.throws(() => f.load([], env));
+  f.scope.projects.allow.pop();
+  for (const [field, invalid] of [['cloud_id','../other'],['site','https://example.atlassian.net/path'],
+    ['site','https://example.atlassian.net.evil.org'],['space_id',21],['parent_page_id','0'],
+    ['parent_page_id','1'.repeat(21)],['approver_email','OWNER@example.org'],['approver_email','owner@example.org\n'],
+    ['token_file','relative']]) {
+    const original = binding[field];
+    binding[field] = invalid;
+    assert.throws(() => f.load([], env));
+    binding[field] = original;
+  }
+  fs.chmodSync(token_file, 0o644);
+  assert.throws(() => f.load([], env));
+  fs.chmodSync(token_file, 0o600);
+  const peer = token_file + '-peer';
+  f.scope.source.notes_publication_key_file = peer;
+  fs.linkSync(token_file, peer);
+  assert.throws(() => f.load([], env));
+  fs.unlinkSync(peer); fs.copyFileSync(token_file, peer);
+  assert.throws(() => f.load([], env));
+  for (const method of ['statSync','realpathSync','openSync','readFileSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, function(file, ...args) {
+      assert.notEqual(file, token_file);
+      return original.call(this, file, ...args);
+    });
+  }
+  f.load([], {RFACTORY_NOTES:'on'});
+  binding.token = token;
+  assert.throws(() => f.load([], {RFACTORY_NOTES:'on'}));
+});

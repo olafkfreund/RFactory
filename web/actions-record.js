@@ -92,6 +92,7 @@ function createRecord({ dir, clock = Date, redactor }) {
     ['starting', 'running', 'stopping', 'uncertain'].includes(e.state)); }
 
   return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
+    confluencePublications: () => lastEntries('confluence-publication'),
     notePublications: () => lastEntries('notes-publication'),
     meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
     meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&

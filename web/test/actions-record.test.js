@@ -139,3 +139,13 @@ test('restart records interrupted Jira and historical card actions as uncertain 
   const recovered = (await rec.readDay('2026-11-17')).map(r => r.entry).filter(r => r.state === 'uncertain');
   assert.deepEqual(recovered.map(({ at, state, detail, ...payload }) => payload), [jira, card]);
 });
+test('reopened journal distinguishes Confluence approval from dispatch and repository publication', async t => {
+  const {dir,clock,rec} = setup(t);
+  const reopened = () => createRecord({dir,clock,redactor:makeRedactor([])});
+  const row = {kind:'confluence-publication',id:'one'};
+  await rec.append({...row,state:'approved'});
+  assert.equal(reopened().confluencePublications()[0].state,'approved');
+  await rec.append({...row,state:'dispatch'});
+  assert.equal(reopened().confluencePublications()[0].state,'dispatch');
+  assert.deepEqual(reopened().notePublications(),[]);
+});

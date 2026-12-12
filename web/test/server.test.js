@@ -1663,7 +1663,8 @@ test('Jira credential environment names are refused regardless of case or word o
   for (const name of ['JIRA_API_TOKEN', 'ATLASSIAN_TOKEN', 'TOKEN_JIRA', 'rfactory_jira_key', 'secret_atlassian', 'jira_password']) {
     const env = { [name]: jiraToken };
     assert.throws(() => refuseJiraEnv(env), { message: 'key-in-environment' });
-    assert.doesNotThrow(() => refuseKeyEnv(env));
+    if (/atlassian/i.test(name)) assert.throws(() => refuseKeyEnv(env), /key-in-environment/);
+    else assert.doesNotThrow(() => refuseKeyEnv(env));
   }
   assert.doesNotThrow(() => refuseJiraEnv({ RFACTORY_SCOPE_FILE: '/tmp/scope', JIRA_PROJECT: 'ABC' }));
 });
@@ -2307,4 +2308,77 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
     }
     assert.equal(calls, 0);
   }
+});
+
+test('startup refuses Confluence credential environment even with publication disabled', () => {
+  const { refuseKeyEnv } = require('../server.js');
+  for (const name of ['CONFLUENCE_API_TOKEN','CONFLUENCE_BASIC_AUTH','CONFLUENCE_AUTHORIZATION','ATLASSIAN_BASIC_AUTH'])
+    assert.throws(() => refuseKeyEnv({[name]: '', RFACTORY_CONFLUENCE_NOTES:'off'}), /key-in-environment/);
+  assert.doesNotThrow(() => refuseKeyEnv({RFACTORY_CONFLUENCE_NOTES:'on'}));
+});
+
+test('Confluence routes bind all verbs to owner and reject extra fields before provider access', async t => {
+  const f = require('../../core/test/fixtures/confluence-notes-rest.json');
+  const roles = rolesFor(ME+',other@example.com',ME+',other@example.com');
+  const scope = structuredClone(scope52);
+  scope.notes_enabled = true;
+  scope.meeting_workspaces = {members:{[BETA]:[ME,'other@example.com']}};
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes = {...f.binding,approver_email:ME};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cf-notes-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const {composeWrites} = require('../server.js');
+  for (const key of ['RFACTORY_NOTES','RFACTORY_CONFLUENCE_NOTES']) {
+    const previous = process.env[key];
+    process.env[key] = 'on';
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const token = 'synthetic-notes-secret', pair = ME+':'+token, encoded = Buffer.from(pair).toString('base64');
+  const planted = [token,pair,encoded].join(' ');
+  const logs = [];
+  t.mock.method(console,'error',(...args) => logs.push(args.join(' ')));
+  const world = projectWorld();
+  const calls = [];
+  let failGet = true;
+  const options = {scope,brain:{note(){}},source:world.source,roles,dir,redactor:makeRedactor([pair,encoded,token]),
+    confluenceToken:token, fetch:async (url,opts) => {
+      calls.push(opts.method);
+      if (failGet || opts.method === 'POST') return new Response(planted,{status:403});
+      return Response.json(url.endsWith('/10') ? f.parent : url.endsWith('/operations') ? f.allow : f.empty);
+    }};
+  assert.equal((await composeWrites(options)).notes.confluence,null);
+  const {notes} = await composeWrites({...options,confluencePermission:f.allow.operations[0]});
+  notes.startCall(1,{project:{id:BETA,name:'Beta'}});
+  notes.note({kind:'decision',text:'Private text'},{snapshotKeys:new Set(),speaker:'Someone',generation:1});
+  notes.endCall();
+  const [set] = notes.list(ME,BETA).sets;
+  await notes.approve(set.id,ME,set.hash,BETA);
+  const get = await startActions(t,{source:world.source,scope,roles,notes});
+  const url = verb => '/api/notes/'+set.id+'/confluence/'+verb+'?project='+BETA;
+  const preview = async () => (await get(url('preview'),{body:{}})).json();
+  const {operation_id,hash} = await preview();
+  assert.match(hash,/^[a-f0-9]{64}$/);
+  for (const verb of ['preview','confirm','status']) {
+    const endpoint = url(verb) + (verb === 'status' ? '&operation_id='+operation_id : '');
+    const opts = {method:verb === 'status' ? 'GET':'POST',body:verb === 'confirm' ? {operation_id,hash} : {}};
+    for (const res of [await get(endpoint,{...opts,email:'other@example.com'}),
+      await get(endpoint+'&markdown=bad',opts), ...(verb === 'status' ? [] : [await get(endpoint,{...opts,body:{...opts.body,site:'bad'}})])]) {
+      assert.ok([400,403].includes(res.status));
+      assert.deepEqual(Object.keys(await res.json()),['error']);
+    }
+  }
+  scope.meeting_workspaces.members[BETA] = ['other@example.com'];
+  assert.equal((await get(url('confirm'),{body:{operation_id,hash}})).status,403);
+  scope.meeting_workspaces.members[BETA].push(ME);
+  assert.equal((await get(url('preview'),{body:{'':''}})).status,400);
+  assert.equal(calls.length,0);
+  for (const body of [{operation_id,hash},null]) {
+    if (!body) failGet = false;
+    const p = body ?? await preview();
+    const response = await get(url('confirm'),{body:{operation_id:p.operation_id,hash:p.hash}});
+    const raw = await response.text();
+    assert.equal(JSON.parse(raw).text,'Confluence publication could not be confirmed.');
+    const journal = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => fs.readFileSync(path.join(dir,f),'utf8')).join('');
+    for (const secret of [token,pair,encoded]) assert.ok(!(raw+journal+logs.join('')).includes(secret));
+  }
+  assert.equal(calls.filter(x=>x==='POST').length,1);
 });

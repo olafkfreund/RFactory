@@ -122,6 +122,7 @@ test('all seven answers redact loaded and patterned secrets', async () => {
 test('record keeps named fields for lookup, share and investigation', async () => {
   const report = { findings: KEY, refs: [{ file: 'src/a.js', line: 4, approved_by: KEY }], tests: [{ command: SECRET, passed: 1, approved_by: KEY }], sha: 'abc', approved_by: KEY };
   const entries = [
+    { kind: 'confluence-publication', project_id: 'repo:1', by: KEY, state: 'dispatch' },
     { kind: 'lookup', question_id: KEY, reads: [{ tool: 'get_card', ok: true, approved_by: KEY }], project_id: 'repo:1', proposed_by: KEY },
     { kind: 'share', id: KEY, title: SECRET, project_id: 'repo:1', approved_by: KEY },
     { kind: 'investigation', id: KEY, report, project_id: 'repo:1', approved_by: KEY },

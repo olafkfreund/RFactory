@@ -114,11 +114,22 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 
 ## Deviations
 
-None yet.
+- Owner directed steps 2–5 to run offline while the step 1 tenant check is blocked. The test permission tuple is synthetic. Production supplies no permission tuple, so setting the switch cannot activate a writer.
+- The notes manager snapshots the non-secret binding in its existing `startCall` entry point. The existing caller in `web/call.js` already passes the bound project ID.
 
 ## Evidence
 
 - Context7 returned the v2 page contract from its Confluence Cloud documentation and Atlassian OpenAPI indexes. Atlassian's scoped-token guidance confirmed the Basic authentication gateway. Exact tenant permission tuple and allow/deny recordings are blocked on owner-authorized read-only access. Live create recording remains pending the owner's separate OK.
+
+- Step 1 authority and scoped issuance verification: **BLOCKED (owner action)**. The standalone fixture suite explicitly skips the tenant check. No tenant credential, capture or operation tuple has been verified.
+- 2 red: `node --test --test-name-pattern=Confluence core/test/scope.test.js web/test/server.test.js` → 2 failed before binding and startup support.
+- 2: `node --test core/test/scope.test.js web/test/server.test.js` → 140 passed.
+- 3 red: `node --test core/test/confluence-write.test.js` → missing confluence-write.js before implementation.
+- 3: `node --test core/test/confluence-notes-fixtures.test.js core/test/confluence-write.test.js core/test/jira-write.test.js` → 16 passed, tenant authority explicitly skipped.
+- 4 red: `node --test --test-name-pattern=Confluence web/test/notes.test.js` → 2 failed before publication manager implementation.
+- 4: `node --test web/test/notes.test.js web/test/server.test.js web/test/actions-record.test.js web/test/agent-tools.test.js` → 165 passed.
+- 5 red: `node --test --test-name-pattern="notes repository publication" web/test/app.test.js` → eligible view lacked the Confluence control.
+- 5: `node --test web/test/app.test.js web/test/server.test.js core/test/readme.test.js` → 136 passed.
 
 ## Review triage
 

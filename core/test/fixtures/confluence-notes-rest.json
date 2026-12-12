@@ -1,0 +1,10 @@
+{
+  "provenance": "documentation-derived; synthetic identifiers and operation values; no tenant recordings",
+  "sources": ["https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-page/", "https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-operation/"],
+  "binding": {"cloud_id":"00000000-0000-4000-8000-000000000001","site":"https://example.atlassian.net","parent_page_id":"10","space_id":"20","approver_email":"owner@example.org"},
+  "parent": {"id":"10","status":"current","spaceId":"20","_links":{"base":"https://example.atlassian.net/wiki"}},
+  "allow": {"operations":[{"operation":"synthetic-create","targetType":"synthetic-page"}]},
+  "deny": {"operations":[]},
+  "empty": {"results":[],"_links":{}},
+  "created": {"id":"30","title":"Standup sample","status":"current","spaceId":"20","parentId":"10"}
+}

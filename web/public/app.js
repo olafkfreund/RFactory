@@ -555,7 +555,7 @@ async function loadActions(doc) {
 
 // Notes (#58): one store per document; each load replaces the stored sets, and a live event replaces the running set.
 const notesStores = new WeakMap();
-const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map() }); return notesStores.get(doc); };
+const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map(), confluence: new Map() }); return notesStores.get(doc); };
 const ACTION_HEADERS = { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' };
 const NOTE_KINDS = [
   ['decision', 'Decisions'],
@@ -871,6 +871,74 @@ function renderPublication(doc, li, set, store) {
   li.appendChild(box);
 }
 
+function renderConfluence(doc, li, set, store) {
+  const project = projectIds.get(doc);
+  let state = store.confluence.get(set.id);
+  if (!state || state.project !== project) {
+    state = {project};
+    store.confluence.set(set.id,state);
+  }
+  const current = () => projectIds.get(doc) === project && store.confluence.get(set.id) === state &&
+    store.canApprove && store.sets.some(s => s.id === set.id && s.project?.id === project && s.state === 'approved' && s.can_confluence);
+  const failed = 'Confluence publication could not be confirmed.';
+  function button(label,verb) {
+    const b = el(doc,'button',label,'btn');
+    b.setAttribute('type','button');
+    b.disabled = !!state.busy;
+    b.addEventListener('click',async () => {
+      if (state.busy || !current()) return;
+      state.busy = true;
+      renderNotes(doc);
+      try {
+        const status = verb === 'status';
+        const path = '/api/notes/'+encodeURIComponent(set.id)+'/confluence/'+verb +
+          (status ? '?operation_id='+encodeURIComponent(state.id) : '');
+        const options = status ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-RFactory-Action':'1'},
+          body:JSON.stringify(verb === 'preview' ? {} : {operation_id:state.id,hash:state.preview.hash})};
+        const response = await fetch(scopeWith(project,path),options);
+        const body = await response.json();
+        if (!current()) return;
+        if (verb === 'preview' && response.ok && body.hash && body.operation_id) {
+          state.preview = body;
+          state.site = body.site;
+          state.id = body.operation_id;
+          state.message = '';
+        } else {
+          state.id = body.operation_id || state.id;
+          state.site ??= body.site;
+          state.preview = null;
+          state.message = failed;
+          if (body.outcome === 'no-write') state.id = null;
+          if (response.ok && body.outcome === 'succeeded' && /^[1-9]\d{0,19}$/.test(body.page_id) &&
+              /^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(state.site)) {
+            const link = state.site+'/wiki/pages/viewpage.action?pageId='+body.page_id;
+            if (body.link === link) { state.link = link; state.message = ''; }
+          }
+        }
+      } catch {
+        if (current()) { state.preview = null; state.message = failed; }
+      } finally {
+        state.busy = false;
+        if (current()) renderNotes(doc);
+      }
+    });
+    li.appendChild(b);
+  }
+  if (state.preview) {
+    const p = state.preview;
+    for (const text of [p.title,p.site,'Space ID '+p.space_id,'Parent page ID '+p.parent_page_id,p.audience])
+      li.appendChild(el(doc,'div',text,'evidence'));
+    li.appendChild(el(doc,'pre',p.markdown,'action-payload'));
+    button('Confirm Confluence publication','confirm');
+  } else if (state.link) {
+    const link = el(doc,'a','Open Confluence page','btn');
+    link.setAttribute('href',state.link);
+    li.appendChild(link);
+  } else if (state.id) button('Check Confluence status','status');
+  else button('Publish to Confluence','preview');
+  if (state.message) li.appendChild(el(doc,'div',state.message,'evidence'));
+}
+
 function renderNotes(doc) {
   const panel = doc.getElementById('notes');
   const ul = doc.getElementById('notes-list');
@@ -878,6 +946,10 @@ function renderNotes(doc) {
   const store = notesStoreOf(doc);
   if (store.editing) return; // a poll or a live event must not close an open edit form; Save or Edit renders again
   clear(ul);
+  for (const id of store.confluence.keys()) {
+    if (!store.sets.some(set => set.id === id && set.state === 'approved' && set.can_confluence &&
+        set.project?.id === projectIds.get(doc))) store.confluence.delete(id);
+  }
   for (const set of store.sets) {
     const li = el(doc, 'li', undefined, 'card');
     const proj = set.project ? ` · ${set.project.name || set.project.id}` : '';
@@ -909,6 +981,9 @@ function renderNotes(doc) {
         const a = el(doc, 'a', 'Download', 'btn');
         a.setAttribute('href', scoped(doc, `/api/notes/${sid}/download`));
         li.appendChild(a);
+        if (store.canApprove && set.can_confluence === true && set.project?.id === projectIds.get(doc))
+          renderConfluence(doc,li,set,store);
+        else store.confluence.delete(set.id);
         if (set.can_publish === true) renderPublication(doc, li, set, store);
         else store.pub.delete(set.id);
       } else {

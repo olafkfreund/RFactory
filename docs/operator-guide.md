@@ -110,3 +110,13 @@ Approvers and admins must also be members. A mismatch prevents startup with `rol
 | Captions garble a request or a Meet dialog blocks the view | Check the **Call** log for the recognised request and compare it with what was said. If the log shows captions arrived without a question, check how the sentence starts. A garbled repository name or card key can prevent the intended action or lookup. The “Captions and translation” dialog and these recognition problems are tracked together. The live check is pending. [Caption recognition issue](https://github.com/olafkfreund/RFactory/issues/80) · [Recorded captions results](https://github.com/olafkfreund/RFactory/issues/52#issuecomment-7228637873) |
 
 For an authorised multi-participant check, use the [test runbook](multi-participant-test.md).
+
+### Confluence standup notes
+
+**Activation is blocked on the owner.** The current writer has no verified tenant permission tuple. The REST fixtures are derived from public documentation. Before release, capture sanitized parent and space-operation responses for the named approver with and without permission to create a page. Separately verify the issuance screen shows a scoped Confluence token with exactly `read:page:confluence`, `read:space:confluence` and `write:page:confluence`. Mount that issuance in an absolute, regular mode-0600 file containing only the token.
+
+One Factory entry in `projects.allow` may have a `confluence_notes` object with `cloud_id`, canonical HTTPS `site`, decimal string `space_id` and `parent_page_id`, normalized `approver_email` and absolute `token_file`. The owner must be a current project workspace member with the approver role. The email identifies the signed-in approver and the token’s Basic username. Give the credential its own file and value. Notes must be enabled and the feature switch is `RFACTORY_CONFLUENCE_NOTES=on`. Keep it off pending release verification. The repository publication key is independent.
+
+Run one active publisher on the persistent actions journal. After approving notes, the bound approver reviews the frozen Markdown, page title, parent, space and audience notice before confirming. Readers follow Confluence permissions. RFactory has not verified the audience.
+
+If the result is uncertain, use **Check Confluence status**. A dispatch marker permits read-only reconciliation against the title, destination and approved payload. Keep the 90-day journal through restarts and rollback. To disable publication, turn off the switch and remove the token mount. Reconcile outstanding attempts read-only against the original destination. Published pages remain under the site's editorial controls.

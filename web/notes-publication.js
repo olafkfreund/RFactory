@@ -2,6 +2,8 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 
+const { notesHash } = require('@rfactory/core/src/notes.js');
+
 const KIND = 'notes-publication';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const repoId = (id) => typeof id === 'string' && id.length ? id
@@ -227,4 +229,118 @@ function createPublications({ publication, record, find, isApprover }) {
   return { canPublish, list, preview, confirm, status, recover };
 }
 
-module.exports = { createPublications, repositoriesOf };
+const audience = 'Readers follow Confluence permissions. RFactory has not verified the audience.';
+const confluenceFailure = (status, outcome = 'refused') => ({status,outcome,text:'Confluence publication could not be confirmed.'});
+
+function storageValue(text, redactor) {
+  if (typeof text !== 'string' || /[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u.test(text) ||
+      redactor.toModel(text) !== text) return null;
+  return '<pre>' + text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('\r','&#13;') + '</pre>';
+}
+
+function createConfluencePublications({confluenceFor, record, find, isApprover, redactor, visible = () => true}) {
+  if (!confluenceFor) return null;
+  const previews = new WeakMap(), claims = new Set();
+  const rows = () => record.confluencePublications();
+  const digest = binding => sha256(JSON.stringify(binding));
+  function access(r) {
+    const target = confluenceFor(r.projectId);
+    return target && target.binding.approver_email === r.email?.toLowerCase() && isApprover(r.email) &&
+      visible(r.setId,r.projectId,r.email) ? target : null;
+  }
+  async function current(r) {
+    if (!access(r)) return false;
+    try { return (await r.resolveProject(r.projectId))?.projectId === r.projectId && !!access(r); } catch { return false; }
+  }
+  function payload(r,set) {
+    const target = access(r);
+    if (!set || find(r.setId,r.projectId) !== set || set.state !== 'approved' || !target ||
+        digest(set.confluence ?? null) !== digest(target.binding) ||
+        notesHash({text:set.frozen,setId:r.setId,projectId:r.projectId}) !== set.hash) return null;
+    return storageValue(set.frozen,redactor);
+  }
+  const claimOf = (binding,title) => sha256(JSON.stringify([binding.cloud_id,binding.space_id,title]));
+  async function preview(r) {
+    if (!await current(r)) return confluenceFailure(403);
+    const set = find(r.setId,r.projectId), value = payload(r,set);
+    if (!value) return confluenceFailure(409);
+    const b = set.confluence, title = 'Standup ' + set.started_at.slice(0,10) + ' ' + set.id;
+    const claim = claimOf(b,title);
+    const existing = rows().find(row => row.claim === claim && row.state !== 'no-write');
+    if (existing) {
+      if (existing.binding_hash !== digest(b) || existing.project_id !== r.projectId || existing.by !== b.approver_email)
+        return confluenceFailure(409);
+      if (existing.state === 'succeeded') return {...success(b.site, existing.page_id), site:b.site};
+      return {...confluenceFailure(409,'uncertain'), operation_id:existing.id, site:b.site};
+    }
+    const entry = {kind:'confluence-publication',id:randomUUID(),project_id:r.projectId,set_id:r.setId,by:b.approver_email,
+      title, claim,binding_hash:digest(b),notes_hash:set.hash,content_sha256:sha256(value)};
+    entry.hash = sha256(JSON.stringify([entry,audience]));
+    previews.set(set,entry);
+    return {status:200,operation_id:entry.id,hash:entry.hash,title,site:b.site,space_id:b.space_id,parent_page_id:b.parent_page_id,
+      markdown:set.frozen,audience};
+  }
+  function success(site,id) {
+    if (typeof id !== 'string' || !/^[1-9]\d{0,19}$/.test(id)) return confluenceFailure(409,'uncertain');
+    return {status:200,outcome:'succeeded',page_id:id,link:site+'/wiki/pages/viewpage.action?pageId='+id};
+  }
+  async function save(row,state,page_id) {
+    await record.append({...row,state,...(page_id ? {page_id} : {})});
+  }
+  async function status(r) {
+    if (!await current(r)) return confluenceFailure(403);
+    const target = access(r);
+    if (!target) return confluenceFailure(403);
+    const row = rows().find(e => e.id === r.operationId && e.set_id === r.setId && e.project_id === r.projectId &&
+      e.by === target.binding.approver_email && e.binding_hash === digest(target.binding));
+    if (!row) return confluenceFailure(404);
+    if (claims.has(row.claim)) return confluenceFailure(409,'uncertain');
+    if (row.state === 'succeeded') return success(target.binding.site,row.page_id);
+    claims.add(row.claim);
+    try {
+      if (row.state === 'approved') await save(row,'no-write');
+      if (['approved','no-write'].includes(row.state)) return confluenceFailure(409,'no-write');
+      if (!['dispatch','uncertain'].includes(row.state)) return confluenceFailure(409,'uncertain');
+      const result = await target.writer.status(row.title,row.content_sha256);
+      if (!await current(r) || digest(access(r).binding) !== row.binding_hash) return confluenceFailure(403);
+      if (result.outcome === 'succeeded') {
+        await save(row,'succeeded',result.page_id);
+        return await current(r) && digest(access(r).binding) === row.binding_hash
+          ? success(target.binding.site,result.page_id) : confluenceFailure(403);
+      }
+    } catch { /* Keep the durable marker for another read-only status check. */ }
+    finally { claims.delete(row.claim); }
+    return confluenceFailure(202,'uncertain');
+  }
+  async function confirm(r) {
+    if (!access(r)) return confluenceFailure(403);
+    const prior = rows().find(e => e.id === r.operationId);
+    if (prior) return prior.hash === r.hash ? status(r) : confluenceFailure(409);
+    const set = find(r.setId,r.projectId), entry = previews.get(set);
+    if (!entry || entry.id !== r.operationId || entry.hash !== r.hash || claims.has(entry.claim) ||
+        rows().some(e => e.claim === entry.claim && e.state !== 'no-write')) return confluenceFailure(409);
+    const value = payload(r,set);
+    const live = () => value && payload(r,set) === value && sha256(value) === entry.content_sha256 && set.hash === entry.notes_hash;
+    if (!live()) return confluenceFailure(409);
+    claims.add(entry.claim);
+    previews.delete(set);
+    try {
+      if (!await current(r) || !live()) return confluenceFailure(403);
+      try { await save(entry,'approved'); } catch { return confluenceFailure(500,'no-write'); }
+      if (!live()) { await save(entry,'no-write'); return confluenceFailure(409,'no-write'); }
+      const target = access(r);
+      const result = await target.writer.publish(entry.title,value,async () => {
+        if (!await current(r) || !live()) return false;
+        await save(entry,'dispatch');
+        return await current(r);
+      },live);
+      await save(entry,result.outcome,result.page_id);
+      if (!await current(r) || digest(access(r).binding) !== entry.binding_hash) return confluenceFailure(403);
+      if (result.outcome === 'succeeded') return success(target.binding.site,result.page_id);
+      return confluenceFailure(result.outcome === 'uncertain' ? 202 : 409,result.outcome);
+    } catch { return confluenceFailure(500,'uncertain'); }
+    finally { claims.delete(entry.claim); }
+  }
+  return {preview,confirm,status,access};
+}
+module.exports = { createPublications, createConfluencePublications, repositoriesOf };

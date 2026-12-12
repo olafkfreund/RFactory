@@ -2,14 +2,14 @@
 
 const { randomUUID } = require('node:crypto');
 const { checkNote, sentence, headline, toMarkdown, notesHash } = require('@rfactory/core/src/notes.js');
-const { createPublications, repositoriesOf } = require('./notes-publication.js');
+const { createPublications, createConfluencePublications, repositoriesOf } = require('./notes-publication.js');
 
 const MAX_NOTES = 50;
 const KEEP = 24 * 60 * 60 * 1000;
 const reply = (status, text, extra) => ({ status, text, ...extra });
 const same = (a, b) => (a == null ? b == null : b != null && String(a) === String(b));
 
-function createNotesManager({ record, redactor, roles, actions, publication = null, meetings = null, mayUseMeeting = () => false, clock = globalThis }) {
+function createNotesManager({ record, redactor, roles, actions, publication = null, confluenceFor = null, meetings = null, mayUseMeeting = () => false, clock = globalThis }) {
   const now = () => (typeof clock.now === 'function' ? clock.now() : Date.now());
   const iso = () => new Date(now()).toISOString();
   const listeners = new Set();
@@ -19,6 +19,8 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   const lower = (email) => String(email).toLowerCase();
   const isApprover = (email) => roles.has(email, 'approver');
   const publications = createPublications({ publication, record, find, isApprover });
+  const confluence = createConfluencePublications({ confluenceFor, record, find, isApprover, redactor,
+    visible: (id, project, email) => mayUseMeeting(project, email) && allowedOnLegacyRoute(id, project, email) });
   const counts = (set) => Object.fromEntries(['decision', 'action', 'blocker', 'discussed']
     .map((kind) => [kind, set.notes.filter((note) => note.kind === kind).length]));
   const busy = (set) => set.proposals.some((p) => p.state === 'submitting' || p.state === 'pending');
@@ -91,7 +93,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   function startCall(generation, { project = null, writable = false, meetingId = null } = {}) {
     endCall();
     running = { id: randomUUID(), generation, meetingId, project: project ? { id: project.id, name: project.name } : null,
-      repositories: repositoriesOf(project),
+      repositories: repositoriesOf(project), confluence: structuredClone(confluenceFor?.(project?.id)?.binding ?? null),
       writable: writable === true, intake: true, started_at: iso(), ended_at: null, state: 'open',
       notes: [], proposals: [], approved_by: null, frozen: null, hash: null };
   }
@@ -132,6 +134,8 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
+        if (set.confluence && set.state === 'approved' && confluence?.access({setId:set.id,projectId,email}) &&
+            JSON.stringify(set.confluence) === JSON.stringify(confluenceFor(projectId)?.binding)) out.can_confluence = true;
         if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && ['open', 'save-failed'].includes(set.state) && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
@@ -302,7 +306,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   });
 
   return { startCall, closeIntake, endCall, note, count, headline: spoken, list, edit, remove, propose, approve,
-    discard, download, visible, awaiting, allowedOnLegacyRoute, publications, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+    discard, download, visible, awaiting, allowedOnLegacyRoute, publications, confluence, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 }
 
 module.exports = { createNotesManager };

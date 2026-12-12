@@ -233,11 +233,22 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const allow = scope.projects?.allow;
     if (!onlyKey(scope.projects, 'allow') || !Array.isArray(allow) || allow.length < 1 || allow.length > 50 ||
         !allow.every((p) => p && !Array.isArray(p) && Object.keys(p).every((key) =>
-          ['id', 'github_read', 'jira_read', 'jira_write', 'providers'].includes(key)) && typeof p.id === 'string' &&
+          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes'].includes(key)) && typeof p.id === 'string' &&
           /^(repo:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(p.id)) ||
         new Set(allow.map((p) => p.id)).size !== allow.length) throw new Error('invalid-projects');
+    if (allow.filter(p => Object.hasOwn(p, 'confluence_notes')).length > 1) throw new Error('invalid-confluence-binding');
     const seen = new Set();
     for (const p of allow) {
+      if (Object.hasOwn(p, 'confluence_notes')) {
+        const b = p.confluence_notes;
+        if (!plain(b) || !onlyKey(b, 'cloud_id,site,space_id,parent_page_id,approver_email,token_file') ||
+            typeof b.cloud_id !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(b.cloud_id) ||
+            typeof b.site !== 'string' || !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/.test(b.site) ||
+            ![b.space_id, b.parent_page_id].every(id => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id)) ||
+            typeof b.approver_email !== 'string' || b.approver_email.length > 254 ||
+            !/^[^\s:@\p{C}]+@[^\s:@\p{C}]+$/u.test(b.approver_email) || b.approver_email !== b.approver_email.toLowerCase() ||
+            typeof b.token_file !== 'string' || !path.isAbsolute(b.token_file)) throw new Error('invalid-confluence-binding');
+      }
       if (Object.hasOwn(p, 'providers')) {
         if (scope.lookups_enabled !== true || scope.brain?.kind !== 'claude-cli' || !Array.isArray(p.providers) ||
             !p.providers.length || p.providers.length > 10) throw new Error('invalid-providers');
@@ -367,6 +378,25 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     }
     if (scope.writes_enabled && scope.projects?.allow.some((p) => p.jira_write)) {
       loadJiraWriteBindings(scope, env, key, githubToken, projectTokens, extras);
+    }
+    const projects = scope.projects?.allow ?? [];
+    const binding = projects.find(p => p.confluence_notes)?.confluence_notes;
+    if (binding && scope.notes_enabled && env.RFACTORY_CONFLUENCE_NOTES === 'on') {
+      const { file, text } = readPrivateFile(binding.token_file);
+      const token = text.replace(/\r?\n$/, '');
+      if (!/^[!-~]{8,}$/.test(token) || token.includes(':')) throw new Error('invalid-confluence-token');
+      const peers = [source.write_key_file, source.notes_publication_key_file, source.github_read?.token_file,
+        ...projects.flatMap(p => [p.jira_read?.token_file, p.jira_write?.token_file, ...(p.github_read ?? []).map(r => r.token_file)]),
+        ...(scope.agents ?? []).map(a => a.key_file), ...providerKeys.keys()];
+      if (key === token) throw new Error('confluence-credential-reuse');
+      for (const peer of new Set(peers.filter(Boolean))) {
+        const other = readPrivateFile(peer, [file], { optional: true });
+        if (other && [other.text.trim(), other.text.trim().split(':')[1]].includes(token))
+          throw new Error('confluence-credential-reuse');
+      }
+      const pair = binding.approver_email + ':' + token;
+      extras.confluenceToken = token;
+      projectTokens.push(token, pair, Buffer.from(pair).toString('base64'));
     }
   } else if (scope.source?.kind === 'gitlab') {
     validateGitlab(scope.source, scope.mapping);

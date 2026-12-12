@@ -313,6 +313,31 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }));
       return;
     }
+    const cf = notes && /^\/api\/notes\/([\w-]{1,64})\/confluence\/(preview|confirm|status)$/.exec(url);
+    if (cf) {
+      const [,setId,verb] = cf, projectId = query.get('project');
+      const context = {setId,projectId,email,resolveProject:bind};
+      const bad = () => json(res,400,{error:'bad-request'});
+      if (!meetingAccess(email, projectId) || !notes.confluence?.access(context)) {
+        req.resume(); return json(res,403,{error:'forbidden'});
+      }
+      const status = verb === 'status';
+      if (req.method !== (status ? 'GET' : 'POST') || query.size !== (status ? 2 : 1) ||
+          query.getAll('project').length !== 1 || (status && !query.has('operation_id'))) return bad();
+      if (!status && !sameOrigin(req)) { req.resume(); return json(res,403,{error:'forbidden'}); }
+      const handle = async () => {
+        const body = status ? {operation_id:query.get('operation_id')} : await readJson(req);
+        const keys = verb === 'preview' ? '' : status ? 'operation_id' : 'hash,operation_id';
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join() !== keys ||
+            (verb === 'preview' && Object.keys(body).length !== 0) ||
+            (verb !== 'preview' && typeof body.operation_id !== 'string') ||
+            (verb !== 'preview' && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.operation_id)) ||
+            (verb === 'confirm' && (typeof body.hash !== 'string' || !/^[0-9a-f]{64}$/.test(body.hash)))) return bad();
+        const {status:code,...result} = await notes.confluence[verb]({...context,operationId:body.operation_id,hash:body.hash});
+        json(res,code,result);
+      };
+      return handle().catch(() => json(res,500,{outcome:'uncertain',text:'Confluence publication could not be confirmed.'}));
+    }
     const publicationRoute = notes && /^\/api\/notes\/([\w-]{1,64})\/publication(?:\/(preview|confirm|status))?$/.exec(url);
     if (publicationRoute) {
       const [, setId, verb] = publicationRoute;
@@ -558,6 +583,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
 }
 
 function refuseKeyEnv(env) {
+  if (Object.keys(env).some(k => /confluence|atlassian/i.test(k) && /token|basic|auth|credential|key|secret|password/i.test(k)))
+    throw new Error('key-in-environment');
   if (Object.keys(env).some((k) => /^CFACTORY_.*KEY/.test(k) || /^RFACTORY_AGENT.*KEY/.test(k))) throw new Error('key-in-environment');
 }
 
@@ -626,6 +653,7 @@ function jiraFollowups(scope, bindings, tokens, fetch, gatesOpen) {
 }
 
 async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, record = null, grants = null, meetings = null, notesPublication = null,
+  confluenceToken, confluencePermission = null,
   jiraWriteBindings = {}, jiraTokens = {}, fetch = globalThis.fetch, approverNames,
   jiraGatesOpen = () => process.env.RFACTORY_WRITES === 'on' && process.env.RFACTORY_NOTES === 'on',
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
@@ -673,7 +701,20 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
       publication = createCfactoryNotesPublication({ mcpUrl: mcp_url, notesKeyFile: notes_publication_key_file,
         redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
     }
-    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, meetings,
+    // No production permission tuple until the owner verifies tenant allow and deny recordings.
+    const project = scope.projects?.allow.find(p => p.confluence_notes);
+    let confluenceFor = null;
+    if (project && confluenceToken && confluencePermission) {
+      const {token_file, ...binding} = project.confluence_notes;
+      const original = JSON.stringify(project.confluence_notes);
+      const projectId = project.id;
+      const writer = require('../core/src/sinks/confluence-write.js').createConfluenceWriter({
+        binding, token:confluenceToken, permission:confluencePermission, fetch});
+      confluenceFor = id => id === projectId && project.id === projectId && scope.projects.allow.includes(project) &&
+        JSON.stringify(project.confluence_notes) === original && scope.notes_enabled &&
+        process.env.RFACTORY_NOTES === 'on' && process.env.RFACTORY_CONFLUENCE_NOTES === 'on' ? {binding,writer} : null;
+    }
+    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, confluenceFor, meetings,
       mayUseMeeting });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
@@ -829,7 +870,7 @@ async function main() {
   const schedule = callsEnabled ? require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed }) : null;
   const grants = callsEnabled ? require('./grants.js').createGrantManager({ record: callRecord, roles, schedule }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
-    jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
+    confluenceToken: extras.confluenceToken, jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
     callsEnabled, record: callRecord, grants, rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
   if (meetings) {
     await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)
