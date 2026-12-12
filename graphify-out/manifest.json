@@ -846,9 +846,9 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797055843.748818,
-    "seen": 1797056360.95704,
-    "ast_hash": "18af19b7b1d8c5a8d97b4a56dd6b5c29",
+    "mtime": 1797056611.789529,
+    "seen": 1797056905.8713088,
+    "ast_hash": "35ca1244d9334d2458c3358a48ccfc08",
     "semantic_hash": ""
   },
   "web/share-desktop.js": {
@@ -858,9 +858,9 @@
     "semantic_hash": ""
   },
   "web/shares.js": {
-    "mtime": 1797055843.7668183,
-    "seen": 1797056360.9570444,
-    "ast_hash": "d489ad43e8f0df5f2ae4223737d06d7d",
+    "mtime": 1797056611.792197,
+    "seen": 1797056905.8713129,
+    "ast_hash": "186bcb5016eadd9fbd9b579cf3de2ab7",
     "semantic_hash": ""
   },
   "web/test/actions-record.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797055843.748818,
-    "seen": 1797056360.9570844,
-    "ast_hash": "84ad177e9380f2b89ff3b4b322bf61f6",
+    "mtime": 1797056593.277008,
+    "seen": 1797056905.8713548,
+    "ast_hash": "44996789a1d8d822db452e72684fffb2",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -924,9 +924,9 @@
     "semantic_hash": ""
   },
   "web/test/shares.test.js": {
-    "mtime": 1797055843.7668183,
-    "seen": 1797056360.9570887,
-    "ast_hash": "cd0aaf1eca692fc308861d8003b3db46",
+    "mtime": 1797056593.280479,
+    "seen": 1797056905.8713589,
+    "ast_hash": "328d706151509f657c45e74644817d09",
     "semantic_hash": ""
   },
   "web/test/source-guard.test.js": {
@@ -1488,15 +1488,15 @@
     "semantic_hash": ""
   },
   "web/investigations.js": {
-    "mtime": 1797055843.7668183,
-    "seen": 1797056360.9568949,
-    "ast_hash": "976cefacabb7a2e42fccd19c1d4e6f1a",
+    "mtime": 1797056611.7900288,
+    "seen": 1797056905.8711572,
+    "ast_hash": "333a5fc61e439bdff025746d9a9fc570",
     "semantic_hash": ""
   },
   "web/test/investigations.test.js": {
-    "mtime": 1797055843.7668183,
-    "seen": 1797056360.9570715,
-    "ast_hash": "36c8c97f9b3afc7797bf26da461544c0",
+    "mtime": 1797056593.2806852,
+    "seen": 1797056905.871341,
+    "ast_hash": "a2b86bc149b659e8d440dfd6956b21c8",
     "semantic_hash": ""
   },
   ".github/workflows/deploy.yml": {
@@ -3570,9 +3570,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-26-cli-approvals.md": {
-    "mtime": 1797055203.35623,
-    "seen": 1797056360.957581,
-    "ast_hash": "59ccda26a577ff9be97ea05aa771d493",
+    "mtime": 1797056361.3905895,
+    "seen": 1797056905.8718576,
+    "ast_hash": "30b940a5a5cbe8dcb342f1e42f01ffa4",
     "semantic_hash": ""
   },
   "spec/2026-12-12-26-cli-approvals.md": {
