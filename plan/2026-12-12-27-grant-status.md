@@ -69,14 +69,18 @@ None yet.
 
 ## Evidence
 
-- 1 red: `node --test --test-name-pattern='grant status.*(expired|revoked|cross-project|other-user)' web/test/agent-tools.test.js` → 0 passed, 4 failed before implementation because grant_status was unknown.
-- 1: `node --test web/test/agent-tools.test.js web/test/agents.test.js web/test/grants.test.js` → 31 passed, 0 failed.
-- 1: `node --test core/test/agent-endpoint.test.js` → 5 passed, 0 failed.
-- O1: web/test/agents.test.js
-- O2: web/test/agent-tools.test.js
-- O2: web/test/agents.test.js
-- O3: web/test/agents.test.js
+Lead-run, 2026-12-12.
+
+- 1 red: with `web/agent-tools.js` and `web/server.js` taken from `origin/main`, `node --test --test-name-pattern='grant status.*(expired|revoked|cross-project|other-user)' web/test/agent-tools.test.js` → 0 passed, 4 failed.
+- 1: `node --test web/test/agent-tools.test.js web/test/agents.test.js web/test/grants.test.js core/test/agent-endpoint.test.js` → 36 passed, 0 failed.
+- 1: `node --test web/test/*.test.js core/test/*.test.js` → 1085 passed, 0 failed.
+- O1: web/test/agents.test.js (zero source and view calls after composition).
+- O2: web/test/agent-tools.test.js, web/test/agents.test.js (null shape, reader-failure response and audit).
+- O3: web/test/agents.test.js (selector arguments rejected before the reader runs).
+- Not checked: a live MCP call against production; the calls switch is off there.
 
 ## Review triage
 
-Pending review.
+- Codex diff review (gpt-6.2-astra, medium): no findings. Its MCP integration tests could not run in its sandbox; the lead ran them (above).
+- agy diff review (gemini-4-neon-medium, plan mode): READY, no findings. Ran no commands by design.
+- Codex plan review: four P2 test gaps, all taken into the plan before approval (dispatch-time selector rejection, content-only parity, failure-path leak check, source-read count).
