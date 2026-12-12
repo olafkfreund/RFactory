@@ -11,7 +11,15 @@ const LIFETIME = 10 * 60 * 1000;
 const FINAL = new Set(['done', 'done (started)', 'done, start failed', 'already done', 'failed', 'uncertain']);
 const reply = (status, text, action) => ({ status, text, ...(action ? { action } : {}) });
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, jiraFor = () => null, displayName = () => null }) {
+async function recoverActions(record, onRecovered) {
+  for (const entry of record.unfinished()) {
+    const item = { ...entry, state: 'uncertain', detail: 'The result could not be confirmed.' };
+    await record.append(item);
+    onRecovered?.(item);
+  }
+}
+
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, jiraFor = () => null, mayViewJira = item => !item.meeting_id, displayName = () => null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
@@ -119,7 +127,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   const cleanText = value => typeof value === 'string' && !!value.trim() &&
     !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) && !/[^\s@]+@[^\s@]+/u.test(value) && safe(value) === value;
 
-  async function submitJira(operation, note, email, { setId, projectId, generation: callGeneration, current }) {
+  async function submitJira(operation, note, email, { setId, projectId, meetingId, generation: callGeneration, current }) {
     const jira = jiraProject(projectId);
     const refused = () => reply(409, 'This note cannot be proposed to Jira.');
     if (!jira || !roles.has(email, 'approver') || !current() || callGeneration !== generation ||
@@ -142,17 +150,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const effects = Object.freeze({ stages: Object.freeze([]), startsWork: false, github: false, jira: true,
       text: operation === 'create' ? `Create a Jira issue in ${args.project}.` : `Transition ${args.key} to ${args.destination_status}.` });
     const payload = Object.freeze({ id: randomUUID(), action: 'jira_' + operation, operation,
-      args: Object.freeze(args), effects, project_id: projectId, note_id: note.id, set_id: setId,
+      args: Object.freeze(args), effects, project_id: projectId, note_id: note.id, set_id: setId, meeting_id: meetingId ?? null,
       generation: callGeneration, attribution_prefix: 'Approved in RFactory by ',
       attribution_placement: operation === 'create' ? 'description' : 'comment', proposed_by: email,
       proposed_at: new Date(now()).toISOString(), expires_at: new Date(now() + LIFETIME).toISOString() });
     const stillBound = () => current() && canonical(jiraProject(projectId)?.destination) === reviewedDestination;
+    if (!mayViewJira(payload, email)) return refused();
     return enqueue(payload, callGeneration, { current: stillBound });
   }
 
   function preview(entry, email) {
     if (!entry.payload.operation) return { hash: entry.hash };
-    if (!email || !roles.has(email, 'approver')) return { hash: null };
+    if (!email || !mayViewJira(entry.payload, email) || !roles.has(email, 'approver')) return { hash: null };
     const name = displayName(email.toLowerCase());
     if (!cleanText(name)) return { hash: null };
     const attribution = entry.payload.attribution_prefix + name;
@@ -202,7 +211,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     } catch {
       entry.budget.used -= reserved;
       entry.state = 'failed';
-      emit('action-updated', { id, state: 'failed', project_id: entry.payload.project_id }, entry.generation);
+      const { project_id, operation, meeting_id, set_id } = entry.payload;
+      emit('action-updated', { id, state: 'failed', project_id,
+        ...(operation ? { operation, meeting_id, set_id } : {}) }, entry.generation);
       return reply(500, 'The action could not be recorded.');
     }
 
@@ -225,7 +236,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const item = await finish(entry, outcome, { approved_by: base.approved_by,
           ...(outcome === 'done' ? { issue_key: result.key, issue_id: result.id } : {}) });
         const text = outcome === 'done' ? `Updated Jira issue ${item.issue_key}.` : `Jira action ${outcome}.`;
-        emit('action-result', { generation: entry.generation, text }, entry.generation);
+        if (!item.meeting_id) emit('action-result', { generation: entry.generation, text }, entry.generation);
         return reply(outcome === 'refused' ? 409 : 200, text, item);
       }
       let repository;
@@ -299,10 +310,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return reply(200, 'Action rejected.');
   }
 
+  const visible = (item, email) => !item.operation || mayViewJira(item, email);
+
   function list(includeExpired = false, email) {
-    return { pending: [...pending.values()].filter((entry) => entry.state === 'pending' && (includeExpired || live(entry))).map((entry) => safe({ ...entry.payload, ...preview(entry, email), state: entry.state,
+    return { pending: [...pending.values()].filter((entry) => entry.state === 'pending' && visible(entry.payload, email) && (includeExpired || live(entry))).map((entry) => safe({ ...entry.payload, ...preview(entry, email), state: entry.state,
       description: description(entry.payload, entry.payload.effects, entry.binding),
-      ...(entry.project_id ? { project_id: entry.project_id } : {}) })), history: history.map(safe) };
+      ...(entry.project_id ? { project_id: entry.project_id } : {}) })), history: history.filter(item => visible(item, email)).map(safe) };
   }
 
   function startCall(nextGeneration, target) {
@@ -324,17 +337,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   }
 
   async function recover() {
-    for (const entry of record.unfinished()) {
-      const item = safe({ ...entry, state: 'uncertain', detail: 'The result could not be confirmed.' });
-      await record.append(item);
+    await recoverActions(record, row => {
+      const item = safe(row);
       history.push(item);
       emit('action-updated', item);
-    }
+    });
     recovered = true;
   }
 
-  return { request, submit, submitJira, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  return { request, submit, submitJira, visible, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }
 
-module.exports = { createActionManager };
+module.exports = { createActionManager, recoverActions };

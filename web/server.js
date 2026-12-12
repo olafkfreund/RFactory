@@ -192,12 +192,12 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
 
   // #52: approve, reject and stop act on an entry of the requested project only. The running call's frozen binding
   // answers for its own project, so a Stop does not depend on CFactory; any other is resolved afresh.
-  function decide(res, query, manager, entryId, act) {
+  function decide(res, query, manager, entryId, email, act) {
     if (!allowed) return act();
     const id = query.get('project');
     const running = call?.project?.id === id ? call.projectCall?.binding : null;
     return Promise.resolve(running || bind(id)).then((binding) => {
-      const list = manager.list(true);
+      const list = manager.list(true, email);
       const entry = [...list.pending, ...(list.active || []), ...(list.running ? [list.running] : [])].find((e) => e.id === entryId);
       return entry && !belongs(entry, binding) ? json(res, 409, { error: 'not-this-project' }) : act();
     }).catch(readFailed(res));
@@ -301,7 +301,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       let origin;
       try { origin = new URL(req.headers.origin).host; } catch { origin = null; }
       if (!origin || origin !== req.headers.host) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
-      readJson(req).then((body) => decide(res, query, actions, act[1], () => {
+      readJson(req).then((body) => decide(res, query, actions, act[1], email, () => {
         if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
         if (Object.keys(body).length !== 1 && actions.isJira?.(act[1])) return json(res, 400, { error: 'bad-request' });
         return actions[act[2]](act[1], email, body.hash).then(({ status, text, action }) => json(res, status, { text, ...(action ? { action } : {}) }),
@@ -391,7 +391,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       const manager = approvals[kind];
       if (!sameOrigin(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       const reply = ({ status, text, share }) => json(res, status, { text, ...(share ? { share } : {}) });
-      readJson(req).then((body) => decide(res, query, manager, stop ? String(body?.id ?? '') : id, () => {
+      readJson(req).then((body) => decide(res, query, manager, stop ? String(body?.id ?? '') : id, email, () => {
         // Stop carries the id it was shown for; a share needs it only with projects, so no id there matches nothing
         if (stop) {
           return manager.stop(email, decision[1] === 'shares' ? (allowed ? String(body?.id ?? '') : undefined) : body?.id)
@@ -519,6 +519,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       res.write(': open\n\n');
       const write = (event) => {
         if (event.type === 'notes' && event.set?.meeting_id && !meetingAccess(email, event.set.project?.id)) return;
+        if (event.action?.operation && !actions.visible(event.action, email)) return;
         if (event.type === 'action-pending' && event.action?.operation) {
           const action = actions.list(false, email).pending.find(p => p.id === event.action.id);
           if (!action) return;
@@ -580,18 +581,22 @@ function jiraFollowups(scope, bindings, tokens, fetch, gatesOpen) {
     const encoded = Buffer.from(read.email + ':' + readToken).toString('base64');
     async function resolve(key) {
       if (!new RegExp('^' + destination.project + '-[1-9]\\d*$').test(key)) return null;
-      const url = new URL('https://api.atlassian.com/ex/jira/' + destination.cloud_id + '/rest/api/3/issue/' + key);
-      url.search = new URLSearchParams({ fields: 'status,project,updated', expand: 'transitions' });
-      const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
-        headers: { Authorization: 'Basic ' + encoded, Accept: 'application/json' } });
-      if (response.redirected || response.status !== 200) return null;
-      const issue = await require('@rfactory/core/src/sources/github-read.js').boundedJson(response, 'jira');
+      const root = 'https://api.atlassian.com/ex/jira/' + destination.cloud_id + '/rest/api/3/issue/';
+      const signal = AbortSignal.timeout(10000);
+      async function get(path, auth) {
+        const response = await fetch(new URL(root + path), { method: 'GET', redirect: 'error', signal,
+          headers: { Authorization: 'Basic ' + auth, Accept: 'application/json' } });
+        if (response.redirected || response.status !== 200) return null;
+        return require('@rfactory/core/src/sources/github-read.js').boundedJson(response, 'jira');
+      }
+      const issue = await get(key + '?fields=status,project,updated', encoded);
       const fields = issue?.fields;
       const numeric = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
       if (issue?.key !== key || fields?.project?.key !== destination.project || !numeric(issue.id) ||
-          !numeric(fields.status?.id) || typeof fields.updated !== 'string' || !Number.isFinite(Date.parse(fields.updated)) ||
-          !Array.isArray(issue.transitions)) return null;
-      const matches = issue.transitions.filter(t => t?.id === destination.transition_id);
+          !numeric(fields.status?.id) || typeof fields.updated !== 'string' || !Number.isFinite(Date.parse(fields.updated))) return null;
+      const workflow = await get(issue.id + '/transitions', Buffer.from(email + ':' + token).toString('base64'));
+      if (!Array.isArray(workflow?.transitions)) return null;
+      const matches = workflow.transitions.filter(t => t?.id === destination.transition_id);
       if (matches.length !== 1 || matches[0].isAvailable === false || matches[0].to?.id !== destination.destination_status_id) return null;
       return { key, issue_id: issue.id, updated: fields.updated, status_id: fields.status.id, status: fields.status.name,
         transition: matches[0].name, destination_status: matches[0].to.name };
@@ -617,14 +622,16 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
   if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
     throw new Error('notes-publication-mode');
   let actions = null, shares = null, investigations = null, notes = null;
-  if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
   const record = require('./actions-record.js').createRecord({ dir: dir || ACTIONS_DIR, redactor });
+  if (!scope.writes_enabled) await require('./actions.js').recoverActions(record);
+  if (!callsEnabled && !scope.writes_enabled && !scope.shares_enabled && !scope.lookups_enabled && !scope.notes_enabled && !scope.agents?.length) return { actions, shares, investigations };
   record.prune();
   setInterval(() => record.prune(), 86400000).unref();
   if (scope.shares_enabled) {
     shares = require('./shares.js').createShareManager({ board: () => source.boardView(), record, redactor, scope, approvers: roles, enabled: true });
     await shares.recover();
   }
+  const mayUseMeeting = (id, email) => roles.has(email, 'member') && scope.projects?.allow.some(p => p.id === id) && meetingMember(scope, id, email);
   if (scope.writes_enabled) {
     const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
     const writer = createCfactoryWriter({ mcpUrl: scope.source.mcp_url, writeKeyFile: scope.source.write_key_file, redactor });
@@ -632,7 +639,13 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
     const names = approverNames ?? (Object.keys(jiraWriteBindings).length
       ? JSON.parse(process.env.RFACTORY_APPROVER_DISPLAY_NAMES || '{}') : {});
     actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind,
-      jiraFor, displayName: email => names?.[email] });
+      jiraFor, mayViewJira(item, email) {
+        try {
+          if (item.meeting_id === null) return true; // explicitly created outside a workspace
+          const meetingId = item.meeting_id ?? record.meetingForNote(item.set_id);
+          return !!meetingId && !!email && meetings?.get(meetingId)?.projectId === item.project_id && mayUseMeeting(item.project_id, email);
+        } catch { return false; }
+      }, displayName: email => names?.[email] });
     await actions.recover();
     if (scope.investigations_enabled) {
       investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
@@ -652,7 +665,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
         redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
     }
     notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, meetings,
-      mayUseMeeting: (id, email) => roles.has(email, 'member') && scope.projects?.allow.some((p) => p.id === id) && meetingMember(scope, id, email) });
+      mayUseMeeting });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
   return { actions, shares, investigations, notes, record };

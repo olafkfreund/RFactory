@@ -791,3 +791,23 @@ test('Jira write credentials reject aliases, copied tokens, malformed pairs and 
   write.token_file = path.dirname(writerFile);
   assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
 });
+
+for (const reuse of ['alias', 'token']) test('legacy GitHub credential reuse via ' + reuse, t => {
+  const { f, write, token, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-github';
+  if (reuse === 'alias') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, token, { mode: 0o600 });
+  f.scope.lookups_enabled = reuse === 'token';
+  f.scope.source.github_read = { owner: 'org', repo: 'repo', token_file: file };
+  assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+});
+
+for (const reuse of ['account', 'file', 'token']) test('two Jira projects cannot share a write ' + reuse, t => {
+  const { f, read, write, token, email, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-second';
+  if (reuse === 'file') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, (reuse === 'account' ? email.toUpperCase() : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: read, jira_write: { ...write, project: 'XYZ', token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});

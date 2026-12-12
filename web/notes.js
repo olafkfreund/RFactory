@@ -211,7 +211,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     let result;
     try {
       result = what === 'jira' ? await actions.submitJira(operation, found, lower(email), {
-        generation: set.generation, projectId, setId, current: () => running === set && set.intake && set.notes.includes(found),
+        generation: set.generation, projectId, setId, meetingId: set.meetingId, current: () => running === set && set.intake && set.notes.includes(found),
       }) : await actions.submit(action, lower(email), { generation: set.generation,
         snapshotKeys: new Set(card_key ? [card_key] : []), evidence: what === 'close', confirm, quiet: what === 'card' });
     } catch {

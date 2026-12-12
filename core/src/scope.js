@@ -63,7 +63,7 @@ function readPrivateFile(token_file, otherFiles = []) {
       const file = fs.fstatSync(fd);
       if (file.isFile() && (file.mode & 0o7777) === 0o600) {
         if (otherFiles.some((other) => other.dev === file.dev && other.ino === file.ino)) throw new Error();
-        contents = fs.readFileSync(fd, 'utf8');
+        contents = { file, text: fs.readFileSync(fd, 'utf8') };
       }
     } finally { fs.closeSync(fd); }
   } catch { throw new Error('jira-token-file'); }
@@ -72,33 +72,43 @@ function readPrivateFile(token_file, otherFiles = []) {
 }
 
 function readJiraToken(token_file) {
-  const jiraToken = readPrivateFile(token_file).trim();
+  const jiraToken = readPrivateFile(token_file).text.trim();
   if (!/^\S{8,}$/.test(jiraToken)) throw new Error('invalid-jira-token');
   return jiraToken;
 }
 
-function loadJiraWriteBindings(projects, source, key, projectTokens, extras) {
+function loadJiraWriteBindings(projects, source, key, githubToken, projectTokens, extras) {
   const readers = projects.filter((p) => p.jira_read);
   const otherFiles = [source.key_file, source.write_key_file, ...readers.map((p) => p.jira_read.token_file)];
-  const otherTokens = new Set([key, ...projectTokens, readPrivateFile(source.write_key_file).trim()]);
+  const otherTokens = new Set([key, githubToken, ...projectTokens, readPrivateFile(source.write_key_file).text.trim()]);
   if (source.notes_publication_key_file) {
     otherFiles.push(source.notes_publication_key_file);
-    otherTokens.add(readPrivateFile(source.notes_publication_key_file).trim());
+    otherTokens.add(readPrivateFile(source.notes_publication_key_file).text.trim());
   }
   for (const p of readers) {
     otherTokens.add(extras.jiraTokens?.[p.id] ?? readJiraToken(p.jira_read.token_file));
   }
   const identities = otherFiles.map((file) => fs.statSync(file));
+  const githubFile = source.github_read?.token_file;
+  if (typeof githubFile === 'string' && path.isAbsolute(githubFile)) {
+    const stat = fs.statSync(githubFile, { throwIfNoEntry: false });
+    if (stat) identities.push(stat);
+  }
+  const writers = [];
   const bindings = {};
   for (const p of projects) {
     if (!p.jira_write) continue;
     const { token_file, project, issue_type_id, transition_id, destination_status_id } = p.jira_write;
-    const pair = readPrivateFile(token_file, identities).replace(/\r?\n$/, '');
+    const peers = writers.filter(w => w.cloud_id === p.jira_read.cloud_id && w.project !== project);
+    const { file, text } = readPrivateFile(token_file, identities.concat(peers.map(w => w.file)));
+    const pair = text.replace(/\r?\n$/, '');
     const match = /^([^\s:@\x00-\x1f\x7f]+@[^\s:@\x00-\x1f\x7f]+):([^\s:\x00-\x1f\x7f]{8,})$/.exec(pair);
     if (!match) throw new Error('invalid-jira-write-credential');
     const [, email, token] = match;
     if (readers.some((r) => r.jira_read.email.toLowerCase() === email.toLowerCase()) ||
+        peers.some(w => w.email === email.toLowerCase() || w.token === token) ||
         otherTokens.has(token) || otherTokens.has(pair)) throw new Error('jira-write-credential-reuse');
+    writers.push({ cloud_id: p.jira_read.cloud_id, project, file, email: email.toLowerCase(), token });
     bindings[p.id] = { project, cloud_id: p.jira_read.cloud_id, issue_type_id: String(issue_type_id),
       transition_id: String(transition_id), destination_status_id: String(destination_status_id), email, token };
     projectTokens.push(pair, token, Buffer.from(pair).toString('base64'));
@@ -295,7 +305,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       }
     }
     if (scope.writes_enabled && scope.projects?.allow.some((p) => p.jira_write)) {
-      loadJiraWriteBindings(scope.projects.allow, source, key, projectTokens, extras);
+      loadJiraWriteBindings(scope.projects.allow, source, key, githubToken, projectTokens, extras);
     }
   } else if (scope.source?.kind === 'jira') {
     validateJira(scope.source, [scope.source.project], scope.mapping);

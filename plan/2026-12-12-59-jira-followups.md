@@ -89,6 +89,8 @@ Remove the Jira write binding and revoke the write account’s API token. Restor
 
 ## Deviations
 
+- Step 2 uses a one-shot Node stream for the Jira POST body with Fetch duplex mode. Undici cannot replay this body on HTTP 421. A loopback HTTP test counts POSTs received by the server.
+
 - Step 3 (Codex): the proxy gives only a trusted email, so approver display names for the Jira line come from a server-owned `RFACTORY_APPROVER_DISPLAY_NAMES` JSON map keyed by lowercase email. A missing or unsafe name blocks the Jira approval (fail closed). Step 4/5 docs must cover the variable.
 
 ## Evidence

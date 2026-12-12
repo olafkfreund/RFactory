@@ -18,7 +18,8 @@ const adf = { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [
   { type: 'text', text: 'Approved in RFactory by Jane Smith' }] }] };
 function fixture(replies, timeoutMs = 1000) {
   const calls = [];
-  const writer = createJiraWriter({ binding, credentials, timeoutMs, fetch(url, options) {
+  const writer = createJiraWriter({ binding, credentials, timeoutMs, async fetch(url, options) {
+    if (options.body) options = { ...options, body: await new Response(options.body).text() };
     calls.push({ url, ...options });
     const reply = replies.shift();
     if (typeof reply === 'function') return reply();
@@ -30,7 +31,7 @@ function fixture(replies, timeoutMs = 1000) {
 
 test('authorised create and transition send exactly their reviewed mutations', async () => {
   const { writer, calls } = fixture([json(permissions), json({ key: 'RFT-1', id: '123' }, 201),
-    json(issue), json(transitions), new Response(null, { status: 204 })]);
+    json(issue), json(transitions), json(issue), new Response(null, { status: 204 })]);
   for (const [op, proposal] of [['create', create], ['transition', transition]]) {
     const result = await writer.apply(op, proposal, context);
     assert.deepEqual(result, { outcome: 'done', key: 'RFT-1', id: '123' });
@@ -38,13 +39,14 @@ test('authorised create and transition send exactly their reviewed mutations', a
   const base = 'https://api.atlassian.com/ex/jira/' + binding.cloud_id + '/rest/api/3/';
   assert.deepEqual(calls.map(c => [c.method, c.url.origin + c.url.pathname]), [
     ['GET', base + 'mypermissions'], ['POST', base + 'issue'], ['GET', base + 'issue/123'],
-    ['GET', base + 'issue/123/transitions'], ['POST', base + 'issue/123/transitions'],
+    ['GET', base + 'issue/123/transitions'],
+    ['GET', base + 'issue/123'], ['POST', base + 'issue/123/transitions'],
   ]);
   assert.deepEqual(Object.fromEntries(calls[0].url.searchParams),
     { projectKey: 'RFT', permissions: 'BROWSE_PROJECTS,CREATE_ISSUES' });
   assert.deepEqual(JSON.parse(calls[1].body), { fields: { project: { key: 'RFT' }, issuetype: { id: '10' },
     summary: create.summary, description: adf } });
-  assert.deepEqual(JSON.parse(calls[4].body), { transition: { id: '31' }, update: { comment: [{ add: { body: adf } }] } });
+  assert.deepEqual(JSON.parse(calls[5].body), { transition: { id: '31' }, update: { comment: [{ add: { body: adf } }] } });
   for (const c of calls) {
     assert.equal(c.redirect, 'error');
     assert.equal(c.headers.Authorization, 'Basic ' + Buffer.from(credentials.email + ':' + credentials.token).toString('base64'));
@@ -98,7 +100,7 @@ test('rejects invalid or mismatched proposal fields and missing authority', asyn
 
 test('checks live authorisation immediately after preflight for each operation', async () => {
   for (const [op, proposal, replies] of [
-    ['create', create, [json(permissions)]], ['transition', transition, [json(issue), json(transitions)]],
+    ['create', create, [json(permissions)]], ['transition', transition, [json(issue), json(transitions), json(issue)]],
   ]) {
     const count = replies.length;
     const { writer, calls } = fixture(replies);
@@ -129,4 +131,33 @@ test('expired preflight cannot resume and dispatch after its timeout', async () 
   finish(json(permissions));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.map(c => c.method), ['GET']);
+});
+
+test('HTTP 421 results in one POST at the server', async t => {
+  let posts = 0;
+  const server = require('node:http').createServer((req, res) => {
+    req.resume();
+    if (req.method === 'GET') return res.end(JSON.stringify(permissions));
+    posts++;
+    res.writeHead(421).end('misdirected');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const writer = createJiraWriter({ binding, credentials, fetch: (url, options) =>
+    fetch('http://127.0.0.1:' + server.address().port + url.pathname, options) });
+  assert.deepEqual(await writer.apply('create', create, context), { outcome: 'uncertain' });
+  await new Promise(resolve => setTimeout(resolve, 50)); // a replay can reach the server after fetch rejects
+  assert.equal(posts, 1);
+});
+
+test('a project change during transition lookup prevents dispatch', async () => {
+  let project = 'RFT', posts = 0;
+  const writer = createJiraWriter({ binding, credentials, fetch(url, options) {
+    if (options.method === 'POST') { posts++; return new Response(null, { status: 204 }); }
+    if (url.pathname.endsWith('/transitions')) { project = 'RFX'; return json(transitions); }
+    return json({ ...issue, fields: { ...issue.fields, project: { key: project } } });
+  } });
+  const result = await writer.apply('transition', transition, context);
+  assert.equal(posts, 0);
+  assert.deepEqual(result, { outcome: 'failed' });
 });

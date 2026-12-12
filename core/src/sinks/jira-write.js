@@ -1,5 +1,6 @@
 'use strict';
 
+const { Readable } = require('node:stream');
 const { boundedJson } = require('../sources/github-read.js');
 
 const numericId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
@@ -38,7 +39,9 @@ function createJiraWriter({ binding, credentials, fetch = globalThis.fetch, time
       if (body) {
         options.method = 'POST';
         options.headers = { ...headers, 'Content-Type': 'application/json' };
-        options.body = JSON.stringify(body);
+        // A stream has no replayable source when Undici handles HTTP 421.
+        options.body = Readable.from([Buffer.from(JSON.stringify(body))]);
+        options.duplex = 'half';
         if (isLive() !== true) throw new Error('jira-inactive');
         sent = true;
       }
@@ -65,15 +68,19 @@ function createJiraWriter({ binding, credentials, fetch = globalThis.fetch, time
         if (!numericId(issue_id) || typeof key !== 'string' || !issueKey.test(key) || !numericId(status_id) ||
             typeof updated !== 'string' || !Number.isFinite(Date.parse(updated)) ||
             proposal.transition_id !== transition_id || proposal.destination_status_id !== destination_status_id) return failed();
-        const issue = await get('issue/' + issue_id, { fields: 'project,status,updated' });
-        if (issue?.id !== issue_id || issue.key !== key || issue.fields?.project?.key !== project ||
-            issue.fields.status?.id !== status_id || issue.fields.updated !== updated) return failed();
+        async function issueMatches() {
+          const issue = await get('issue/' + issue_id, { fields: 'project,status,updated' });
+          return issue?.id === issue_id && issue.key === key && issue.fields?.project?.key === project &&
+            issue.fields.status?.id === status_id && issue.fields.updated === updated;
+        }
+        if (!await issueMatches()) return failed();
         path = 'issue/' + issue_id + '/transitions';
         const reply = await get(path);
         if (!Array.isArray(reply?.transitions)) return failed();
         const matches = reply.transitions.filter(t => t?.id === transition_id);
         if (matches.length !== 1 || matches[0].to?.id !== destination_status_id ||
             matches[0].isAvailable === false) return failed();
+        if (!await issueMatches()) return failed();
         body = { transition: { id: transition_id }, update: { comment: [{ add: { body: adf } }] } };
       } else return failed();
 
