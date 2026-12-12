@@ -740,18 +740,56 @@ test('all stops before GitHub when acknowledged CFactory deletes had no effect',
   assert.equal(h.ghCalls.filter(c => c.args[0] === 'repo').length, 0);
 });
 
-test('dry-run, pre-check and GitHub-only output hide embedded credential shapes', async () => {
-  const world = makeWorld();
-  const embedded = 'prefix' + ALT_WRITE_KEY;
-  world.cfactory.cards[0].card_key = embedded;
-  const t = await setupCli(world);
-  const h = makeHarness(world);
-  const dry = await runCli(applyArgs(t).slice(0, 4), { HOME: '/nonexistent' }, h);
-  const pre = await runCli(applyArgs(t), t.env, makeHarness(world, { branchName: () => embedded }));
-  const github = await runCli(applyArgs(t, '--phase', 'github'), t.env, h);
-  assert.deepEqual([dry.code, pre.code, github.code], [0, 1, 1]);
-  for (const r of [dry, pre, github]) assert.ok(r.lines.some(line => line.includes('prefix[redacted]')));
-  for (const r of [dry, pre, github]) assert.doesNotMatch(r.lines.join('\n'), /acw_AltWriteKey/);
+test('planning refuses lossy mutation identifiers before any output or write', async t => {
+  const marker = 'prefix[redacted]';
+  const secret = 'prefix' + ALT_WRITE_KEY;
+  const cases = [
+    ['card key colliding with a kept card', null],
+    ['card key requiring redaction', s => { s.cards[0].card_key = secret; s.actions[0] = 'delete card ' + secret; }],
+    ['card key with surrounding whitespace', s => { s.cards[0].card_key = ' E2E-10 '; s.actions[0] = 'delete card  E2E-10 '; }],
+    ['numeric entry ID', s => { s.entry.id = '10'; }],
+    ['ordinary project ID', s => { s.project.id = marker; }],
+    ['entry AIFactory ID', s => { s.entry.aifactory_project_id = marker; }],
+    ['carried AIFactory ID', (s, r) => {
+      s.entry = null;
+      s.project = null;
+      s.aifactory_project_id = marker;
+      r.holds.releases.push({ github: s.key, kind: 'unpaired', by: 'owner', link: COMMENT,
+        node_id: s.github.node_id, aifactory_project_id: marker });
+      s.actions = [s.actions[0], 'unregister aifactory project ' + marker, s.actions.at(-1)];
+    }],
+    ['repository full name', s => { s.github.full_name = marker + '/' + s.github.full_name.split('/')[1]; }],
+    ['repository node ID', s => { s.github.node_id = marker; }],
+    ['node ID requiring redaction', s => { s.github.node_id = secret; }],
+    ['tombstone base', s => { s.github.full_name += marker; }],
+  ];
+  for (const [kind, change] of cases) await t.test(kind, async () => {
+    const world = makeWorld();
+    if (!change) {
+      world.cfactory.cards[0].card_key = secret;
+      world.cfactory.cards.push({ ...world.cfactory.cards[0], repository_id: 1, card_key: marker });
+    }
+    const cli = await setupCli(world);
+    const s = cli.approved.sets.find(set => set.entry.id === 10);
+    if (change) {
+      change(s, cli.approved);
+      cli.approved.hash = hashOf(cli.approved);
+      cli.put('list.json', cli.approved);
+    } else {
+      assert.equal(s.cards[0].card_key, marker);
+      assert.ok(cli.approved.kept.cards.includes(marker));
+    }
+    const h = makeHarness(world);
+    const args = applyArgs(cli);
+    for (const argv of [args, args.slice(0, 4), [...args, '--phase', 'github'], [...args, '--phase', 'cfactory']]) {
+      const result = await runCli(argv, cli.env, h);
+      assert.equal(h.writeCalls.length, 0);
+      assert.deepEqual(result, { code: 4, lines: ['error: invalid-plan'] });
+      assert.equal(h.events.length, 0);
+      assert.equal(h.ghCalls.length, 0);
+    }
+    if (!change) assert.ok(world.cfactory.cards.some(c => c.repository_id === 1 && c.card_key === marker));
+  });
 });
 
 test('canary handoff binds the surviving repository and manual ID into the next approval', async () => {

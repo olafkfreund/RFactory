@@ -33,6 +33,17 @@ const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fail = (code) => { throw new Error(code); };
 
+// Inventory hashes the redacted record. Only unchanged, lossless identifiers can select a live resource.
+const identifierRedactor = makeRedactor([]);
+function requireRawIdentifier(value, type = 'string') {
+  if (type === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0) fail('invalid-plan');
+    return;
+  }
+  if (typeof value !== 'string' || !value || value !== value.trim() ||
+      value.includes('[redacted]') || identifierRedactor.logSafe(value) !== value) fail('invalid-plan');
+}
+
 function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
   if (!object(approved) || approved.version !== 1 || !Array.isArray(approved.sets) || !Array.isArray(approved.kept?.projects) ||
       !Number.isInteger(approved.default_repository_id) ||
@@ -55,17 +66,27 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
     if (!Array.isArray(rows) || !rows.every(c => object(c) && typeof c.card_key === 'string') ||
         !Array.isArray(reasons) || (github !== null && typeof github?.full_name !== 'string') ||
         (entry !== null && typeof entry?.project !== 'string')) fail('invalid-plan');
+    requireRawIdentifier(setKey);
+    for (const row of rows) requireRawIdentifier(row.card_key);
+    if (entry) {
+      requireRawIdentifier(entry.id, 'number');
+      requireRawIdentifier(entry.project);
+      if (entry.aifactory_project_id != null) requireRawIdentifier(entry.aifactory_project_id);
+    }
+    if (project != null) requireRawIdentifier(project.id);
+    if (carriedProject != null) requireRawIdentifier(carriedProject);
+    if (github) {
+      requireRawIdentifier(github.full_name);
+      requireRawIdentifier(github.node_id);
+    }
     if (!setKeyPattern.test(setKey) || reasons.length || (github && !setKeyPattern.test(github.full_name.toLowerCase())) ||
         (entry && (protectedEntries.has(entry.id) || entry.is_default || protectedProjects.has(entry.aifactory_project_id))) ||
         (project && (protectedProjects.has(project.id) || project.repository_ids?.some(id => protectedEntries.has(id)))) ||
         rows.some(c => /^FCT-/i.test(c.card_key) || (c.repository_id != null && protectedEntries.has(c.repository_id)))) fail('protected-target');
-    if ((github && (github.full_name.toLowerCase() !== setKey || typeof github.node_id !== 'string' || !github.node_id)) ||
-        (entry && (!Number.isSafeInteger(entry.id) || entry.id <= 0 || entry.project.toLowerCase() !== setKey)) ||
+    if ((github && github.full_name.toLowerCase() !== setKey) ||
+        (entry && entry.project.toLowerCase() !== setKey) ||
         (!github && state === 'archive')) fail('invalid-plan');
 
-    const projectId = project?.id ?? carriedProject;
-    if (projectId != null && (typeof projectId !== 'string' || !projectId.trim() ||
-        projectId.includes('[redacted]'))) fail('invalid-plan');
     if (entry ? project?.id !== (entry.aifactory_project_id ?? `repo:${entry.id}`) : project != null) fail('invalid-plan');
     const release = approved.holds?.releases?.find(line => line.kind === 'unpaired' && line.node_id &&
       line.github?.toLowerCase() === setKey);
@@ -73,7 +94,6 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
 
     const expected = [];
     for (const cardKey of rows.map(c => c.card_key).sort(order)) {
-      if (!cardKey.trim()) fail('invalid-plan');
       expected.push(`delete card ${cardKey}`);
       cards.push({ kind: 'cfactory_delete_card', setKey, cardKey });
     }
@@ -88,7 +108,11 @@ function buildRemovalPlan(approved, { only = null, phase = 'all' } = {}) {
       manual.push({ kind: 'manual_aifactory_unregister', setKey, projectId: manualProject });
     }
     if (github) {
-      if (state === 'remove' && (github.archived || github.full_name.split('/')[1].length > GITHUB_NAME_LIMIT)) fail('invalid-plan');
+      if (state === 'remove') {
+        const name = github.full_name.split('/')[1];
+        if (github.archived || name.length > GITHUB_NAME_LIMIT) fail('invalid-plan');
+        requireRawIdentifier(tombstoneBase(name));
+      }
       const verb = state === 'archive' ? 'archive' : 'delete';
       expected.push(`${verb} repository ${github.full_name}`);
       repos.push({ kind: `github_${verb}_repo`, setKey, fullName: github.full_name, nodeId: github.node_id });
@@ -265,6 +289,12 @@ async function verifyGithubRepo(spawn, fullName, nodeId, timeoutMs) {
   return repo;
 }
 
+const TOMBSTONE_MARKER = '-rfx-del-';
+const TOMBSTONE_RANDOM_BYTES = 16;
+function tombstoneBase(name) {
+  return name.slice(0, GITHUB_NAME_LIMIT - TOMBSTONE_MARKER.length - 2 * TOMBSTONE_RANDOM_BYTES);
+}
+
 async function applyGithubStep(spawn, step, timeoutMs) {
   const { fullName, nodeId } = step;
   if (!setKeyPattern.test(fullName.toLowerCase())) fail('internal');
@@ -281,8 +311,7 @@ async function applyGithubStep(spawn, step, timeoutMs) {
     return;
   }
   const [owner, name] = fullName.split('/');
-  const suffix = '-rfx-del-' + randomBytes(16).toString('hex');
-  const tombstone = name.slice(0, GITHUB_NAME_LIMIT - suffix.length) + suffix;
+  const tombstone = tombstoneBase(name) + TOMBSTONE_MARKER + randomBytes(TOMBSTONE_RANDOM_BYTES).toString('hex');
   const target = owner + '/' + tombstone;
   const query = 'mutation($id:ID!,$name:String!){updateRepository(input:{repositoryId:$id,name:$name}){repository{id nameWithOwner}}}';
   const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId, '-f', 'name=' + tombstone], timeoutMs);
