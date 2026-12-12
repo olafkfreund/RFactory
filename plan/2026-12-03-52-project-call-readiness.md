@@ -107,20 +107,21 @@ Revert the server, page, affected clients, runbook and tests together to restore
 
 ## Evidence
 
-Pending implementation and verification.
+Lead-run, 2026-12-12.
+
+- 1-2 red: with the changed sources from the approved-plan commit (f7eacf5) and the new tests, the step 1 suites → 30 failed (some hung waiting for controls that never appeared); with fe70108 → 179 passed, 0 failed. `node --test desktop/verify/verify.test.js` → 32 passed.
+- Review fix red: with `core/src/rfactory-client.js` and `web/public/app.js` from fe70108, `node --test core/test/rfactory.test.js web/test/app.test.js` → 4 failed; with 19ef510 → 63 passed, 0 failed.
+- Full on the host: `node --test web/test/*.test.js core/test/*.test.js` → 1093 passed, 1 failed (the known load-timing flake; it passes alone).
+- 3, disposable microVM (`hyprland` template, Node 22.23.0, Chromium from the guest system, the worktree at 19ef510 copied in read-only):
+  - `node --test web/test/app.test.js web/test/server.test.js core/test/rfactory.test.js desktop/verify/verify.test.js` → 183 passed, 0 failed, 0 skipped. The bare guest has no `jq`, which the verify scripts need, so the first run failed 10 `readiness.sh` cases; with `jq` 1.8.2 from the store on `PATH` all pass.
+  - `CHROMIUM_BIN=<chromium> node --test web/test/shell-browser.test.js` → 3 passed, 0 skipped (project-page readiness fixture included).
+  - #80 focused checks (`hearing`, `actions`, `claude-cli`, `call`, web `actions`, `investigations`) → 331 passed, 0 failed, 0 skipped.
+  - `RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=<chromium> node --test bot/test/*.test.js` → 97 passed, 0 skipped.
+- `graphify update .` refreshed `graphify-out/**`.
+- Not checked: a live Meet call against the deployed page; the desktop probe against a real hosted RFactory.
 
 ## Review triage
 
-The Codex plan review and re-check raised nine findings. The draft addresses them in the steps above.
-
-- P1 captions. Step 1 uses labels supported by startup and replay and tests admission with producer seeds alone.
-- P1 foreign call identity. Step 1 asserts scoped status and generic SSE bodies and removes the denied-path poll.
-- P1 generation handshake. Step 1 checks generation before replay and tests replacement between poll and subscribe.
-- P2 reserved slot. Step 1 covers Join disabled during binding, with both running and idle outcomes.
-- P2 share replay order. Step 1 covers both live histories and their identical reload snapshots.
-- P2 live region. Steps 1 and 2 expose the empty region before the first proposal and verify the later text change in place.
-- P2 step dependencies. Step 2 depends on step 1 for its integrated browser check.
-- P1 grant status. Step 1 asserts exact grant response bodies and exposes generation only for matching project-mode reads.
-- P2 desktop cleanup. Step 1 requires the scoped running shape before setting `GEN` and asserts a foreign legacy response sends no DELETE, including during the exit trap.
-
-Implementation diff reviews are pending.
+- Codex diff review, round 1: P1 CLI Leave accepted an identity-free status; P2 slow polls starved confirmation; P2 SSE reconnect storm; P2 early hearing announcement; P2 Leave errors suggested a new link; P2 evidence missing. The five code findings were fixed in 19ef510 (recorded in Deviations); the evidence is above.
+- Codex re-review: no P1 or P2.
+- agy diff review (plan mode): READY. One minor note: with no hearing evidence the in-call fallback says "Checking hearing. Ask someone to speak briefly." even when the mode is unknown. Won't fix: it doesn't claim readiness, and an earlier agy run on the pre-fix diff was cancelled as superseded.
