@@ -310,7 +310,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (!scope.projects || !Array.isArray(list) || list.length < 1 || list.length > 10) throw new Error('invalid-agents');
     for (const a of list) {
       if (!plain(a) || Object.keys(a).sort().join() !== 'key_file,name,projects,scope' ||
-          typeof a.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.name) || a.scope !== 'read' ||
+          typeof a.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.name) || !['read', 'write'].includes(a.scope) ||
           typeof a.key_file !== 'string' || !path.isAbsolute(a.key_file) ||
           !Array.isArray(a.projects) || a.projects.length < 1 || new Set(a.projects).size !== a.projects.length ||
           !a.projects.every((id) => allow.has(id))) throw new Error('invalid-agents');

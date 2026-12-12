@@ -778,3 +778,50 @@ test('ordinary approval covers planning-only metadata, stopping code and writes 
     assert.equal(f.calls[0][3], undefined);
   }
 });
+
+test('agent proposals use the frozen project and repository view for create and existing cards', async () => {
+  const f = setup();
+  let live = false, views = 0, snapshots = 0;
+  const view = { snapshot() { snapshots++; return { items: [{ id: 'FCT-9' }] }; },
+    getCard: async () => ({ inRepository: true, card: f.card, repositoryId: 7 }) };
+  const propose = (proposal, id = binding.projectId) => f.manager.submitAgent('writer', id, 1, proposal, frozen => {
+    assert.equal(frozen, binding); views++; return view;
+  });
+  await f.manager.startCall(1, { binding, grantCtx: { isLive: () => live } });
+  assert.equal((await propose(create)).status, 409);
+  live = true;
+  assert.equal((await propose(create, 'other-project-same-repositories')).status, 409);
+  assert.equal(views, 0);
+  assert.equal((await propose(create)).status, 400);
+  for (const repository_id of [7, 2]) {
+    const response = await propose({ action: 'create_card', args: { title: 'Create', repository_id } });
+    assert.equal(response.status, repository_id === 2 ? 202 : 400);
+  }
+  assert.equal((await propose({ action: 'plan_card', args: { card_key: '../bad' } })).status, 400);
+  assert.equal(snapshots, 0);
+  for (const card_key of ['missing', 'FCT-9']) {
+    assert.equal((await propose({ action: 'plan_card', args: { card_key } })).status, 400);
+  }
+  assert.equal(f.entries.length, 1);
+});
+
+for (const phase of ['snapshot', 'getCard', 'append']) {
+  test('call replacement during agent ' + phase + ' prevents publication', async () => {
+    const entered = deferred(), release = deferred();
+    async function hold(at) { if (at === phase) { entered.resolve(); await release.promise; } }
+    const f = setup({ append: async row => { if (row.state === 'proposed') await hold('append'); } });
+    const view = { async snapshot() { await hold('snapshot'); return { items: [{ id: 'FCT-9' }] }; },
+      async getCard() { await hold('getCard'); return { inRepository: true, repositoryId: 1, card: f.card }; } };
+    const target = { binding, grantCtx: { isLive: () => true } };
+    await f.manager.startCall(1, target);
+    const result = f.manager.submitAgent('writer', binding.projectId, 1, move, () => view);
+    await entered.promise;
+    await f.manager.startCall(2, target);
+    release.resolve();
+    assert.equal((await result).status, 409);
+    assert.deepEqual(f.manager.list(true).pending, []);
+    assert.ok(!f.events.some(event => event.type === 'action-pending'));
+    assert.deepEqual(f.entries.map(row => row.state), phase === 'append' ? ['proposed', 'expired'] : []);
+    assert.deepEqual(f.calls, []);
+  });
+}

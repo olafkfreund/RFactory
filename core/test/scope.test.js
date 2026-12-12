@@ -529,6 +529,24 @@ test('projects.allow: 1 to 50 unique project ids, nothing else', () => {
   } finally { f.cleanup(); }
 });
 
+test('MCP write key scope is accepted', () => {
+  const f = fixture();
+  try {
+    const dir = path.dirname(f.keyFile);
+    const agentKey = 'rfk_' + 'w'.repeat(32);
+    const keyFile = path.join(dir, 'writer');
+    fs.writeFileSync(keyFile, agentKey, { mode: 0o600 });
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.agents = [{ name: 'writer', scope: 'write', key_file: keyFile, projects: ['repo:2'] }];
+    const file = path.join(dir, 'scope.json');
+    fs.writeFileSync(file, JSON.stringify(f.scope));
+    const secrets = [], extras = {};
+    loadScope(file, { RFACTORY_AGENTS: 'on' }, secrets, extras);
+    assert.deepEqual(extras.agents, [{ name: 'writer', scope: 'write', projects: ['repo:2'], key: agentKey }]);
+    assert.ok(secrets.includes(agentKey));
+  } finally { f.cleanup(); }
+});
+
 test('agents: C1 rules, switch and output', () => {
   const f = fixture();
   try {
@@ -564,7 +582,7 @@ test('agents: C1 rules, switch and output', () => {
     fails([{ name: 'x', scope: 'read', key_file: keyPath('x'), projects: ['repo:2'], extra: 1 }].map(({ extra, ...o }) => { delete o.projects; return o; }), 'invalid-agents');
     for (const name of ['', 'A', 'a_b', 'a'.repeat(33), 5]) fails([entry({ name })], 'invalid-agents');
     fails([entry(), entry()], 'invalid-agents');
-    fails([entry({ scope: 'write' })], 'invalid-agents');
+    fails([entry({ scope: 'admin' })], 'invalid-agents');
     for (const projects of [[], 'repo:2', ['repo:9'], ['repo:2', 'repo:2']]) fails([entry({ projects })], 'invalid-agents');
     fails([entry({ key_file: 'relative' })], 'invalid-agents');
     fails([entry({ key_file: keyPath('loose', agentKey, 0o644) })], 'agent-key-file-mode');

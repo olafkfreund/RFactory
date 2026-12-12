@@ -1,11 +1,13 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
+const { hasAllowedFields, validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
 const { deriveEffects, describe, cardWriteNeedsElevation } = require('@rfactory/core/src/actions/effects.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
+const { CARD_KEY } = require('./reads.js');
 
 const LIMIT = 10;
+const UNSAFE_DISPLAY = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
 const PENDING_LIMIT = 5;
 const LIFETIME = 10 * 60 * 1000;
 const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
@@ -76,7 +78,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   }
 
   function withinLifetime(entry) {
-    return generation === entry.generation && now() < Date.parse(entry.payload.expires_at);
+    return generation === entry.generation && now() < Date.parse(entry.payload.expires_at) &&
+      (!entry.agentLive || entry.agentLive());
   }
 
   function live(entry) {
@@ -115,14 +118,35 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       defaultRepositoryOnly: false });
   }
 
+  async function submitAgent(name, project, callGeneration, proposal, viewOf) {
+    const target = callTarget;
+    const agentLive = () => callGeneration !== undefined && generation === callGeneration &&
+      target?.binding?.projectId === project && target.grantCtx?.isLive() === true;
+    if (!agentLive()) return reply(409, 'The call has ended.');
+    if (!hasAllowedFields(proposal, target.binding.repositories)) return reply(400, "I can't do that.");
+    if (Object.values(proposal.args).flat().some(value => typeof value === 'string' && UNSAFE_DISPLAY.test(value)))
+      return reply(400, 'Invalid display character.');
+    const view = viewOf(target.binding);
+    let snapshotKeys;
+    if (proposal.action !== 'create_card') {
+      const key = proposal.args.card_key;
+      if (typeof key !== 'string' || !CARD_KEY.test(key)) return reply(400, 'Invalid card key.');
+      const snapshot = await view.snapshot();
+      if (!agentLive()) return reply(409, 'The call has ended.');
+      snapshotKeys = new Set(snapshot.items.map(item => item.id));
+    }
+    return submit(proposal, 'MCP: ' + name, { generation: callGeneration, snapshotKeys, view, agentLive,
+      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), defaultRepositoryOnly: false });
+  }
+
   async function submit(proposal, speaker, {
-    generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true,
+    generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true, view, agentLive, origin,
   } = {}) {
     if (!enabled || !scope.writes_enabled) return reply(403, 'Changes are turned off here.');
     if (generation === undefined) return reply(409, 'There is no call right now.');
     if (callGeneration === undefined || callGeneration !== generation) return reply(409, 'The call has ended.');
     const target = callTarget;
-    const source = target?.view || readSource;
+    const source = view || target?.view || readSource;
     let repositories = target?.binding?.repositories;
     if (defaultRepositoryOnly) repositories = repositories?.filter((repo) => repo.id === scope.source.repository_id);
     const checked = validate(proposal, { scope, snapshotKeys, redactor, repositories });
@@ -135,7 +159,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       const projectId = target?.binding?.projectId ?? target?.projectId;
       const item = safe({ id: randomUUID(), action, args, card_key,
         effects: { startsWork: false, stages: [], github: false, text: 'Refused: needs branch-write elevation.' },
-        proposed_by: String(speaker || 'Unknown'), proposed_at: new Date(now()).toISOString(),
+        ...(origin && { origin }), proposed_by: String(speaker || 'Unknown'), proposed_at: new Date(now()).toISOString(),
         state: 'refused', reason, detail: NEEDS_ELEVATION, ...(projectId ? { project_id: projectId } : {}) });
       await publishDenial(item, callGeneration);
       return reply(403, NEEDS_ELEVATION, item);
@@ -150,6 +174,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     let repositoryId = args.repository_id;
     if (card_key) {
       const found = await source.getCard(card_key);
+      if (agentLive && !agentLive()) return reply(409, 'The call has ended.');
       if (requiresElevation) {
         const result = checkElevation(grantCtx, grantId);
         if (!result.ok) return refuseElevation(result.reason);
@@ -166,6 +191,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
     const effects = deriveEffects(action, args, before);
+    const repositoryPath = repositories?.find((repo) => repo.id === repositoryId).path;
+    if (agentLive && (UNSAFE_DISPLAY.test(effects.text) || UNSAFE_DISPLAY.test(repositoryPath)))
+      return reply(400, 'Invalid display character.');
     if (scope?.elevated_builds_enabled === true && cardWriteNeedsElevation(action, args, effects)) {
       const result = checkElevation(grantCtx);
       if (!result.ok) return refuseElevation(result.reason);
@@ -178,13 +206,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const payload = Object.freeze({ id: randomUUID(), action, ...(requiresElevation ? { grant_id: grantId } : {}), args: Object.freeze(safeArgs),
       effects: Object.freeze(structuredClone(effects)), card_key, card_updated_at: before?.updated_at || null,
       ...(repositories ? { project_id: target.binding.projectId, repository_id: repositoryId,
-        repository_path: repositories.find((repo) => repo.id === repositoryId).path } : {}),
-      proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
+        repository_path: repositoryPath } : {}),
+      ...(origin && { origin }), proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
       ...(proof ? { evidence: Object.freeze({ ...proof, stages: Object.freeze(proof.stages.map((stage) => Object.freeze(stage))) }) } : {}),
       expires_at: new Date(now() + LIFETIME).toISOString() });
     return enqueue(payload, callGeneration, { ...(requiresElevation ? { requiresElevation, grantCtx } : {}),
       ...(!repositories && target?.projectId ? { project_id: target.projectId } : {}),
-      quiet, view: source, binding: target?.binding });
+      agentLive, quiet, view: source, binding: target?.binding });
   }
 
   function jiraProject(projectId) {
@@ -240,8 +268,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   async function enqueue(payload, callGeneration, context) {
     for (const entry of [...pending.values()]) if (!live(entry)) await expire(entry);
-    if (callGeneration !== generation) return reply(409, 'The call has ended.');
+    if (callGeneration !== generation || (context.agentLive && !context.agentLive())) return reply(409, 'The call has ended.');
     if (pending.size >= PENDING_LIMIT) return reply(409, 'There are already five actions waiting for approval.');
+    if (context.agentLive && [...pending.values()].filter(entry => entry.agentLive).length >= 2)
+      return reply(409, 'Two agent actions are waiting for approval.');
     if (context.current && !context.current()) return reply(409, 'The note has changed.');
     const hash = hashPayload(payload);
     const entry = { payload, hash, state: 'recording', generation: callGeneration, budget, ...context };
@@ -250,6 +280,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     try { await record.append({ ...payload, hash, state: 'proposed', ...(entry.project_id ? { project_id: entry.project_id } : {}) }); }
     catch { pending.delete(payload.id); return reply(500, 'The action could not be recorded.'); }
     entry.state = 'pending';
+    if (entry.agentLive && !withinLifetime(entry)) { await expire(entry); return reply(409, 'The call has ended.'); }
     if (elevationLost(entry)) {
       await expire(entry, { detail: NEEDS_ELEVATION });
       return reply(403, NEEDS_ELEVATION);
@@ -270,8 +301,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       item.id === id && item.hash === hash && item.state === 'expired' && item.detail === NEEDS_ELEVATION))
       return reply(403, NEEDS_ELEVATION);
     if (!entry || typeof hash !== 'string' || preview(entry, email).hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
-    const checkBeforeSend = entry.requiresElevation ? () => checkElevation(entry.grantCtx, entry.payload.grant_id) : undefined;
+    const checkBeforeSend = entry.agentLive || entry.requiresElevation ? () => {
+      if (entry.agentLive && !withinLifetime(entry)) return { ok: false, reason: 'action-expired' };
+      return entry.requiresElevation ? checkElevation(entry.grantCtx, entry.payload.grant_id) : { ok: true };
+    } : undefined;
     const approvalGrant = checkBeforeSend?.();
+    if (approvalGrant?.reason === 'action-expired') { await expire(entry); return reply(409, 'This action has expired.'); }
     if (approvalGrant && !approvalGrant.ok) {
       await expire(entry, { reason: approvalGrant.reason, detail: NEEDS_ELEVATION });
       return reply(403, NEEDS_ELEVATION);
@@ -356,8 +391,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             canonical(deriveEffects(entry.payload.action, entry.payload.args, before)) !== canonical(entry.payload.effects)) state = 'refused';
       }
       const dispatchGrant = checkBeforeSend?.();
-      if (dispatchGrant && !dispatchGrant.ok) return await refuseElevation(dispatchGrant.reason);
+      if (dispatchGrant?.reason === 'action-expired') state = 'expired';
+      else if (dispatchGrant && !dispatchGrant.ok) return await refuseElevation(dispatchGrant.reason);
       if (!state && !withinLifetime(entry)) state = 'expired';
+      let result;
+      if (!state) {
+        try { result = await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
+        catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
+        if (checkBeforeSend && result?.outcome === 'refused') {
+          if (result.reason !== 'action-expired') return await refuseElevation(result.reason);
+          state = 'expired';
+        }
+      }
       if (state) {
         entry.budget.used -= reserved;
         await finish(entry, state, { approved_by: base.approved_by });
@@ -366,10 +411,6 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         emit('action-result', { generation: entry.generation, text: result.text }, entry.generation);
         return result;
       }
-      let result;
-      try { result = await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
-      catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
-      if (checkBeforeSend && result?.outcome === 'refused') return await refuseElevation(result.reason);
       state = FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
       const item = await finish(entry, state, { approved_by: base.approved_by, detail: safe(result?.detail || ''), card: safe(result?.card || null) });
@@ -437,7 +478,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     recovered = true;
   }
 
-  return { request, submit, submitJira, visible, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  return { request, submit, submitAgent, submitJira, visible, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }
 

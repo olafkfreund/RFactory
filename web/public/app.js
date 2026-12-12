@@ -489,7 +489,9 @@ function renderAction(doc, a, store, now) {
   li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args: a.args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
-  li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by} (display name, not verified)`, 'evidence'));
+  const proposer = a.origin?.kind === 'mcp' ? `Proposed by agent key ${a.origin.key_name}`
+    : `Proposed by ${a.proposed_by} (display name, not verified)`;
+  li.appendChild(el(doc, 'div', proposer, 'evidence'));
   if (a.state === 'pending') {
     const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
     li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
