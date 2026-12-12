@@ -500,3 +500,32 @@ for (const registered of [true, false]) {
     }
   });
 }
+
+for (const [name, credential] of Object.entries({
+  github: 'ghp_' + 'G'.repeat(36),
+  aws: 'AKIA' + 'A'.repeat(16),
+  bearer: 'Bearer ' + 'b'.repeat(24),
+  jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJmaXh0dXJlIn0', 'SyntheticSignature'].join('.'),
+})) test('model and log redact the full ' + name + ' credential after a Linear PAT', () => {
+  const r = makeRedactor([]);
+  const lines = ['lin_api_' + 'L'.repeat(32), credential];
+  for (const redact of [r.toModel, r.logSafe]) assert.match(redact(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+});
+
+for (const [lead, diagnostic] of [['', 'api.linear.app timed out'], ['context '.repeat(5) + 'Authorization: ', 'ERROR']]) {
+  test('joined log scans preserve the diagnostic after a completed Linear key: ' + diagnostic, () => {
+    const lines = [lead + 'lin_', 'api_' + 'a'.repeat(40), diagnostic, 'password=fixture'];
+    assert.deepEqual(makeRedactor([]).logSafeWindow(lines),
+      [lead + '[redacted]', '[redacted]', diagnostic, 'password=[redacted]']);
+  });
+}
+
+test('joined credential scans resume after a completed Linear key', () => {
+  const r = makeRedactor([]);
+  const context = 'context '.repeat(6);
+  const next = ['g'.repeat(16), 'h'.repeat(16), 'j'.repeat(16)].join('.');
+  const lines = ['lin_', 'api_' + 'L'.repeat(40), context + next.slice(0, 18), next.slice(18),
+    context + 'Authoriza', 'tion: fixture-value'];
+  assert.deepEqual(r.logSafeWindow(lines), ['[redacted]', '[redacted]', context + '[redacted]', '[redacted]',
+    context + 'Authoriza', 'tion: [redacted]']);
+});

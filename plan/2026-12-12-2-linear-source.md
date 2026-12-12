@@ -113,6 +113,8 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 
 - Re-review found that overlapping wrapped Linear PAT matches could expose the second key and could consume subsequent diagnostic lines. Step 1 now scans every Linear prefix, uses the exact registered key length when available and bounds unregistered matches across line breaks to the 40-character body. Regression tests exercise adjacent keys and diagnostic preservation in both model text and log windows.
 
+- Re-review found that sequential replacements could expose a named credential after a Linear key. Model and log text now merge matches from the original input before rendering, including overlapping JWT-shaped text in a Linear input. Generic hex and base64 scans remain in log windows. Joined JWT and authorization scans now stop at completed Linear key boundaries and resume independently after them.
+
 ## Evidence
 
 Pending implementation.

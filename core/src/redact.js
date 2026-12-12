@@ -22,7 +22,7 @@ const PWD_QUERIES = [
   /((?:%3f|%26)pwd%3d)(?:(?!%26)[^&#\s"<>])+/gi, // an invite nested in an encoded redirect parameter
 ];
 const KEY_VALUE_WINDOW = /(authorization|x-api-key|api[_-]?key|token|password)([ \t]*(?:\r?\n[ \t]*)?[:=][ \t]*|[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?)(?=\S)/gi;
-const BEARER = /bearer\s+[A-Za-z0-9._~+\/=-]{16,}/gi;
+const BEARER = /bearer\s+([A-Za-z0-9._~+\/=-]{16,})/gi;
 const BEARER_WINDOW = /bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*)[A-Za-z0-9._~+\/=-]{16,}/gi;
 const AWS_WINDOW = /\b(?:AKIA|ASIA)(?:[0-9A-Z][ \t]*(?:\r?\n[ \t]*)?){15}[0-9A-Z]\b/g;
 const HEX_WINDOW = /\b[A-Fa-f0-9]{40,}\b/g;
@@ -96,20 +96,16 @@ const LEGACY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const LEGACY_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
 
 // main's /BEGIN…PRIVATE KEY-----[\s\S]*?-----END…PRIVATE KEY-----/g, without rescanning to the end per BEGIN
-function redactLegacyPem(text) {
-  let result = '';
-  let cursor = 0;
+function* legacyPemSpans(text) {
   let begin;
   LEGACY_BEGIN.lastIndex = 0;
   while ((begin = LEGACY_BEGIN.exec(text)) !== null) {
     LEGACY_END.lastIndex = begin.index + begin[0].length;
     const end = LEGACY_END.exec(text);
     if (!end) break; // no END after this BEGIN means none after a later one either
-    result += text.slice(cursor, begin.index) + '[redacted]';
-    cursor = end.index + end[0].length;
-    LEGACY_BEGIN.lastIndex = cursor;
+    LEGACY_BEGIN.lastIndex = end.index + end[0].length;
+    yield [begin.index, LEGACY_BEGIN.lastIndex];
   }
-  return result + text.slice(cursor);
 }
 
 // main's /\b[\w-]+\.[\w-]+\.[\w-]+\b/ (kept when 40+), as consecutive dot-separated triples of one run; only runs with a dot are visited.
@@ -230,33 +226,32 @@ function makeRedactor(secrets) {
   }
 
   function redactString(input) {
-    let result = input;
-    const spans = Array.from(pwdSpans(input), ({ value }) => value);
-    for (const span of linearSpans(input)) spans.push(span);
-    if (input.includes('\n')) {
-      for (const match of input.matchAll(WRAPPED_GITLAB)) spans.push([match.index, match.index + match[0].length]);
+    const spans = [...linearSpans(input)];
+    // In mixed Linear text, recognize the entire dotted token even if its prefix overlaps.
+    if (spans.length) for (const span of jwtSpans(input, true)) spans.push(span);
+    for (const span of legacyPemSpans(input)) spans.push(span);
+    for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
+    for (const { value } of pwdSpans(input)) spans.push(value);
+    for (const match of input.matchAll(KEY_VALUE)) {
+      const end = match.index + match[0].length;
+      spans.push([end - match[3].length, end]);
     }
-    for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
-      spans.push([match.index, match.index + match[0].length]);
+    for (const pattern of [...PATTERNS, WRAPPED_GITLAB, /(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g]) {
+      for (const match of input.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
     }
-    if (spans.length) {
-      // Match all against the original string so an overlap cannot hide part of either credential.
-      for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
-      let cursor = 0;
-      result = '';
-      for (const [start, end] of mergeSpans(spans)) {
-        result += input.slice(cursor, start) + '[redacted]';
-        cursor = end;
-      }
-      result += input.slice(cursor);
-    } else {
-      for (const secret of values) result = result.split(secret).join('[redacted]');
+    const credentialStarts = new Set(spans.map(([start]) => start));
+    for (const match of input.matchAll(BEARER)) {
+      const end = match.index + match[0].length;
+      const body = end - match[1].length;
+      // Keep the scheme when the token itself already has a credential span.
+      spans.push([credentialStarts.has(body) ? body : match.index, end]);
     }
-    for (const pattern of PATTERNS) result = result.replace(pattern, '[redacted]');
-    result = redactLegacyPem(result);
-    // bearer first: otherwise "authorization: Bearer <tok>" redacts only the word "Bearer" (plan D7)
-    result = result.replace(BEARER, '[redacted]');
-    return result.replace(KEY_VALUE, (_, key, separator) => `${key}${separator}[redacted]`);
+    let result = '', cursor = 0;
+    for (const [start, end] of mergeSpans(spans)) {
+      result += input.slice(cursor, start) + '[redacted]';
+      cursor = end;
+    }
+    return result + input.slice(cursor);
   }
 
   function toModel(value) {
@@ -420,18 +415,34 @@ function makeRedactor(secrets) {
         bearerRun = end;
         if (end - at >= 16 && crosses(found.index, end)) addJoined(found.index, end);
       }
-      for (const [start, end] of jwtSpans(joined, true)) if (crosses(start, end)) addJoined(start, end);
-      const newlines = [];
-      for (let at = joined.indexOf('\n'); at >= 0; at = joined.indexOf('\n', at + 1)) newlines.push(at);
-      // a quoted value may not cross a join or a kept break; the whole match must cross a join (so a split key counts)
-      const quoteLimit = (start) => Math.min(after(joinPoints, start), after(newlines, start));
-      for (const found of keyValueSpans(joined, quoteLimit)) if (crosses(...found.match)) addJoined(...found.value);
-      // a key split by a join starts at most 12 characters before it ('authorization' is 13); the pass above can
-      // miss it when an earlier value ran over that join and swallowed the key's first part
-      for (const point of joinPoints) {
-        for (let at = Math.max(0, point - 12); at < point; at++) {
-          const found = keyValueAt(joined, at, quoteLimit);
-          if (found && crosses(...found.match)) addJoined(...found.value);
+      // JWT and authorization scanners may only combine fragments on the same side of a complete PAT.
+      let from = 0;
+      let nextJoin = 0;
+      for (const stop of [...patBoundaries, joined.length]) {
+        const firstJoin = nextJoin;
+        while (nextJoin < joinPoints.length && joinPoints[nextJoin] < stop) nextJoin++;
+        if (nextJoin > firstJoin) {
+          const points = joinPoints.slice(firstJoin, nextJoin).map(point => point - from);
+          scanValues(joined.slice(from, stop), from, points);
+        }
+        if (joinPoints[nextJoin] === stop) nextJoin++;
+        from = stop;
+      }
+
+      function scanValues(text, offset, points) {
+        const crossesJoin = ([start, end]) => after(points, start) < end;
+        const addValue = ([start, end]) => addJoined(offset + start, offset + end);
+        for (const span of jwtSpans(text, true)) if (crossesJoin(span)) addValue(span);
+        const newlines = [];
+        for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) newlines.push(at);
+        const quoteLimit = start => Math.min(after(points, start), after(newlines, start));
+        const addMatch = found => {
+          if (found && crossesJoin(found.match)) addValue(found.value);
+        };
+        for (const found of keyValueSpans(text, quoteLimit)) addMatch(found);
+        // A prior value may swallow the beginning of a split authorization keyword.
+        for (const point of points) {
+          for (let i = Math.max(0, point - 12); i < point; i++) addMatch(keyValueAt(text, i, quoteLimit));
         }
       }
     }
