@@ -2958,15 +2958,15 @@
     "semantic_hash": ""
   },
   "core/bin/e2e-inventory.js": {
-    "mtime": 1797071878.2605674,
-    "seen": 1797071995.1059768,
-    "ast_hash": "1e5443106dce3364486305a43a6d9b24",
+    "mtime": 1797073415.2889864,
+    "seen": 1797073584.9491599,
+    "ast_hash": "e50c20b5492ecc7b3004a474137e641e",
     "semantic_hash": ""
   },
   "core/test/e2e-inventory.test.js": {
-    "mtime": 1797055878.317239,
-    "seen": 1797056894.7078998,
-    "ast_hash": "1c88f74ab1de89a48f1ddabaa01df56d",
+    "mtime": 1797073266.21131,
+    "seen": 1797073584.949279,
+    "ast_hash": "d21f8683c59a3c04f601bdaeab691ee3",
     "semantic_hash": ""
   },
   "intent/2026-11-27-60-e2e-repo-cleanup.md": {
@@ -3558,21 +3558,21 @@
     "semantic_hash": ""
   },
   "core/test/e2e-remove.test.js": {
-    "mtime": 1797072907.864464,
-    "seen": 1797072997.5234506,
-    "ast_hash": "9b95a776b0e97182db865b390bb9f323",
+    "mtime": 1797073336.4241416,
+    "seen": 1797073584.949282,
+    "ast_hash": "30b3007c93447645777a8aba417c3ec6",
     "semantic_hash": ""
   },
   "core/tools/e2e-remove.js": {
-    "mtime": 1797072883.7803464,
-    "seen": 1797072997.5235136,
-    "ast_hash": "8f69fbcb95680d7256004e3231485c48",
+    "mtime": 1797073361.7965631,
+    "seen": 1797073584.9493473,
+    "ast_hash": "e476b83c5efc013d216f6fd808520fa0",
     "semantic_hash": ""
   },
   "docs/e2e-removal-runbook.md": {
-    "mtime": 1797058236.2590613,
-    "seen": 1797071723.5975025,
-    "ast_hash": "7539d7df352671f6964e4cfee4cbc78a",
+    "mtime": 1797073415.2892494,
+    "seen": 1797073584.9501562,
+    "ast_hash": "7dbf7ba21028a02e8480912969b3fcea",
     "semantic_hash": ""
   },
   "intent/2026-12-12-60-removal-runbook.md": {
@@ -3582,9 +3582,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-60-removal-runbook.md": {
-    "mtime": 1797072986.270709,
-    "seen": 1797072997.524762,
-    "ast_hash": "491c69a18be668bc56cb2dcc3373d675",
+    "mtime": 1797073572.9192452,
+    "seen": 1797073584.9503717,
+    "ast_hash": "275cf0865352f015033638e501942ccb",
     "semantic_hash": ""
   },
   "spec/2026-12-12-60-removal-runbook.md": {
