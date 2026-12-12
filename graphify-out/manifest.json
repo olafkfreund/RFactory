@@ -2958,9 +2958,9 @@
     "semantic_hash": ""
   },
   "core/bin/e2e-inventory.js": {
-    "mtime": 1797057858.232632,
-    "seen": 1797071723.5965087,
-    "ast_hash": "d7ab8caf781f5159447228cf59731378",
+    "mtime": 1797071878.2605674,
+    "seen": 1797071995.1059768,
+    "ast_hash": "1e5443106dce3364486305a43a6d9b24",
     "semantic_hash": ""
   },
   "core/test/e2e-inventory.test.js": {
@@ -3558,15 +3558,15 @@
     "semantic_hash": ""
   },
   "core/test/e2e-remove.test.js": {
-    "mtime": 1797058247.0866635,
-    "seen": 1797071723.5966318,
-    "ast_hash": "041c7291d50ca4023f9e559aca2c8a8d",
+    "mtime": 1797071911.712586,
+    "seen": 1797071995.1060941,
+    "ast_hash": "3287fb443c759eb8b297f468e75a0953",
     "semantic_hash": ""
   },
   "core/tools/e2e-remove.js": {
-    "mtime": 1797058259.3753097,
-    "seen": 1797071723.596708,
-    "ast_hash": "40fd255836578e2eae9257241bdadda3",
+    "mtime": 1797071878.2607934,
+    "seen": 1797071995.106158,
+    "ast_hash": "6d2ba898fee4e1e18d0abf1899544727",
     "semantic_hash": ""
   },
   "docs/e2e-removal-runbook.md": {
@@ -3582,9 +3582,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-60-removal-runbook.md": {
-    "mtime": 1797071712.3284276,
-    "seen": 1797071723.597727,
-    "ast_hash": "7ee83f60cdb9903a2267a601c721377c",
+    "mtime": 1797071983.9407537,
+    "seen": 1797071995.107095,
+    "ast_hash": "a7ccfb6674ead92fdc220c8582659aa4",
     "semantic_hash": ""
   },
   "spec/2026-12-12-60-removal-runbook.md": {
