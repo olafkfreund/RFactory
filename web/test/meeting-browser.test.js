@@ -74,7 +74,7 @@ function fixture(dir) {
     return child;
   };
   const call = createCallManager({ source, brain, redactor, notes, record, scope, meetings, spawn,
-    tts: { voice: 'fixture', say: async (text) => Buffer.from(text) }, quietMs: 10 });
+    tts: { voice: 'fixture', say: async (text) => ({ wav: Buffer.from(text), voice: 'fixture' }) }, quietMs: 10 });
   const server = createApp({ source, scope, meetings, notes, redactor, roles, call });
   return { server, meetings, record, call, messages, seenTurns, worker: () => worker };
 }

@@ -47,6 +47,17 @@ function validGitlabProject(project) {
     segments.every((segment) => name(segment) && !/\.(git|atom)$/.test(segment));
 }
 
+function validateLocalGit(source, mapping) {
+  if (!plain(source) || source.kind !== 'local-git' || mapping !== undefined ||
+      Object.keys(source).some(key => !['kind', 'repo_path', 'active_days'].includes(key))) throw new Error('invalid-scope');
+  const { repo_path, active_days } = source;
+  if (typeof repo_path !== 'string' || !path.isAbsolute(repo_path) || path.resolve(repo_path) !== repo_path ||
+      repo_path === path.parse(repo_path).root || repo_path.includes(path.delimiter) || /\p{Cc}/u.test(repo_path) ||
+      (Object.hasOwn(source, 'active_days') && !(Number.isSafeInteger(active_days) && active_days >= 1 && active_days <= 365))) {
+    throw new Error('invalid-scope');
+  }
+}
+
 function validateGitlab(source, mapping) {
   const { project, token_file, status_label_prefix } = source;
   if (!plain(source) || Object.keys(source).some((key) => !['kind', 'project', 'token_file', 'status_label_prefix'].includes(key)) ||
@@ -170,8 +181,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const text = fs.readFileSync(file, 'utf8');
   if (makeRedactor([]).toModel(text) !== text) throw new Error('scope-credential');
   const scope = JSON.parse(text);
-  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab'].includes(scope.source?.kind)) throw new Error('invalid-scope');
-  if (['jira', 'gitlab'].includes(scope.source?.kind) &&
+  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-scope');
+  if (['jira', 'gitlab', 'local-git'].includes(scope.source?.kind) &&
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
   }
@@ -210,7 +221,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const budget = scope.lookup_budget_usd;
   if (scope.lookups_enabled === true && Object.hasOwn(scope, 'lookup_budget_usd') && !(typeof budget === 'number' && budget >= 0.1 && budget <= 20)) throw new Error('lookup-budget');
   if (Object.hasOwn(scope, 'meeting_workspaces')) {
-    if (scope.source?.kind === 'gitlab') throw new Error('invalid-meeting-workspaces');
+    if (['gitlab', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-meeting-workspaces');
     const config = scope.meeting_workspaces;
     const projectIds = new Set((Array.isArray(scope.projects?.allow) ? scope.projects.allow : []).map((project) => project?.id));
     const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -368,6 +379,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (scope.writes_enabled && scope.projects?.allow.some((p) => p.jira_write)) {
       loadJiraWriteBindings(scope, env, key, githubToken, projectTokens, extras);
     }
+  } else if (scope.source?.kind === 'local-git') {
+    validateLocalGit(scope.source, scope.mapping);
   } else if (scope.source?.kind === 'gitlab') {
     validateGitlab(scope.source, scope.mapping);
     gitlabToken = readGitlabToken(scope.source.token_file);
@@ -403,4 +416,4 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   return scope;
 }
 
-module.exports = { loadScope, validGitlabProject, resolveListen, projectProviders, CLAUDE };
+module.exports = { loadScope, validateLocalGit, validGitlabProject, resolveListen, projectProviders, CLAUDE };

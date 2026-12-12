@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { hasAllowedFields, validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
-const { deriveEffects, describe } = require('@rfactory/core/src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation } = require('@rfactory/core/src/actions/effects.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
 
@@ -153,7 +153,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (!checked.ok) return reply(400, checked.reason);
     const { action, args } = checked.payload;
     const card_key = args.card_key || null;
-    const requiresElevation = scope?.elevated_builds_enabled === true && ELEVATED_ACTIONS.has(action);
+    let requiresElevation = scope?.elevated_builds_enabled === true && ELEVATED_ACTIONS.has(action);
     const grantCtx = target?.grantCtx;
     const refuseElevation = async (reason) => {
       const projectId = target?.binding?.projectId ?? target?.projectId;
@@ -194,6 +194,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const repositoryPath = repositories?.find((repo) => repo.id === repositoryId).path;
     if (agentLive && (UNSAFE_DISPLAY.test(effects.text) || UNSAFE_DISPLAY.test(repositoryPath)))
       return reply(400, 'Invalid display character.');
+    if (scope?.elevated_builds_enabled === true && cardWriteNeedsElevation(action, args, effects)) {
+      const result = checkElevation(grantCtx);
+      if (!result.ok) return refuseElevation(result.reason);
+      requiresElevation = true;
+      grantId = result.grant.grant_id;
+    }
     const proposed_at = new Date(now()).toISOString();
     const safeArgs = structuredClone(args);
     if (safeArgs.acceptance_criteria) Object.freeze(safeArgs.acceptance_criteria);

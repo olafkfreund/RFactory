@@ -115,7 +115,7 @@ test('Factory review data stays out of standup, call, brain record and shared bo
   };
   const call = createCallManager({ source, brain, redactor, clock, quietMs: 0,
     spawn: () => child, botCmd: ['fake-bot'],
-    tts: { voice: 'stub', say: async (text) => { spoken.push(text); return Buffer.from(text); } } });
+    tts: { voice: 'stub', say: async (text) => { spoken.push(text); return { wav: Buffer.from(text), voice: 'stub' }; } } });
   call.subscribe((event) => events.push(event));
   await call.start('link');
   t.after(async () => { const stopping = call.stop(); child.emit('close', 0); await stopping; });
