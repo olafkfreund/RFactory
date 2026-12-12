@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1797082693.3169954,
-    "seen": 1797082733.128773,
-    "ast_hash": "c9a2aae3d494fd9bd933a0da449a359a",
+    "mtime": 1797083802.783075,
+    "seen": 1797083846.4956357,
+    "ast_hash": "f34557115d01a475d89ca64cad7e8ad4",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797082673.0482557,
-    "seen": 1797082733.128819,
-    "ast_hash": "ed138cc187584da4457e7bea2383785d",
+    "mtime": 1797083802.7834027,
+    "seen": 1797083846.495687,
+    "ast_hash": "6a6be49c52ae847e7691bb357d7ab528",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -168,8 +168,8 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1797082628.1310897,
-    "seen": 1797082733.1288378,
+    "mtime": 1797082628.0,
+    "seen": 1797083846.4957054,
     "ast_hash": "f705454bfd5b4510523d5d8c943e62f0",
     "semantic_hash": ""
   },
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1797082673.0487077,
-    "seen": 1797082733.1288657,
-    "ast_hash": "2afbd8dcebce41540ceaedaf69fc29f2",
+    "mtime": 1797083787.3451197,
+    "seen": 1797083846.4957325,
+    "ast_hash": "decf0d9e37d5f32eb02eb56e1cabdd60",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -870,9 +870,9 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1797080451.650702,
-    "seen": 1797080558.62727,
-    "ast_hash": "6cb4cbbe1c605bd205d8716c33bb5676",
+    "mtime": 1797083787.3471196,
+    "seen": 1797083846.4962437,
+    "ast_hash": "9676f0d2acd18cf2e240b2349abf3b88",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
@@ -3768,9 +3768,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-28-card-descriptions.md": {
-    "mtime": 1797082718.9939013,
-    "seen": 1797082733.1300485,
-    "ast_hash": "c3436081533df3fe919fde896228fc35",
+    "mtime": 1797083833.379186,
+    "seen": 1797083846.497041,
+    "ast_hash": "70674938f5125eaddc6e980a5b266c0a",
     "semantic_hash": ""
   },
   "spec/2026-12-12-28-card-descriptions.md": {

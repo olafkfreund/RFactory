@@ -26,7 +26,8 @@ function previewableText(value, redactor) {
     !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
     redactor.toModel(value) === value && redactor.logSafe(value) === value &&
     redactor.logSafeWindow(value) === value && !redactor.containsNormalisedSecret(value) &&
-    (!value.includes('\n') || redactor.logSafeWindow(value, { minWrapWidth: 0 }) === value);
+    (!value.includes('\n') || [value.replaceAll('\n', ''), value.replace(/\n[ \t]*/g, '')]
+      .every(joined => redactor.toModel(joined) === joined));
 }
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {

@@ -80,6 +80,8 @@ CFactory can resume an attempt using its previously pinned repository, even if t
 
 The whitespace review replaces the two line-join checks for configured secrets. The redactor compares preview text with each configured secret in two forms, with every whitespace run collapsed to one space and with all whitespace removed. The same comparison covers the separately registered CFactory writer key. Both prior and proposed descriptions retain their exact text for approval. The existing pattern checks also cover short dictated lines, including wrapped bearer tokens. This extends step 1 to `core/src/redact.js`.
 
+The follow-up review restored the joined `toModel` check for recognisable credential patterns across short lines and blank lines. The generic Base64 heuristic keeps its normal log-window wrap width so separate short headings remain eligible for preview. Compact configured secrets must still contain at least eight characters after whitespace removal. Shorter compact forms retain exact and word-separated matching.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
@@ -92,6 +94,9 @@ The whitespace review replaces the two line-join checks for configured secrets. 
 - 1 red: `node --test --test-name-pattern='^normalised description:' core/test/actions.test.js core/test/cfactory-write.test.js` → 5 failed, 3 passed on 60cbbd3 before production edits.
 - 1 red: `node --test --test-name-pattern='still refuses recognisable tokens' core/test/actions.test.js` → 1 failed before restoring short-line bearer detection.
 - 1: `node --test core/test/actions.test.js core/test/redact.test.js core/test/cfactory-write.test.js core/test/cfactory.test.js core/test/claude-cli.test.js web/test/actions.test.js web/test/actions-record.test.js web/test/app.test.js web/test/call.test.js web/test/server.test.js` → 491 passed, 0 failed.
+- 1 red: `node --test --test-name-pattern='^preview regression:' core/test/actions.test.js web/test/actions.test.js` → all 4 regressions failed on c7b9138 before production edits and passed after the fix.
+- 1: `node --test core/test/actions.test.js core/test/redact.test.js core/test/cfactory-write.test.js web/test/actions.test.js web/test/actions-record.test.js` → 164 passed, 0 failed.
+- 1: `npm --prefix core test` → full core suite, 520 passed, 0 failed.
 - O1: core/test/cfactory-write.test.js
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js

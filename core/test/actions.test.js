@@ -222,3 +222,21 @@ test('normalised description: both text and configured secret are normalised, in
 test('description preview still refuses recognisable tokens split across short lines without a configured secret', () => {
   assert.equal(previewableText('Bearer abcdefgh\nijklmnop', makeRedactor([])), false);
 });
+
+test('preview regression: recognisable credentials across a blank line are refused', () => {
+  const redactor = makeRedactor([]);
+  for (const text of ['Bearer abcdefgh\n\nijklmnop', 'cfk_abcdefgh\n\n  ijklmnop',
+    'ghp_' + 'x'.repeat(18) + '\n\n' + 'y'.repeat(18)])
+    assert.equal(previewableText(text, redactor), false);
+});
+
+test('preview regression: ordinary headings on short lines are accepted', () => {
+  assert.equal(previewableText('Subsystems\nAuthentication\nConfiguration\nMonitoring', makeRedactor([])), true);
+});
+
+test('preview regression: short compact secrets match only exact and word-separated forms', () => {
+  const redactor = makeRedactor(['a      b']);
+  for (const text of ['a      b', 'a b', 'a\nb']) assert.equal(previewableText(text, redactor), false);
+  assert.equal(previewableText('Implement database caching', redactor), true);
+  assert.equal(previewableText('abcdefgh', makeRedactor(['abcd efgh'])), false);
+});

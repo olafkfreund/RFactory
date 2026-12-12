@@ -896,3 +896,12 @@ for (const action of ['create_card', 'update_card']) {
     assert.deepEqual(sent, [proposed.args]);
   });
 }
+
+test('preview regression: existing card descriptions with short headings can be updated', async () => {
+  const f = await descriptionFixture();
+  f.card.description = 'Subsystems\nAuthentication\nConfiguration\nMonitoring';
+  const action = await proposal(f);
+  assert.equal(action.prior_description, f.card.description);
+  assert.equal((await approve(f, action)).status, 200);
+  assert.equal(f.calls.length, 1);
+});
