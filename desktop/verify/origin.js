@@ -30,14 +30,11 @@ function useDirectLoopbackTransport(url) {
   const local = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '[::1]'
     || (isIPv4(hostname) && hostname.startsWith('127.')) || /^\[::ffff:7f[0-9a-f]{2}:/.test(hostname);
   if (!local) return;
-  const proxyFlag = /(?:^|\s)--use[-_]env[-_]proxy(?:=\S*)?(?=\s|$)/;
-  const options = (process.env.NODE_OPTIONS || '').replace(/["\\]/g, '');
-  if (process.env.NODE_USE_ENV_PROXY !== '1' && !process.execArgv.some(arg => proxyFlag.test(arg)) && !proxyFlag.test(options)) return;
+  // Node can enable env proxies by flag, variable or config file; don't detect which, always go direct.
   const { setGlobalProxyFromEnv } = require('node:http');
-  if (typeof setGlobalProxyFromEnv !== 'function') {
-    throw Object.assign(new Error('loopback connection refused in env-proxy mode'), { exitCode: 2 });
-  }
-  setGlobalProxyFromEnv({ ...process.env, no_proxy: '*', NO_PROXY: '*' });
+  if (typeof setGlobalProxyFromEnv === 'function') return setGlobalProxyFromEnv({ ...process.env, no_proxy: '*', NO_PROXY: '*' });
+  const proxied = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'].some(name => process.env[name] || process.env[name.toLowerCase()]);
+  if (proxied) throw Object.assign(new Error('loopback connection refused in env-proxy mode'), { exitCode: 2 });
 }
 
 function parseCookies(cookieHeader, url) {

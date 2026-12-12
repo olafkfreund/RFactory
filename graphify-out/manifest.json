@@ -756,9 +756,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/verify.test.js": {
-    "mtime": 1797075783.9599032,
-    "seen": 1797075862.0209968,
-    "ast_hash": "a1d4fd6acfd48c03759853dd4c1e2347",
+    "mtime": 1797076973.0591533,
+    "seen": 1797077037.8431675,
+    "ast_hash": "0d9f469e34fbdccb56ebf2e23cc572f6",
     "semantic_hash": ""
   },
   "spike/hello-call.js": {
@@ -3558,9 +3558,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/origin.js": {
-    "mtime": 1797075732.1380606,
-    "seen": 1797075862.0209737,
-    "ast_hash": "d56374ea1c0d02d94adf9fbc9b421953",
+    "mtime": 1797076906.559256,
+    "seen": 1797077037.843145,
+    "ast_hash": "ec032ed948a5dc9b05782010cdf32c74",
     "semantic_hash": ""
   },
   "desktop/verify/signin.sh": {
@@ -3576,9 +3576,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-103-verify-signin.md": {
-    "mtime": 1797075170.0520627,
-    "seen": 1797075862.0217986,
-    "ast_hash": "c4b5e9409ccadde98a16c47c81c4acf3",
+    "mtime": 1797077026.8372626,
+    "seen": 1797077037.8439734,
+    "ast_hash": "7c9e514bde6730172530208852f3dff6",
     "semantic_hash": ""
   },
   "spec/2026-12-12-103-verify-signin.md": {

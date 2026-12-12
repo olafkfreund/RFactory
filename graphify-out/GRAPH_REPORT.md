@@ -1,7 +1,7 @@
 # Graph Report - 103-verify-signin  (2026-12-12)
 
 ## Corpus Check
-- 424 files · ~704,807 words
+- 424 files · ~705,014 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f4c7f441`
+- Built from commit: `bd966d4c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1587,6 +1587,6 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08901515151515152 - nodes in this community are weakly interconnected._
 - **Why does `Steps` connect `Steps` to `createCallManager`, `RFB`, `core/test/notes.test.js`, `rfactory-standup.js`, `running`, `reads.js`, `server.js`, `makeRedactor`, `Spec: the bot hears the call itself (its own speech-to-text)`, `createInvestigationManager`, `Steps`, `allowlist.js`, `running`, `review.js`, `Steps`, `loadScope`, `web/test/actions.test.js`, `failure`, `investigations.js`, `refuseKeyEnv`, `Plan: an MCP server for agents, slice A: read RFactory with a read key`?**
-  _High betweenness centrality (0.062) - this node is a cross-community bridge._
+  _High betweenness centrality (0.061) - this node is a cross-community bridge._
 - **Should `rfb.js` be split into smaller, more focused modules?**
   _Cohesion score 0.06207482993197279 - nodes in this community are weakly interconnected._

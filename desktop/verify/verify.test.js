@@ -752,6 +752,12 @@ for (const client of ['callevents', 'liveview']) {
       modes.push({ flags: ['--use-env-proxy'] }, { env: { NODE_OPTIONS: '--use-env-proxy' } });
     }
     const dir = fixtureDir(t);
+    // Proxying can also come from a config file, which leaves no flag or variable to detect.
+    const config = path.join(dir, 'node.config.json');
+    fs.writeFileSync(config, JSON.stringify({ nodeOptions: { 'use-env-proxy': true } }));
+    if (require('node:child_process').spawnSync(process.execPath, ['--experimental-config-file=' + config, '-e', '']).status === 0) {
+      modes.push({ flags: ['--experimental-config-file=' + config] }, {});
+    }
     const noDispatcher = path.join(dir, 'no-dispatcher.js');
     fs.writeFileSync(noDispatcher, "require('node:http').setGlobalProxyFromEnv = undefined;");
     const env = { HTTP_PROXY: 'http://127.0.0.1:' + proxy.address().port, HOME: dir,
@@ -771,7 +777,9 @@ for (const client of ['callevents', 'liveview']) {
       assert.equal(proxied, 0);
       assert.equal(received, 0);
       assert.equal(refused.status, 2);
-      assert.equal(refused.err.trim(), 'loopback connection refused in env-proxy mode');
+      // Node prints its own ExperimentalWarning for the config-file flag; compare only our output.
+      const ours = refused.err.split('\n').filter(line => line && !/^\((?:node:\d+|Use `node)/.test(line));
+      assert.deepEqual(ours, ['loopback connection refused in env-proxy mode']);
     }
   });
 }
