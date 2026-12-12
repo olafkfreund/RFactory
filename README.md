@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub web standup without Factory. | partly shipped (standalone S1, roles, and web-github) | `web-github` has yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub and GitLab web standups without Factory. | partly shipped (standalone S1, roles, web-github, and web-gitlab) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -126,6 +126,39 @@ Status rules (first match wins):
 `mapping.status` lets an admin override specific status names; Jira's `done` category includes statuses such as "Won't do", and flags are read only when `flagged_field` names the field.
 
 In this mode calls, the desktop, shares, lookups, changes, the review panel and links to Jira are off.
+
+### GitLab
+
+RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+
+```json
+{
+  "name": "my-gitlab-project",
+  "source": {
+    "kind": "gitlab",
+    "project": "group/project",
+    "token_file": "/run/rfactory/gitlab-token",
+    "status_label_prefix": "status::"
+  },
+  "mapping": {
+    "labels": {
+      "status::in-progress": "in_progress",
+      "status::blocked": "blocked",
+      "status::done": "done"
+    }
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Start `node web/server.js` with `RFACTORY_SCOPE_FILE` (that file), `RFACTORY_ALLOWED_EMAILS` and `PORT`. The server listens on `127.0.0.1` and trusts the `X-Forwarded-Email` header, so it must sit behind the identity proxy (`deploy/oauth2-proxy.yaml`).
+
+Use a project-scoped `read_api` token (or a dedicated read-only account token) in a file with mode `0600` and never in the environment; renewing it means replacing the file and restarting the server.
+
+State rules (first match wins): mapped labels under `mapping.labels` (unmapped labels starting with `status_label_prefix` or conflicting mapped labels become `unknown`), closed-unmerged merge requests (`unknown`), closed issues or merged merge requests (`done`), exact `blocked` label (`blocked`), failing `head_pipeline` (`failed` or `canceled`) on an open merge request or linked open merge request (`blocked`), open merge request or linked open merge request via `Closes` (`in_progress`), open issue (`left`), and anything else (`unknown`).
+
+In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
 
 ## How the bot hears
 

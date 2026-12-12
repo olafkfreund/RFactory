@@ -3,6 +3,7 @@
 const SECTIONS = ['done', 'in_progress', 'blocked', 'left'];
 const STANDUP_SECTIONS = ['done', 'now', 'missing', 'next', 'issues', 'unknown'];
 const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/;
+const GITLAB_ITEM_URL = /^https:\/\/gitlab\.com\/(?:[\w.-]+\/){2,20}-\/(?:issues|merge_requests)\/\d+$/;
 const STALE_DAYS = 7;
 
 function renderFooter(doc, commit = '') {
@@ -47,7 +48,12 @@ function renderItem(doc, item) {
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', item.id, 'card-key'));
   const title = item.title || '(no title)';
-  if (sourceKinds.get(doc) !== 'jira' && typeof item.url === 'string' && ISSUE_URL.test(item.url)) {
+  const kind = sourceKinds.get(doc);
+  const linkable = typeof item.url === 'string' && (
+    kind === 'gitlab' ? GITLAB_ITEM_URL.test(item.url)
+    : kind !== 'jira' && ISSUE_URL.test(item.url)
+  );
+  if (linkable) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
@@ -159,7 +165,7 @@ function render(doc, data, now = Date.now()) {
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira'): no review, no call, no approval lists
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab'): no review, no call, no approval lists
 const scoped = (doc, url) => (projectIds.has(doc)
   ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
   : url);
@@ -1363,7 +1369,13 @@ function loadPanels(doc) {
 // /p/<slug> names the page's project; the picker lists the others. Without projects (/api/config), the page of before.
 async function openPage(doc, location, config) {
   const loaded = await config;
-  if (loaded?.source === 'github' || loaded?.source === 'jira') {
+  if (!loaded || loaded.error || typeof loaded.projects !== 'boolean') {
+    doc.getElementById('call').hidden = true;
+    doc.getElementById('run').disabled = true;
+    doc.getElementById('age').textContent = 'Could not load page configuration.';
+    return;
+  }
+  if (loaded?.source === 'github' || loaded?.source === 'jira' || loaded?.source === 'gitlab') {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));
@@ -1407,7 +1419,7 @@ async function openPage(doc, location, config) {
 
 if (typeof document !== 'undefined') {
   renderFooter(document);
-  const config = fetch('/api/config').then((res) => res.json()).catch(() => null);
+  const config = fetch('/api/config').then((res) => res.ok ? res.json() : null).catch(() => null);
   config.then((value) => {
     if (!value) return;
     renderFooter(document, value.commit);
