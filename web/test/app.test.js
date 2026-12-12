@@ -1320,6 +1320,13 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   assert.equal(byId['call-meetings'].hidden, true);
 });
 
+test('card share panel names the approved key, project and repository while running', () => {
+  const { doc, byId } = shareShim();
+  handleCall(doc, { type: 'share-updated', share: { id: 's', view: 'card', state: 'running',
+    project: 'Alpha', repository_id: 2, card_key: 'FCT-12' } });
+  assert.match(byId['share-list'].textContent, /CFactory card FCT-12 in Alpha \(repository #2\)/);
+});
+
 test('Jira follow-ups: note controls appear only for opted-in eligible notes, and action previews render exact targets, distinct approvers, member view, and safe results', async (t) => {
   const realFetch = global.fetch;
   t.after(() => { global.fetch = realFetch; });
@@ -1819,4 +1826,38 @@ test('stale Leave explains the changed call and refreshes its generation', async
   await p.click('call-leave');
   assert.match(p.byId['call-error'].textContent, /call changed.*review.*status/i);
   assert.equal(p.streams.at(-1).url, '/api/call/events?project=id-a&generation=8');
+});
+
+test('local Git renders inert branch text and runs only the standup', async t => {
+  const item = { id: 'branch:x', kind: 'branch', title: '<img src=x>', url: 'https://github.com/o/r/issues/1',
+    evidence: ['<script>tip</script>'], state: 'done' };
+  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z',
+    summary: 'Branches: 1 done. No tracker data. Branch activity is inferred.' };
+  const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
+    routes: { '/api/standup': [200, reply] } });
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  await p.click('run');
+  assert.deepEqual(p.requests, [['POST', '/api/standup'], ['POST', '/api/standup']]);
+  assert.equal(p.byId.call.hidden, true);
+  assert.equal(p.streams.length, 0);
+  assert.match(p.byId.age.textContent, /newest branch update/);
+  assert.equal(p.byId['done-count'].textContent, '1');
+  for (const state of ['in_progress', 'left', 'blocked', 'unknown']) assert.equal(p.byId[state + '-count'].textContent, '0');
+  assert.match(p.byId.destination.textContent, /inferred/);
+  assert.equal(p.byId.summary.textContent, reply.summary);
+  assert.match(p.byId.done.textContent, /<img src=x>/);
+  assert.match(p.byId.done.textContent, /<script>tip<\/script>/);
+  assert.ok(!p.byId.done.all().some(n => ['a', 'script', 'img'].includes(n.tag)));
+});
+
+test('local Git shows branch freshness without updates and fixed source errors', async t => {
+  const response = [200, { ...base, items: [], unknown: [] }];
+  const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
+    routes: { '/api/standup': response } });
+  assert.match(p.byId.age.textContent, /no branch updates/);
+  for (const error of ['source-error', 'source-timeout']) {
+    response.splice(0, 2, 502, { error });
+    await p.click('run');
+    assert.equal(p.byId.status.textContent, 'Failed: ' + error);
+  }
 });

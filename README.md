@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub and GitLab web standups without Factory. | partly shipped (standalone S1, roles, web-github, and web-gitlab) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab and local Git web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and local Git) | `web-github` and GitLab standalone have yet to be checked with a live repository or token. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -170,6 +170,27 @@ Use a project-scoped `read_api` token (or a dedicated read-only account token) i
 State rules (first match wins): mapped labels under `mapping.labels` (unmapped labels starting with `status_label_prefix` or conflicting mapped labels become `unknown`), closed-unmerged merge requests (`unknown`), closed issues or merged merge requests (`done`), exact `blocked` label (`blocked`), failing `head_pipeline` (`failed` or `canceled`) on an open merge request or linked open merge request (`blocked`), open merge request or linked open merge request via `Closes` (`in_progress`), open issue (`left`), and anything else (`unknown`).
 
 In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
+
+### Local Git
+
+To infer a standup from one offline clone, select this scope on the web host. The service needs Git 2.45.0 or newer on its trusted `PATH`. Use the canonical absolute path to a full clone owned by the service user.
+
+```json
+{
+  "name": "local-repository",
+  "source": {
+    "kind": "local-git",
+    "repo_path": "/var/lib/rfactory/repos/local-repository",
+    "active_days": 7
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Run `node web/server.js` with `RFACTORY_SCOPE_FILE`, `RFACTORY_ALLOWED_EMAILS` and `PORT` behind the identity proxy. Members can load the page and run a read-only standup. The scope fixes the clone for every request. The server reads it offline without clone credentials. Refresh it separately, keep other writers away, and pause refresh during snapshots. See the [clone requirements in the operator guide](docs/operator-guide.md#local-git-clone).
+
+The page excludes the cached default branch and symbolic aliases. A tip reachable from the default is **done**. Other tips updated within `active_days` (1–365, default 7) are **in progress**, including the exact cutoff. Older tips are **left**, and unusable or future dates are **unknown**. Squashing or cherry-picking alone does not establish ancestry. The summary uses branch activity as inference and has no tracker data.
 
 ## How the bot hears
 

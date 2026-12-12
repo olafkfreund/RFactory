@@ -112,3 +112,53 @@ test('a guest refusal relayed as 200 {ok:false} is a failure, not a delivery', a
   await assert.rejects(d.updateView('s1', board()), /runner-refused: view-data/);
 });
 
+const card = (key = 'FCT-12', title = 'Fix build') => ({
+  project: 'Demo', repository_id: 2, at: '2026-11-19T10:00:00Z',
+  card: { key, title, column: 'in_progress', priority: 2, tier: 'hard', stages: { plan: 'done', code: 'running', test: 'none' } },
+});
+
+test('card view sends view=card on openView and updateView', async () => {
+  const { d, calls } = setup();
+  const initial = card('FCT-12', 'Initial');
+  const next = card('FCT-12', 'Updated');
+  await d.openView('c1', 'manager-nonce', initial, 'card');
+  await d.updateView('c1', next);
+  assert.deepEqual(calls[0], ['view-open', { desktop_id: 'd1', share_id: 'c1', nonce: 'chrome-nonce', view: 'card', data: initial }]);
+  assert.deepEqual(calls[1], ['view-data', { desktop_id: 'd1', share_id: 'c1', view: 'card', data: next }]);
+});
+
+test('mixed-version card opens stop at the rejecting hop before capture', async () => {
+  const { encode, createDecoder } = require('../../desktop/runner/protocol.js');
+  const initial = card();
+  for (const mode of ['old-runner', 'old-guest', 'current']) {
+    const trace = [];
+    const f = setup({ call(route, { desktop_id, ...fields }) {
+      const message = { type: route, ...fields };
+      const legacyRejects = route === 'view-open' && !['board', 'log'].includes(message.view);
+      trace.push(['runner', route, message.view]);
+      if (mode === 'old-runner' && legacyRejects) return { status: 400, body: { error: 'bad-message' } };
+      const wire = encode(message);
+      let reply;
+      createDecoder((decoded) => {
+        trace.push(['guest', decoded.type, decoded.view]);
+        reply = { status: 200, body: { ok: !(mode === 'old-guest' && legacyRejects) } };
+      }, assert.fail).write(wire);
+      return reply;
+    } });
+    const start = async () => {
+      await f.d.openView('c1', 'manager-nonce', initial, 'card');
+      return f.d.startShare('c1');
+    };
+    const open = ['runner', 'view-open', 'card'];
+    const delivered = ['guest', 'view-open', 'card'];
+    if (mode === 'current') {
+      await start();
+      assert.deepEqual(trace, [open, delivered, ['runner', 'share-start', undefined], ['guest', 'share-start', undefined]]);
+    } else {
+      await assert.rejects(start(), /runner-refused: view-open/);
+      assert.deepEqual(trace, mode === 'old-runner' ? [open] : [open, delivered]);
+      assert.deepEqual(f.events, []);
+      assert.equal(f.clock.count(), 0);
+    }
+  }
+});

@@ -62,7 +62,7 @@ function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, 
   process.kill = (pid, signal) => { kills.push([pid, signal]); };
   const manager = create({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), standupData: sourceStandup || (async () => standup) },
     brain: { turn: brainTurn || (async () => ({ text: 'FCT-1 is blocked.' })) },
-    tts: tts || { voice: 'espeak-ng', say: ttsSay || (async (s) => Buffer.from(s)) },
+    tts: tts || { voice: 'espeak-ng', say: async (s) => ({ wav: ttsSay ? await ttsSay(s) : Buffer.from(s), voice: 'espeak-ng' }) },
     maleTts, avatar, random, redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'], desktop, stt, listen, language, sttUrl, sttSecretFile, ...extra });
   manager.subscribe((event) => events.push(event));
   const restore = () => { process.kill = originalKill; };
@@ -296,8 +296,8 @@ test('avatar resolves once per call and the child receives its id only when set'
 });
 
 test('male faces use the male voice; female, absent and missing male voice use default', async () => {
-  const female = { voice: 'female', say: async (s) => Buffer.from(s) };
-  const male = { voice: 'male', say: async (s) => Buffer.from(s) };
+  const female = { voice: 'female', say: async (s) => ({ wav: Buffer.from(s), voice: 'female' }) };
+  const male = { voice: 'male', say: async (s) => ({ wav: Buffer.from(s), voice: 'male' }) };
   for (const [avatar, maleTts, voice] of [
     ['m04', male, 'male'], ['f01', male, 'female'], [undefined, male, 'female'], ['m04', undefined, 'female'],
   ]) {
@@ -734,7 +734,7 @@ test('STT configuration requires exactly 32 hex characters', async (t) => {
 });
 
 test('Piper fallback reports the new voice to current and live subscribers', async () => {
-  const tts = { voice: 'piper:test', say: async (s) => { tts.voice = 'espeak-ng'; return Buffer.from(s); } };
+  const tts = { voice: 'piper:test', say: async (s) => { tts.voice = 'espeak-ng'; return { wav: Buffer.from(s), voice: 'espeak-ng' }; } };
   const f = setup({ tts });
   try {
     await f.manager.start('link');
@@ -1064,7 +1064,7 @@ test('action utterances go to actions.request and the server sentence is spoken;
   try {
     const manager = createCallManager({ actions, desktop: { request: async () => { throw new Error('desktop must not be asked'); } },
       source: { snapshot: async () => ({ items: [] }) },
-      brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => Buffer.from(s) },
+      brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) },
       redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'],
       spawn: () => {
         const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter(); c.stdin.write = (l) => { spoken.push(l); return true; };
@@ -1106,7 +1106,7 @@ test('build status question with writes on falls back to the spoken question ans
     const children = [], spoken = [];
     const manager = createCallManager({ actions, source: { snapshot: async () => ({ items: [{ id: 'FCT-3', title: 'Build', state: 'building' }] }) },
       brain: { turn: async (_snap, opts) => { assert.equal(opts.question, 'build status of FCT-3?'); return { text: 'FCT-3 is building.' }; } },
-      tts: { voice: 'v', say: async (s) => Buffer.from(s) }, redactor: makeRedactor([]), clock, quietMs: 1500,
+      tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) }, redactor: makeRedactor([]), clock, quietMs: 1500,
       spawn: () => { const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter(); c.stdin.write = (line) => { spoken.push(line); return true; };
         c.stdout = new EventEmitter(); c.stdout.setEncoding = () => {}; c.stderr = new EventEmitter(); children.push(c); return c; } });
     await manager.start('link');
@@ -1149,7 +1149,7 @@ async function shareCall({ create = createCallManager, ...opts }) {
   const clock = fakeClock();
   const children = [], spoken = [];
   const manager = create({ ...opts, source: { snapshot: async () => ({ items: [] }) },
-    brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => Buffer.from(s) },
+    brain: { turn: async () => { throw new Error('brain must not be asked'); } }, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) },
     redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'],
     spawn: () => {
       const c = new EventEmitter(); c.pid = 7; c.stdin = new EventEmitter();
@@ -1377,7 +1377,7 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay, tts } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
@@ -1392,7 +1392,7 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira
       return { result: {} };
     },
   };
-  const f = setup({ sourceSnapshot, sourceStandup, ttsSay, brainTurn: async (snap, options) => {
+  const f = setup({ sourceSnapshot, sourceStandup, ttsSay, tts, brainTurn: async (snap, options) => {
     turns.push(options);
     const ctx = options.lookup && contexts.get(options.lookup.token);
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
@@ -1815,19 +1815,135 @@ test('lookups off: no turn context, limits or record, even when the parts are pa
   } finally { await f.end(); }
 });
 
-test('a cue queued before the abort does not play after it', async () => {
+function lookupCueCall({ playback = false } = {}) {
   const synthesis = deferred();
-  let first = true;
-  const f = lookupCall({ ttsSay: async (s) => { if (s === 'One moment.') await synthesis.promise; return Buffer.from(s); },
-    brainTurn: (ctx, options) => (first ? (first = false, untilAborted(ctx, options)) : { text: 'Unknown.', cost: 0 }) });
+  let started = false;
+  const tts = { voice: 'initial', async say(text) {
+    if (text === 'One moment.') {
+      started = true;
+      if (!playback) {
+        await synthesis.promise;
+        tts.voice = 'discarded';
+      }
+    }
+    return { wav: Buffer.from(text), voice: tts.voice };
+  } };
+  const f = lookupCall({ tts, brainTurn: (ctx, options) => ctx === f.contexts.get('token-1')
+    ? untilAborted(ctx, options) : { text: 'Unknown.', cost: 0 } });
+  async function startCue() {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: viewFor('alpha') });
+    await f.heard('1', 'Factory, why is FCT-1 blocked?');
+    f.clock.tick(3000); await settle();
+    assert.ok(started, 'the lookup cue reached synthesis');
+  }
+  return { ...f, synthesis, startCue };
+}
+
+test('a cancelled lookup cue releases the speech queue during synthesis', async () => {
+  for (const fail of [false, true]) {
+    const f = lookupCueCall();
+    try {
+      await f.startCue();
+      await f.heard('2', 'Factory, what is in progress?');
+      assert.deepEqual(f.said(), ['Unknown.']);
+      f.synthesis.resolve(fail ? Promise.reject(new Error('discarded cue')) : undefined);
+      await settle();
+      assert.deepEqual(f.said(), ['Unknown.']);
+      assert.ok(!f.events.some((e) => e.type === 'log' && /(?:speech|tts) failed/.test(e.message)));
+    } finally { await f.end(); }
+  }
+});
+
+test('a cancelled lookup cue already playing waits for its playback acknowledgement', async () => {
+  const f = lookupCueCall({ playback: true });
+  try {
+    await f.startCue();
+    await f.heard('2', 'Factory, what is in progress?');
+    assert.ok(f.events.some((e) => e.type === 'answer' && e.text === 'Unknown.'));
+    assert.deepEqual(f.said(), ['One moment.']);
+    await finishSpeech(f);
+    assert.deepEqual(f.said(), ['One moment.', 'Unknown.']);
+  } finally { await f.end(); }
+});
+
+test('stop and spoken leave discard a cue still synthesizing', async () => {
+  for (const leave of [false, true]) {
+    const f = lookupCueCall();
+    try {
+      await f.startCue();
+      if (leave) {
+        await f.heard('2', 'Factory, leave.');
+        assert.deepEqual(f.said(), ['Leaving now.']);
+        await finishSpeech(f);
+      }
+      if (leave) {
+        await endCall(f);
+        await f.manager.start('link', { binding: bindingFor('Beta', [2]), view: viewFor('beta') });
+      } else {
+        f.manager.stop();
+        await settle();
+        assert.ok(f.messages().some((m) => m.type === 'leave'));
+      }
+      f.synthesis.resolve(); await settle();
+      assert.ok(!f.events.some((e) => e.type === 'voice' && e.voice === 'discarded'));
+      assert.deepEqual(f.said(), leave ? ['Leaving now.'] : []);
+    } finally {
+      await endCall(f);
+      f.restore();
+    }
+  }
+});
+
+test('a discarded cue cannot publish a voice change', async () => {
+  const f = lookupCueCall();
+  try {
+    await f.startCue();
+    await f.heard('2', 'Factory, what is in progress?');
+    const beforeSettlement = f.said();
+    const voices = () => f.events.filter((e) => e.type === 'voice');
+    const before = voices();
+    f.synthesis.resolve(); await settle();
+    assert.deepEqual(voices(), before);
+    assert.equal(f.manager.current().find((e) => e.type === 'voice').voice, 'initial');
+    assert.deepEqual(beforeSettlement, ['Unknown.']);
+  } finally { await f.end(); }
+});
+
+test('a replacement answer keeps its Piper voice when a discarded cue falls back during synthesis', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-call-voice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const voicePath = path.join(dir, 'test.onnx');
+  fs.writeFileSync(voicePath, '');
+  fs.writeFileSync(voicePath + '.json', JSON.stringify({ audio: { sample_rate: 16000 } }));
+  const jobs = new Map();
+  const tts = require('../tts.js').createTts({ voicePath, spawn(bin) {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.stdin.end = (text) => jobs.set(bin + ' ' + text.trim(), child);
+    return child;
+  } });
+  const f = lookupCall({ tts, brainTurn: (ctx, options) => ctx === f.contexts.get('token-1')
+    ? untilAborted(ctx, options) : { text: 'Unknown.', cost: 0 } });
   try {
     await f.manager.start('link');
-    await f.heard('1', 'Factory, why is FCT-1 blocked?'); await settle();
+    await f.heard('1', 'Factory, why is FCT-1 blocked?');
     f.clock.tick(3000); await settle();
+    await f.heard('2', 'Factory, what is in progress?');
+    const answer = jobs.get('piper Unknown.');
+    assert.ok(answer, 'the replacement is rendering in Piper');
+    jobs.get('piper One moment.').emit('close', 1);
+    await settle();
+    jobs.get('espeak-ng One moment.').emit('close', 0);
+    await settle();
+    assert.equal(tts.voice, 'espeak-ng');
     assert.deepEqual(f.said(), []);
-    await f.heard('2', 'Factory, what is in progress?'); await settle();
-    synthesis.resolve(); await settle();
-    assert.deepEqual(f.said(), ['Unknown.']);
+    answer.stdout.emit('data', Buffer.from([1, 0]));
+    answer.emit('close', 0);
+    await settle();
+    assert.equal(f.manager.current().find((e) => e.type === 'voice').voice, 'piper:test');
+    assert.equal(f.said().length, 1);
+    assert.ok(f.said()[0].startsWith('RIFF'));
   } finally { await f.end(); }
 });
 
@@ -2530,6 +2646,131 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   child.close();
   await stopping;
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
+});
+
+async function cardMeeting(t, flag, resolver, desktop) {
+  const { createShareManager } = require('../shares.js');
+  const { createCfactorySource } = require('../../core/src/sources/cfactory.js');
+  const rows = [{ card_key: 'FCT-12', repository_id: 2, status: 'ready', title: 'Fix build', description: 'MEMBER-ONLY' },
+    { card_key: 'FCT-1', repository_id: 2, status: 'done', title: 'NEIGHBOUR' }];
+  const secret = 'cfk_abcdefghijklmnopqrstuvwx';
+  const name = '😀'.repeat(75) + secret + 'tail';
+  const binding = { ...bindingFor(name, [2]), projectId: 'full-project-' + 'a'.repeat(100) };
+  const reads = [], binds = [], sent = [], opened = [], entries = [];
+  const client = { async callTool({ name }) {
+    reads.push(name);
+    const data = name === 'cfactory_list_cards' ? { cards: rows } : { repositories: [{ id: 2, project: 'o/r2' }], default_repository_id: 2 };
+    return { content: [{ text: JSON.stringify(data) }] };
+  } };
+  const redactor = makeRedactor([secret]);
+  const view = createCfactorySource({ client, repositoryId: 2, redactor }).forRepositories([2], { name });
+  if (resolver) view.resolveShareCard = resolver;
+  const clock = fakeClock();
+  const shares = createShareManager({ scope: { shares_enabled: true, ...(flag === undefined ? {} : { card_shares_enabled: flag }) },
+    enabled: true, approvers: { has: () => true }, clock, redactor,
+    record: { append: async (row) => entries.push(row), unfinishedShares: () => [] },
+    rebind: async (id) => { binds.push(id); return binding; } });
+  await shares.recover();
+  const runner = { list: async () => ({ status: 200, body: { desktops: [{ desktop_id: 'd1', nonce: 'chrome', sharing: true }] } }),
+    call: async (route, body) => { sent.push([route, body]); return { status: 200, body: { ok: true } }; } };
+  const start = shares.startCall;
+  shares.startCall = (generation, options) => {
+    const open = options.desktop.openView;
+    options.desktop.openView = (...args) => { opened.push(args); return open(...args); };
+    return start(generation, options);
+  };
+  const f = setup({ desktop, extra: { runner, shares } });
+  t.after(async () => { try { await endCall(f); } finally { f.restore(); } });
+  await f.manager.start('link', { binding, view });
+  return { ...f, shares, rows, reads, binds, binding, opened, sent, entries, shareClock: clock };
+}
+
+test('card share travels from hearing to the exact approved guest frame and tagged refresh', async (t) => {
+  const at = '2026-12-12T12:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
+  const f = await cardMeeting(t, true);
+  const id = '00000000-0000-4000-8000-000000000012', nonce = '00000000-0000-4000-8000-000000000013';
+  const issued = [id, nonce];
+  t.mock.method(require('node:crypto'), 'randomUUID', () => issued.shift());
+  await f.heard('a', 'Factory, show FCT-12');
+  const [p] = f.shares.list().pending;
+  assert.equal(p?.view, 'card'); assert.deepEqual(f.sent, []);
+  const project = '😀'.repeat(75) + '[reda';
+  assert.equal(p.project, project);
+  assert.equal(p.approval_text, `Share live CFactory card FCT-12 in ${project} (repository #2), refreshed every 30 seconds.`);
+  const frame = { project, repository_id: 2, at, card: { key: 'FCT-12', title: 'Fix build', column: 'ready', priority: null, tier: null,
+    stages: { plan: 'none', code: 'none', test: 'none' } } };
+  await f.shares.approve(p.id, 'owner', p.hash); await flush();
+  assert.equal(f.opened.length, 1);
+  assert.equal(p.id, id);
+  assert.deepEqual(f.opened, [[id, nonce, frame, 'card']]);
+  const expected = { desktop_id: 'd1', share_id: p.id, view: 'card', data: frame };
+  assert.deepEqual(f.sent[0], ['view-open', { ...expected, nonce: 'chrome' }]);
+  f.rows[0].title = 'Updated build';
+  f.shareClock.tick(30000); await flush();
+  assert.deepEqual(f.sent.at(-1), ['view-data', { ...expected, data: { ...frame, card: { ...frame.card, title: 'Updated build' } } }]);
+  assert.deepEqual(f.binds, Array(3).fill(f.binding.projectId));
+  assert.doesNotMatch(JSON.stringify(f.sent), /MEMBER-ONLY|NEIGHBOUR/);
+  assert.doesNotMatch(JSON.stringify([f.entries, f.events.filter((e) => e.type.startsWith('share-'))]), /MEMBER-ONLY|NEIGHBOUR|Fix build|Updated build/);
+});
+
+for (const flag of [undefined, false]) test('card share off at call boundary preserves board and log: ' + flag, async (t) => {
+  const f = await cardMeeting(t, flag);
+  await f.heard('a', 'Factory, show FCT-12');
+  assert.ok(f.events.some((e) => e.type === 'share-unavailable' && /turned off/.test(e.share.reason)));
+  assert.deepEqual([f.reads, f.binds, f.entries, f.sent], [[],[],[],[]]);
+  await finishSpeech(f);
+  await f.heard('b', 'Factory, show the board');
+  const [p] = f.shares.list().pending; assert.equal(p.view, 'board');
+  await f.shares.approve(p.id, 'owner', p.hash); await flush();
+  await f.shares.stop('owner');
+  assert.equal((await f.shares.openFor('owner', { view: 'log', provider: async () => ({
+    at: '2026-12-12T00:00:00Z', repo: 'o/r2', sha: 'a'.repeat(40), lines: ['ok'] }) })).status, 200);
+  await flush();
+  assert.deepEqual(f.opened.map((args) => args[3]), ['board','log']);
+});
+
+for (const revision of ['published','old-last','unavailable']) test('card caption correction: ' + revision, async (t) => {
+  const old = deferred(), next = deferred(), keys = [];
+  const f = await cardMeeting(t, true, async (key) => {
+    keys.push(key);
+    if (key === 'FCT-1' && revision === 'old-last') await old.promise;
+    if (key === 'FCT-12') { await next.promise; if (revision === 'unavailable') throw Error('unavailable'); }
+    return { card_key: key, repository_id: 2 };
+  });
+  await f.heard('one', 'Factory, show FCT-1');
+  const first = f.shares.list().pending[0];
+  if (revision !== 'old-last') assert.equal(first?.card_key, 'FCT-1');
+  // The old ID must already be invalid while the revised caption is settling.
+  f.children[0].output({ type: 'heard', id: 'one', speaker: 'Person', text: 'Factory, show FCT-12', final: true });
+  if (first) assert.equal((await f.shares.approve(first.id, 'owner', first.hash)).status, 409);
+  f.clock.tick(1500); await flush();
+  next.resolve(); await flush(); old.resolve(); await flush();
+  await f.heard('one', 'Factory, show FCT-12!');
+  assert.deepEqual(keys, ['FCT-1','FCT-12']);
+  const pending = f.shares.list().pending;
+  if (revision === 'unavailable') assert.deepEqual(pending, []);
+  else {
+    assert.deepEqual(pending.map((p) => p.card_key), ['FCT-12']);
+    const p = pending[0];
+    assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 200);
+    assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 409);
+  }
+});
+
+for (const enabled of [true, false]) test('punctuated share on a desktop call uses the card gate: ' + enabled, async (t) => {
+  const desktop = fakeManager();
+  const f = await cardMeeting(t, enabled, undefined, desktop);
+  await f.heard('punct', 'Factory, share: card FCT-12');
+  assert.deepEqual(desktop.requests, []);
+  assert.deepEqual(f.sent, []);
+  if (enabled) {
+    const [proposal] = f.shares.list().pending;
+    assert.deepEqual([proposal?.view, proposal?.card_key, proposal?.repository_id], ['card', 'FCT-12', 2]);
+  } else {
+    assert.ok(f.events.some((event) => event.type === 'share-unavailable' && /turned off/.test(event.share.reason)));
+    assert.deepEqual([f.reads, f.binds, f.entries], [[], [], []]);
+  }
 });
 
 for (const action of ['code_card', 'run_card']) {

@@ -12,8 +12,15 @@ function createRecord({ dir, clock = Date, redactor }) {
   const today = () => new Date(now()).toISOString().slice(0, 10);
   let queue = Promise.resolve(); // appends run in call order
 
-  function append(entry) {
-    const line = `${JSON.stringify(redactor.logSafe({ ...entry, at: new Date(now()).toISOString() }))}\n`;
+  function append(entry, cardDisplay) {
+    const row = redactor.logSafe({ ...entry, at: new Date(now()).toISOString() });
+    // Only the share manager supplies these server-formatted fields, separately
+    // from the record. Redacting a frozen, clipped label again changes consent.
+    if (row.kind === 'share' && row.view === 'card' && cardDisplay) {
+      row.project = cardDisplay.project;
+      if (cardDisplay.approval_text) row.approval_text = cardDisplay.approval_text;
+    }
+    const line = `${JSON.stringify(row)}\n`;
     const file = path.join(dir, `${today()}.jsonl`);
     const run = async () => {
       await fs.promises.mkdir(dir, { recursive: true });

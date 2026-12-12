@@ -743,6 +743,23 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
   }
 });
 
+test('card_shares_enabled is optional, boolean and requires both board switches', () => {
+  const f = fixture();
+  try {
+    f.scope.card_shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    f.scope.shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    const env = { RFACTORY_SHARES: 'on' };
+    for (const flag of [false, true]) {
+      f.scope.card_shares_enabled = flag;
+      assert.equal(f.load([], env).card_shares_enabled, flag);
+    }
+    f.scope.card_shares_enabled = 'on';
+    assert.throws(() => f.load([], env), /card-shares/);
+  } finally { f.cleanup(); }
+});
+
 function jiraWriteFixture(t) {
   const f = fixture(); t.after(f.cleanup);
   const dir = path.dirname(f.keyFile);
@@ -1005,4 +1022,50 @@ test('test watches require an enabled CFactory project scope', () => {
     f.scope.source.kind = 'github';
     assert.throws(() => f.load(), /test-watch-enabled/);
   } finally { f.cleanup(); }
+});
+
+test('local Git binds one absolute clone path without opening it', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'local-git', repo_path: '/missing/clone' };
+  f.scope.source = source;
+  assert.deepEqual(f.load(), f.scope);
+  for (const overrides of [
+    ...['relative', '/', '/a/../b', '/a/', '/a:b', '/a\nb'].map(repo_path => ({ repo_path })),
+    ...[0, -1, 366, null, 1.5, '7'].map(active_days => ({ active_days })),
+    { token_file: f.keyFile }, { extra: false },
+  ]) {
+    f.scope.source = { ...source, ...overrides };
+    assert.throws(() => f.load(), /invalid-scope/);
+  }
+  f.scope.source = source;
+  for (const [field, value] of Object.entries({
+    writes_enabled: true, lookups_enabled: true, shares_enabled: true, investigations_enabled: true,
+    elevated_builds_enabled: true, notes_enabled: true, projects: {}, agents: [], meeting_workspaces: {},
+    test_watch_enabled: true, mapping: {},
+  })) {
+    f.scope[field] = value;
+    assert.throws(() => f.load());
+    delete f.scope[field];
+    f.scope.writes_enabled = false;
+  }
+});
+
+test('the README local Git example loads without credentials and refuses a clone token', t => {
+  const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
+  const scope = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)]
+    .map(m => JSON.parse(m[1])).find(b => b.source?.kind === 'local-git');
+  assert.ok(scope, 'expected a local Git scope in README.md');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-git-example-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  scope.source.repo_path = dir;
+  const file = path.join(dir, 'scope.json');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  const secrets = [], extras = {};
+  assert.deepEqual(loadScope(file, {}, secrets, extras), scope);
+  assert.deepEqual(secrets, []);
+  assert.deepEqual(extras, {});
+  scope.source.token_file = path.join(dir, 'absent');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  assert.throws(() => loadScope(file, {}), { message: 'invalid-scope' });
 });
