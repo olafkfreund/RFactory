@@ -835,3 +835,36 @@ test('Confluence recovery batches meeting lookups and authorizes each journal en
   assert.deepEqual(listing.map(entry => entry.set_id),['legacy','mine']);
   assert.ok(reads > 0 && reads <= 2, 'expected at most two reads of one daily journal, saw '+reads);
 });
+
+async function prunedNotesFixture(t) {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'confluence-pruned-notes-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({dir,redactor});
+  const binding = {...require('../../core/test/fixtures/confluence-notes-rest.json').binding,approver_email:OWNER};
+  const projectId = 'repo:2';
+  const binding_hash = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  // A legacy set keeps its notes row without a meeting; the pruned set's notes row is gone.
+  await record.append({id:'legacy',kind:'notes',state:'approved',project_id:projectId});
+  for (const id of ['legacy','pruned']) {
+    await record.append({id:'op-'+id,set_id:id,kind:'confluence-publication',state:'succeeded',page_id:'30',by:OWNER,
+      project_id:projectId,binding_hash,title:'Standup '+id});
+  }
+  const notes = createNotesManager({record,redactor,roles:{has:() => true},confluenceFor:() => ({binding}),
+    mayUseMeeting:() => true,meetings:{get:() => undefined}});
+  return {notes, projectId, request:{projectId,email:OWNER,resolveProject:async () => ({projectId})}};
+}
+test('Confluence recovery listing omits a set whose notes journal row was pruned, keeps a retained row with no meeting', async t => {
+  const {notes,request} = await prunedNotesFixture(t);
+  assert.deepEqual((await notes.confluence.recovery(request)).map(entry => entry.set_id),['legacy']);
+});
+test('Confluence status denies a set whose notes journal row was pruned, keeps a retained row with no meeting', async t => {
+  const {notes,projectId,request} = await prunedNotesFixture(t);
+  assert.equal((await notes.confluence.status({...request,setId:'legacy',operationId:'op-legacy'})).outcome,'succeeded');
+  assert.equal(notes.allowedOnLegacyRoute('legacy',projectId,OWNER),true);
+  const denied = await notes.confluence.status({...request,setId:'pruned',operationId:'op-pruned'});
+  assert.equal(denied.link,undefined);
+  assert.equal(denied.status,403);
+  assert.equal(notes.allowedOnLegacyRoute('pruned',projectId,OWNER),false);
+});

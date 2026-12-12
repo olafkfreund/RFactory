@@ -100,8 +100,9 @@ function createRecord({ dir, clock = Date, redactor, io = fs.promises }) {
   return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
     confluencePublications: () => lastEntries('confluence-publication'),
     notePublications: () => lastEntries('notes-publication'),
-    meetingsForNotes: () => new Map(lastEntries('notes').map(entry => [entry.id, entry.meeting_id])),
-    meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
+    // null: a retained notes row with no meeting; undefined: no notes row (unknown or pruned).
+    meetingsForNotes: () => new Map(lastEntries('notes').map(entry => [entry.id, entry.meeting_id ?? null])),
+    meetingForNote: (setId) => { const entry = lastEntries('notes').find((e) => e.id === setId); return entry && (entry.meeting_id ?? null); },
     meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&
       entry.meeting_id === meeting.id && entry.project_id === meeting.projectId &&
       entry.id === pending.setId && entry.hash === pending.hash) };

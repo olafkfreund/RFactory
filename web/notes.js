@@ -45,6 +45,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     const set = running?.id === setId ? running : ended.get(setId);
     try {
       const meetingId = set ? set.meetingId : meetingIds ? meetingIds.get(setId) : record.meetingForNote?.(setId);
+      if (!set && meetingId === undefined) return false; // no notes row left to prove its meeting
       if (!meetingId) return true;
       const meeting = meetings?.get(meetingId);
       return meeting?.projectId === projectId && mayUseMeeting(projectId, email);

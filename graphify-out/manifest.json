@@ -786,9 +786,9 @@
     "semantic_hash": "5e33ff07a330fda5ae360dbc38cf74c9"
   },
   "web/actions-record.js": {
-    "mtime": 1797085789.501511,
-    "seen": 1797085889.276654,
-    "ast_hash": "7630d8af405035616760b43cf0865e43",
+    "mtime": 1797088070.6319196,
+    "seen": 1797088152.0359344,
+    "ast_hash": "5f043e736bdd9226ee4c946644f2140b",
     "semantic_hash": ""
   },
   "web/actions.js": {
@@ -828,8 +828,8 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797085849.1818075,
-    "seen": 1797085889.2766974,
+    "mtime": 1797085849.0,
+    "seen": 1797088152.0359664,
     "ast_hash": "df6fd8c05f1308080de82fb04c96a4e1",
     "semantic_hash": ""
   },
@@ -3078,15 +3078,15 @@
     "semantic_hash": ""
   },
   "web/notes.js": {
-    "mtime": 1797085789.5017471,
-    "seen": 1797085889.276692,
-    "ast_hash": "b708b5274b0f59a5db3f1091d270879c",
+    "mtime": 1797088070.6321168,
+    "seen": 1797088152.0359616,
+    "ast_hash": "eddcd0479647408a490e577b34fdaaaf",
     "semantic_hash": ""
   },
   "web/test/notes.test.js": {
-    "mtime": 1797085755.9537482,
-    "seen": 1797085889.2769156,
-    "ast_hash": "18ce9d7e922ecb9be54c337eddd9dde5",
+    "mtime": 1797088056.17558,
+    "seen": 1797088152.0361485,
+    "ast_hash": "4e1d16828f7012f003245310d0ce6225",
     "semantic_hash": ""
   },
   "core/src/brains/claude-note-system-prompt.txt": {
@@ -3360,8 +3360,8 @@
     "semantic_hash": ""
   },
   "web/notes-publication.js": {
-    "mtime": 1797085849.1812124,
-    "seen": 1797085889.276689,
+    "mtime": 1797085849.0,
+    "seen": 1797088152.0359588,
     "ast_hash": "9bcae9fb52c16f0ff4232b72bec0a291",
     "semantic_hash": ""
   },
@@ -3858,9 +3858,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-59-confluence-notes.md": {
-    "mtime": 1797085802.3660073,
-    "seen": 1797085889.277597,
-    "ast_hash": "c4880c02cfee6190a0238cfe944aaffa",
+    "mtime": 1797088119.0351787,
+    "seen": 1797088152.0367687,
+    "ast_hash": "3d44a95477676981debc382045aa4c41",
     "semantic_hash": ""
   },
   "spec/2026-12-12-59-confluence-notes.md": {

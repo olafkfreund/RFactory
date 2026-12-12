@@ -125,6 +125,7 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 
 - Steps 4–5 restart re-review: retain succeeded recovery rows for the journal retention window. Return the verified page ID and link only after checking the current owner, binding, project, role and meeting access. Resolve meeting IDs in one journal pass per listing.
 - Step 5 restart re-review: a fresh authorized listing restores a refused status check. The panel can display the verified link from a listing even while the status response is in flight.
+- Restart review: a set whose notes journal row was pruned has no meeting left to check. It fails meeting access on every route, so recovery omits it and a status check returns 403. A retained notes row with no meeting stays visible to its bound approver.
 
 ## Evidence
 
