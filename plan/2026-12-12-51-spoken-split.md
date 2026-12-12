@@ -30,6 +30,7 @@ PR #105 is already on upstream main. Take the cancelled-cue follow-up recorded i
 ## Steps
 
 1. In `web/test/call.test.js:1818–1832`, extend the deferred “One moment.” fixture into a test named `a cancelled lookup cue releases the speech queue during synthesis`. Confirm synthesis has started, supersede the lookup with a later caption, and assert that the later answer is handed to the bot before settling the deferred synthesis. Check late resolution and rejection for extra playback or a speech failure. Before the fix, run `node --test --test-name-pattern='a cancelled lookup cue releases the speech queue during synthesis' web/test/call.test.js` and record the assertion failure. Cover a cue already handed to the bot by withholding its playback acknowledgement until the later answer has been queued. In `web/call.js:278–300,389–408`, pass the existing lookup abort notification only for the two waiting cues and race only the synthesis wait against it. Release the queue when cancellation wins, observe any late synthesis rejection, and apply voice updates only for the current, uncancelled cue. Preserve the pre-playback cancellation check and wait for the bot acknowledgement once playback starts. Verify with `node --test web/test/call.test.js`.
+   Add two more red-first cases from the Codex plan review. (a) `stop and spoken leave discard a cue still synthesizing`: with cue synthesis deferred, Stop releases waiters and the deferred audio, settled afterwards, reaches no bot; spoken leave plays "Leaving now." without settling the old cue, and settling the old cue after a replacement project call starts gives neither call its audio. (b) `a discarded cue cannot publish a voice change`: a mutable fake voice changes only when the discarded cue resolves, after the replacement answer reaches the bot; assert neither emitted events nor the replayed voice change. Move the voice publication in `web/call.js:282–290` behind the cancellation check.
    Deps: none.
    Traps: Keep lookup timers, endpoint revocation, result accounting and the existing `lookups_enabled` path. Keep normal speech and watch playback serialized. Preserve the sentence splitter and current answer limits. Keep the TTS timeout for discarded synthesis.
 
@@ -55,5 +56,7 @@ None yet.
 Pending implementation.
 
 ## Review triage
+
+- Codex plan review: two P2 verification gaps (Stop/leave with synthesis in flight; voice publication from a discarded cue). Both added to step 1 by the lead before approval.
 
 Pending review.
