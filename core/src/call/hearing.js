@@ -21,14 +21,15 @@ const SHARE = /^(?=[\s\S]*\b(?:board|screen)\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:
 const INVESTIGATE = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:investigate|find out|look into|open an? terminal\b.*\band\b)/i;
 const STANDUP = /\bstand[ -]?up\b/i;
 const ASK = '^[\\s,.:;-]*(?:please[,\\s]+)?(?:(?:can|could|would|will) you\\s+(?:please\\s+)?)?';
-const DISPLAY = new RegExp(ASK + String.raw`(?:show|display|share|bring\s+up|pull\s+up|put\s+up)\s+`, 'i');
+const DISPLAY = new RegExp(ASK + String.raw`(?:show|display|share|bring\s+up|pull\s+up|put\s+up)(?=[\s\p{P}\p{S}])`, 'iu');
 function cardTarget(text) {
   const verb = DISPLAY.exec(text);
   if (!verb && !SHARE.test(text)) return;
-  const rest = text.slice(verb?.[0].length ?? 0);
+  const remainder = text.slice(verb?.[0].length ?? 0).trimStart();
+  const rest = remainder.replace(/^[\s\p{P}\p{S}]+/u, '');
   const exact = /^(?:card\s+)?([a-z][a-z0-9]+-\d+)[.!?…]*$/i.exec(rest);
   if (exact && exact[1].length <= 16) return exact[1].toUpperCase();
-  if (/\bcard\b|\b[a-z][a-z0-9]*-(?:\d|(?=[\s.!?…]|$))|^fct\b|^-\d/i.test(rest)) return null;
+  if (/\bcard\b|\b[a-z][a-z0-9]*-(?:\d|(?=[\s.!?…]|$))|^fct\b/i.test(rest) || /^-\d/.test(remainder)) return null;
 }
 // a note request names what to record; a noun use ("a note-taking card", "blocker count") is not one
 const NOTE = new RegExp(`${ASK}(?:(?:take|make|add)\\s+a\\s+note(?![-\\w])(?:\\s*[:,]|\\s+(?:that|to|of|about)\\b|\\s*$)|note(?![-\\w])|decision(?:\\s*[:,]|\\s+(?:is|was)\\b)|we(?:\\s+have|['’]ve)?\\s+decided\\b|action(?:\\s+item)?\\s+for\\s+\\w|blocker(?:\\s*[:,]|\\s+(?:is|on)\\b))`, 'i');
@@ -59,6 +60,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const block = blocks.get(id);
           clock.clearTimeout(block?.timer);
           if (block) {
+            block.slots.forEach(invalidate);
             block.text = '';
             block.timer = null;
           }

@@ -45,7 +45,9 @@ test('owner and hash gate approval; allowlisted member can Stop; consent text is
   assert.equal((await approve(f, p, 'member@example.com')).status, 403);
   assert.equal((await approve(f, p, 'owner@example.com', 'bad')).status, 409);
   assert.equal((await f.manager.reject(p.id, 'member@example.com', p.hash)).status, 403);
-  assert.equal((await approve(f, p)).status, 200);
+  const approval = await approve(f, p);
+  assert.equal(approval.status, 200);
+  assert.match(approval.text, /approved|starting/i);
   await until(() => f.entries.some((x) => x.state === 'running'));
   assert.equal((await f.manager.stop('member@example.com')).status, 200);
   assert.equal(f.entries.at(-1).state, 'stopped');
@@ -564,7 +566,9 @@ test('a card lookup spanning another proposal and rejection cannot reclaim the e
 test('a failed close blocks the replacement and tears down the old desktop', async () => {
   const f = await cardCall({ closeView: () => 'timeout' });
   await f.run('FCT-12');
-  assert.equal((await approve(f, await f.propose('FCT-13'))).status, 409);
+  const result = await approve(f, await f.propose('FCT-13'));
+  assert.equal(result.status, 409);
+  assert.match(result.text, /FCT-13 in tfactory-testing \(repository #2\).*previous viewer did not close/);
   assert.deepEqual(f.calls.map((x) => x[0]), ['openView', 'startShare', 'stopShare', 'closeView', 'closeView', 'destroy']);
   assert.equal(f.manager.list().running, null);
 });

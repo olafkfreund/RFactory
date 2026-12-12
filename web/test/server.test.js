@@ -1886,3 +1886,58 @@ test('composed card shares use the scoped source and rebind; a foreign page cann
   assert.equal(shares.list().pending[0].id, share.id);
   await shares.endCall();
 });
+
+test('old runner refusing card view-open never produces a running approval acknowledgement', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scope = { name: 'Factory', shares_enabled: true, card_shares_enabled: true, source: { repository_id: 2 } };
+  const roles = rolesFor(ME, ME);
+  const cardSource = { resolveShareCard: async (key) => ({ card_key: key, repository_id: 2 }),
+    cardView: async (key, repository_id, project) => ({ project, repository_id, at: new Date().toISOString(),
+      card: { key, title: 'Test', column: 'ready', priority: null, tier: null, stages: { plan: 'none', code: 'none', test: 'none' } } }) };
+  const { shares } = await require('../server.js').composeWrites({ scope, source: cardSource, roles, dir, redactor: makeRedactor([]) });
+  const routes = [], states = [];
+  shares.subscribe((event) => states.push(event.share.state));
+  const desktop = require('../share-desktop.js').createShareDesktop({ desktopId: 'd1', runner: {
+    list: async () => ({ status: 200, body: { desktops: [{ desktop_id: 'd1', nonce: 'nonce' }] } }),
+    call: async (route, body) => {
+      routes.push([route, body.view]);
+      return route === 'view-open' && !['board', 'log'].includes(body.view) ? { status: 400, body: { error: 'bad-message' } } : { status: 200, body: { ok: true } };
+    },
+  } });
+  await shares.startCall(1, { desktop });
+  t.after(() => shares.endCall());
+  const { share } = await shares.request({ view: 'card', card_key: 'FCT-12' }, ME);
+  const get = await start(t, { shares, roles, scope, source: cardSource });
+  const response = await get('/api/shares/' + share.id + '/approve', { ...posting({ hash: share.hash }), headers: { origin: get.base, 'x-rfactory-action': '1' } });
+  assert.equal(response.status, 200);
+  const { text } = await response.json();
+  await until(() => states.includes('failed'));
+  assert.deepEqual(routes.filter(([route]) => ['view-open', 'share-start'].includes(route)), [['view-open', 'card']]);
+  assert.ok(!states.includes('running'));
+  assert.match(text, /approved|starting/i);
+  assert.doesNotMatch(text, /^sharing\b/i);
+});
+
+test('durable card share records preserve the frozen label and redact untrusted fields', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const prefix = '😀'.repeat(71) + 'token=';
+  const secret = 'cfk_abcdefghijklmnopqrstuvwx', project = prefix + '[re';
+  const scope = { name: prefix + secret, shares_enabled: true, card_shares_enabled: true, source: { repository_id: 2 } };
+  const { shares, record } = await require('../server.js').composeWrites({ scope, roles: rolesFor(ME, ME), dir, redactor: makeRedactor([secret]),
+    source: { resolveShareCard: async (key) => ({ card_key: key, repository_id: 2 }) } });
+  await shares.startCall(1, { desktop: { onEvent() {} } });
+  const { share } = await shares.request({ view: 'card', card_key: 'FCT-12' }, 'speaker ' + secret);
+  const [{ approval_text }] = shares.list().pending;
+  await shares.endCall();
+  const rows = (await record.readDay(share.proposed_at.slice(0, 10))).map(({ entry }) => entry);
+  assert.deepEqual(rows.map((r) => r.state), ['proposed', 'expired']);
+  assert.deepEqual(rows.map((r) => r.project), [project, project]);
+  assert.equal(rows[0].approval_text, approval_text);
+  assert.ok(rows.every((r) => r.proposed_by === 'speaker [redacted]'));
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(secret));
+  await record.append({ kind: 'share', view: 'card', id: 'untrusted', project: secret, approval_text: secret, reason: secret });
+  const { entry } = (await record.readDay(share.proposed_at.slice(0, 10))).at(-1);
+  assert.deepEqual([entry.project, entry.approval_text, entry.reason], Array(3).fill('[redacted]'));
+});

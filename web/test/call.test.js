@@ -2376,7 +2376,7 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });
 
-async function cardMeeting(t, flag, resolver) {
+async function cardMeeting(t, flag, resolver, desktop) {
   const { createShareManager } = require('../shares.js');
   const { createCfactorySource } = require('../../core/src/sources/cfactory.js');
   const rows = [{ card_key: 'FCT-12', repository_id: 2, status: 'ready', title: 'Fix build', description: 'MEMBER-ONLY' },
@@ -2407,7 +2407,7 @@ async function cardMeeting(t, flag, resolver) {
     options.desktop.openView = (...args) => { opened.push(args); return open(...args); };
     return start(generation, options);
   };
-  const f = setup({ extra: { runner, shares } });
+  const f = setup({ desktop, extra: { runner, shares } });
   t.after(async () => { try { await endCall(f); } finally { f.restore(); } });
   await f.manager.start('link', { binding, view });
   return { ...f, shares, rows, reads, binds, binding, opened, sent, entries, shareClock: clock };
@@ -2483,5 +2483,20 @@ for (const revision of ['published','old-last','unavailable']) test('card captio
     const p = pending[0];
     assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 200);
     assert.equal((await f.shares.approve(p.id, 'owner', p.hash)).status, 409);
+  }
+});
+
+for (const enabled of [true, false]) test('punctuated share on a desktop call uses the card gate: ' + enabled, async (t) => {
+  const desktop = fakeManager();
+  const f = await cardMeeting(t, enabled, undefined, desktop);
+  await f.heard('punct', 'Factory, share: card FCT-12');
+  assert.deepEqual(desktop.requests, []);
+  assert.deepEqual(f.sent, []);
+  if (enabled) {
+    const [proposal] = f.shares.list().pending;
+    assert.deepEqual([proposal?.view, proposal?.card_key, proposal?.repository_id], ['card', 'FCT-12', 2]);
+  } else {
+    assert.ok(f.events.some((event) => event.type === 'share-unavailable' && /turned off/.test(event.share.reason)));
+    assert.deepEqual([f.reads, f.binds, f.entries], [[], [], []]);
   }
 });

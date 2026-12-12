@@ -612,3 +612,28 @@ test('card corrections invalidate removed caption slots without disturbing ordin
   say('Factory, show follow-up tasks');
   assert.equal(requests.at(-1).kind, 'question');
 });
+
+test('punctuated display verbs route exact card targets and clarify incomplete or mixed targets', () => {
+  const requests = [];
+  const { heard } = createHearing({ onAddressed: (item) => requests.push(item) });
+  for (const [i, text] of ['share: card FCT-12', 'show…card fct-12!', 'share — card FCT-12', 'share | card FCT-12',
+    'share: card', 'show, card FCT-', 'share: card FCT-12 then open the screen', 'share -12'].entries()) {
+    heard({ id: i, speaker: 'Person', text: 'Factory, ' + text, settled: true });
+    assert.deepEqual([requests.at(-1).kind, requests.at(-1).target?.card_key],
+      i < 4 ? ['share', 'FCT-12'] : ['share-clarify', undefined], text);
+  }
+});
+
+test('relabelled self captions invalidate only their previously dispatched card slots', () => {
+  for (const speaker of ['You', 'Factory (AI)']) {
+    const requests = [], invalidated = [];
+    const { heard } = createHearing({ onAddressed: (item) => requests.push(item), onCardCorrection: (slot) => invalidated.push(slot) });
+    const text = 'Factory, show FCT-12. Factory, show FCT-13';
+    heard({ id: 1, speaker: 'Person', text, settled: true });
+    heard({ id: 2, speaker: 'Person', text: 'Factory, show FCT-14', settled: true });
+    heard({ id: 1, speaker, text });
+    heard({ id: 1, speaker, text });
+    assert.deepEqual(invalidated, requests.slice(0, 2).map((item) => item.target.slot));
+    assert.equal(requests.length, 3);
+  }
+});

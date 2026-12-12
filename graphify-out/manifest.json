@@ -108,9 +108,9 @@
     "semantic_hash": "cc2c3346ea86327f4bc4bd0089aed3b0"
   },
   "core/src/call/hearing.js": {
-    "mtime": 1797074499.4576082,
-    "seen": 1797074571.0657468,
-    "ast_hash": "3f46c13fe4810df43b6872c8de9bf5b7",
+    "mtime": 1797075304.9678285,
+    "seen": 1797075501.1572132,
+    "ast_hash": "3c2007521df7a277cd81a5d6725dfdd4",
     "semantic_hash": ""
   },
   "core/src/call/speech.js": {
@@ -276,9 +276,9 @@
     "semantic_hash": "4b1abd4cfef945500e8211589f1b5bd3"
   },
   "core/test/hearing.test.js": {
-    "mtime": 1797074483.1444125,
-    "seen": 1797074571.0658798,
-    "ast_hash": "25941cd9cfbbcc6499f852a2be13d526",
+    "mtime": 1797075295.2080617,
+    "seen": 1797075501.1573486,
+    "ast_hash": "164514fb2bd9d8b76ed2dd6a78625d32",
     "semantic_hash": ""
   },
   "core/test/items.test.js": {
@@ -786,9 +786,9 @@
     "semantic_hash": "5e33ff07a330fda5ae360dbc38cf74c9"
   },
   "web/actions-record.js": {
-    "mtime": 1797071893.3471065,
-    "seen": 1797074571.0661922,
-    "ast_hash": "db0b1d424a29f8170adf03eea8d19a7e",
+    "mtime": 1797075262.1073291,
+    "seen": 1797075501.1576774,
+    "ast_hash": "eceb53684446bb67f781343ad52fecfa",
     "semantic_hash": ""
   },
   "web/actions.js": {
@@ -858,9 +858,9 @@
     "semantic_hash": ""
   },
   "web/shares.js": {
-    "mtime": 1797074548.3010113,
-    "seen": 1797074571.0664086,
-    "ast_hash": "3b7c1bac907d6513cdf255a62370ffcc",
+    "mtime": 1797075345.113344,
+    "seen": 1797075501.1579037,
+    "ast_hash": "fe5aa918aeb5226acc3694baeb4db50f",
     "semantic_hash": ""
   },
   "web/test/actions-record.test.js": {
@@ -882,9 +882,9 @@
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
-    "mtime": 1797074548.3025417,
-    "seen": 1797074571.0664313,
-    "ast_hash": "5fac10e75150bb50936700fabacd1bd7",
+    "mtime": 1797075196.968276,
+    "seen": 1797075501.1579266,
+    "ast_hash": "93697404451a8c254639764de8808901",
     "semantic_hash": ""
   },
   "web/test/containerfile.test.js": {
@@ -912,9 +912,9 @@
     "semantic_hash": ""
   },
   "web/test/server.test.js": {
-    "mtime": 1797074151.0953846,
-    "seen": 1797074571.0664635,
-    "ast_hash": "2916c67e59e2ef06c489c018926d2edc",
+    "mtime": 1797075328.7499263,
+    "seen": 1797075501.1579602,
+    "ast_hash": "93e969ead05c2c4d085e44f2b598ae26",
     "semantic_hash": ""
   },
   "web/test/share-desktop.test.js": {
@@ -924,9 +924,9 @@
     "semantic_hash": ""
   },
   "web/test/shares.test.js": {
-    "mtime": 1797074360.7449164,
-    "seen": 1797074571.0664692,
-    "ast_hash": "3c67f3bb838643660df5ec47d6d0d624",
+    "mtime": 1797075328.7492144,
+    "seen": 1797075501.1579654,
+    "ast_hash": "f7bda632cca9a71a5d9169156552988b",
     "semantic_hash": ""
   },
   "web/test/source-guard.test.js": {
@@ -3564,9 +3564,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-112-card-share.md": {
-    "mtime": 1797073614.752618,
-    "seen": 1797074571.0671117,
-    "ast_hash": "0211d97dc44e49aea5c5d65ed8c94439",
+    "mtime": 1797075262.1075037,
+    "seen": 1797075501.158602,
+    "ast_hash": "af0ad9fbbce9e33e7ef17e7789bbd30a",
     "semantic_hash": ""
   },
   "spec/2026-12-12-112-card-share.md": {

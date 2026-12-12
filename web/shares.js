@@ -47,11 +47,18 @@ function createShareManager({ board, source, rebind, record, redactor, clock = D
     for (const fn of listeners) { try { fn({ type, share, generation: entry.generation }); } catch { /* A closed subscriber cannot interrupt sharing. */ } }
   }
 
+  function appendMetadata(item) {
+    if (item.view !== 'card') return record.append(item);
+    const display = { project: item.project };
+    if (item.approval_text) display.approval_text = item.approval_text;
+    return record.append(item, display);
+  }
+
   async function write(entry, state, extra = {}) {
     if (state !== 'proposed') entry.state = state;
     const item = metadata({ kind: 'share', ...entry.payload, hash: entry.hash, state,
       ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
-    await record.append(item);
+    await appendMetadata(item);
     history.push(item);
     if (state === 'proposed' && pending === entry) entry.state = state;
     if (entry.state === state) emit('share-updated', entry, extra);
@@ -313,15 +320,16 @@ function createShareManager({ board, source, rebind, record, redactor, clock = D
     catch { await stopEntry(entry, 'record-failed'); return reply(500, 'The share could not be recorded.'); }
     const claimed = () => successor === entry && generation === entry.generation && entry.token === token && desktop === entry.desktop;
     if (!claimed()) return reply(409, 'The share was stopped.');
+    const target = entry.payload.view === 'card' ? describeCard(entry.payload) : 'the board';
     if (old && !await stopEntry(old, 'replacement')) {
       await stopEntry(entry, 'close-timeout');
-      return reply(409, "I can't share the board right now: the previous viewer did not close.");
+      return reply(409, `I can't share ${target} right now: the previous viewer did not close.`);
     }
     if (!claimed()) return reply(409, 'The call has ended.');
     successor = undefined;
     active = entry;
     void start(entry);
-    return reply(200, entry.payload.view === 'card' ? `Sharing ${describeCard(entry.payload)}.` : 'Sharing the board.');
+    return reply(200, `Approved the request to share ${target}.`);
   }
 
   async function reject(id, email, hash) {
@@ -421,7 +429,11 @@ function createShareManager({ board, source, rebind, record, redactor, clock = D
   async function recover() {
     for (const item of record.unfinishedShares()) {
       const stopped = safe({ ...item, state: 'stopped', reason: 'restart' });
-      await record.append(stopped);
+      if (stopped.view === 'card' && typeof stopped.project === 'string') {
+        stopped.project = Array.from(stopped.project).slice(0, 80).join('');
+        if (stopped.approval_text) stopped.approval_text = approvalText(stopped);
+      }
+      await appendMetadata(stopped);
       history.push(stopped);
     }
     recovered = true;
