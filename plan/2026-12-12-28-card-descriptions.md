@@ -86,6 +86,8 @@ The credential-rule review moved preview matching into the shared redactor. It c
 
 Preview validation now checks a fourth text view with line breaks and continuation indentation removed. The shared PEM scanner uses that view and maps marker offsets back to the original text, so log windows redact wrapped markers and payloads while preserving line endings and text after a closing marker.
 
+The PEM eviction review extends step 1 to `web/shares.js` and its tests. PEM labels allow optional whitespace after BEGIN or END and compare equally across different wraps. When lines leave the 400-line log window, the share carries the unfinished marker fragment alongside the open label so a split opener still hides the payload and a split closer restores visible output.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.
@@ -107,6 +109,10 @@ Preview validation now checks a fourth text view with line breaks and continuati
 - 1 red: `node --test --test-name-pattern='indented PEM continuations|wrapped mid-label' core/test/actions.test.js core/test/redact.test.js` → both regressions failed on 1d6bfdb before production edits.
 - 1: `node --test core/test/actions.test.js core/test/redact.test.js web/test/actions.test.js web/test/actions-record.test.js` → 183 passed, 0 failed.
 - 1: `npm --prefix core test` → 561 passed, 0 failed.
+- 1 red: `node --test --test-name-pattern='PEM wrap positions|PEM eviction' core/test/redact.test.js web/test/shares.test.js` → 3 failed on 4c3f0ec before production edits. A wrapped block exposed its short payload, and splitting a marker at eviction either exposed the block or hid later output.
+- 1: `node --test core/test/actions.test.js core/test/redact.test.js web/test/actions.test.js web/test/actions-record.test.js web/test/share-desktop.test.js web/test/shares.test.js` → 232 passed, 0 failed.
+- 1: `npm --prefix core test` → 562 passed, 0 failed.
+- 1: `CHROMIUM_BIN="$(command -v chromium)" npm --prefix web test` → 617 passed, 0 failed, 0 skipped.
 - O1: core/test/cfactory-write.test.js
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js

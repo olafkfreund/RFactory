@@ -66,13 +66,16 @@ function occurrences(text, pattern) {
   }
   return spans;
 }
-const PEM_MARKER = /-----(BEGIN|END) ([A-Z0-9 ]+)-----/g;
+const PEM_MARKER = /-----(BEGIN|END)\s*([A-Z0-9][A-Z0-9\s]*)-----/g;
+// Only an unfinished marker at the end of the evicted text can continue in the retained window.
+const PEM_SUFFIX = /-{1,5}$|-----(?:B|BE|BEG|BEGI|E|EN)$|-----(?:BEGIN|END)[A-Z0-9\s]*-{0,4}$/;
 const INDENTED_BREAK = /\r?\n[^\S\r\n]*/g;
 
-function pemSpans(text, openLabel = null) {
+function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = false) {
   const breaks = [];
   let removed = 0;
-  const joined = text.replace(INDENTED_BREAK, (gap, offset) => {
+  const prefix = partialMarker ? partialMarker + '\n' : '';
+  const joined = (prefix + text).replace(INDENTED_BREAK, (gap, offset) => {
     const at = offset - removed;
     removed += gap.length;
     breaks.push({ at, removed });
@@ -83,12 +86,14 @@ function pemSpans(text, openLabel = null) {
   let shift = 0;
   function originalOffset(at) {
     while (next < breaks.length && breaks[next].at <= at) shift = breaks[next++].removed;
-    return at + shift;
+    return Math.max(0, at + shift - prefix.length);
   }
 
   const spans = [];
   let start = openLabel === null ? -1 : 0;
+  let consumed = 0;
   for (const match of joined.matchAll(PEM_MARKER)) {
+    consumed = match.index + match[0].length;
     const markerStart = originalOffset(match.index);
     const markerEnd = originalOffset(match.index + match[0].length - 1) + 1;
     if (match[1] === 'BEGIN') {
@@ -98,13 +103,14 @@ function pemSpans(text, openLabel = null) {
       }
     } else if (start < 0) {
       spans.push([0, markerEnd]);
-    } else if (match[2] === openLabel) {
+    } else if (match[2].replace(/\s/g, '') === openLabel.replace(/\s/g, '')) {
       spans.push([start, markerEnd]);
       start = -1;
       openLabel = null;
     }
   }
   if (start >= 0) spans.push([start, text.length]);
+  if (carryPartial) return { spans, openLabel, partialMarker: PEM_SUFFIX.exec(joined.slice(consumed))?.[0] ?? '' };
   return { spans, openLabel };
 }
 
@@ -293,7 +299,7 @@ function makeRedactor(secrets) {
       at += lines[i].length + 1;
     }
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
-    const pem = pemSpans(value, options.pemOpen ?? null).spans;
+    const pem = pemSpans(value, options.pemOpen ?? null, options.partialMarker).spans;
     const spans = [...pem];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);

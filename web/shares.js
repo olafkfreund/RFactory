@@ -51,11 +51,15 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     if (next?.error) return next;
     if (!Array.isArray(next?.lines) || !next.lines.every((line) => typeof line === 'string')) throw new Error('invalid log lines');
     entry.rawLines.push(...next.lines);
-    // a private-key block stays hidden after its BEGIN line leaves the buffer
+    // A block or either delimiter can cross the eviction boundary.
     const dropped = entry.rawLines.slice(0, -400);
-    if (dropped.length) entry.pemOpen = redactor.pemSpans(dropped.join('\n'), entry.pemOpen).openLabel;
+    if (dropped.length) {
+      const state = redactor.pemSpans(dropped.join('\n'), entry.pemOpen, entry.partialMarker, true);
+      entry.pemOpen = state.openLabel;
+      entry.partialMarker = state.partialMarker;
+    }
     entry.rawLines = entry.rawLines.slice(-400);
-    let lines = redactor.logSafeWindow(entry.rawLines, { pemOpen: entry.pemOpen }).slice(-200).map((line) => Array.from(line).slice(0, 400).join(''));
+    let lines = redactor.logSafeWindow(entry.rawLines, { pemOpen: entry.pemOpen, partialMarker: entry.partialMarker }).slice(-200).map((line) => Array.from(line).slice(0, 400).join(''));
     const data = { repo: next.repo, sha: next.sha, at: next.at, lines };
     while (lines.length && Buffer.byteLength(JSON.stringify(data)) > 48 * 1024) {
       lines = lines.slice(1);

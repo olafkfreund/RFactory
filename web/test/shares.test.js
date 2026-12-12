@@ -392,3 +392,24 @@ test('without a binding the share payload has no target keys', async () => {
   const f = setup(); const p = await ready(f);
   assert.equal(Object.hasOwn(p, 'project_id') || Object.hasOwn(p, 'repository_ids'), false);
 });
+
+for (const marker of ['BEGIN', 'END']) {
+  test('PEM eviction splits a wrapped ' + marker, async () => {
+    const f = setup();
+    await f.manager.recover();
+    await f.manager.startCall(1, { desktop: f.desktop });
+    const body = marker === 'BEGIN' ? 'short payload' : 'visible after';
+    const lines = [...(marker === 'END' ? ['-----BEGIN PRIVATE KEY-----'] : []),
+      '-----' + marker + ' PRIVA', '  TE KEY-----', ...Array(399).fill(body)];
+    const batches = [lines, [body]];
+    const provider = async () => ({ repo: 'notes-api', sha: 'a'.repeat(40), at: new Date(f.clock.now()).toISOString(), lines: batches.shift() });
+    await f.manager.openFor('owner@example.com', { view: 'log', provider, title: 'Log' });
+    await until(() => f.entries.at(-1).state === 'running');
+    const expected = Array(200).fill(marker === 'BEGIN' ? '[redacted]' : body);
+    assert.deepEqual(f.calls.find(c => c[0] === 'openView')[3].lines, expected);
+    await tick(); f.clock.advance(5000);
+    await until(() => f.calls.some(c => c[0] === 'updateView'));
+    assert.deepEqual(f.calls.find(c => c[0] === 'updateView')[2].lines, expected);
+    await f.manager.stop('owner@example.com');
+  });
+}

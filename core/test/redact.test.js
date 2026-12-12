@@ -483,3 +483,17 @@ test('log windows redact PEM markers wrapped mid-label with indentation', () => 
   assert.equal(r.logSafeWindow(['payload', ...end, 'after'].join('\r\n'), { pemOpen: openLabel }),
     '[redacted]\r\n[redacted]\r\n  [redacted]\r\nafter');
 });
+
+test('PEM wrap positions keep only surrounding log text visible', () => {
+  const r = makeRedactor([]);
+  for (const [left, right] of [['', 'PRIVATE KEY'], [' PRIVA', 'TE KEY'], [' PRIVATE', 'KEY'], [' PRIVATE KEY', '']]) {
+    for (const indent of ['', ' \t']) {
+      const open = ['-----BEGIN' + left, indent + right + '-----'];
+      const close = ['-----END' + left, indent + right + '-----'];
+      assert.deepEqual(r.logSafeWindow(['before', ...open, 'short payload', ...close, 'after']),
+        ['before', '[redacted]', indent + '[redacted]', '[redacted]', '[redacted]', indent + '[redacted]', 'after']);
+    }
+  }
+  assert.deepEqual(r.logSafeWindow(['-----BEGIN PRIVATE KEY-----', 'payload', '-----END PRIVATE', 'KEY-----', 'visible']),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]', 'visible']);
+});
