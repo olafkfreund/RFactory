@@ -14,6 +14,7 @@ const testResult = { command: scalar, exit_code: scalar, passed: scalar, failed:
 const investigation = { id: scalar, kind: scalar, repo: scalar, sha: scalar, request: scalar, test_command: scalar, limits: { minutes: scalar, tokens: scalar, turns: scalar }, show_log: scalar, proposed_at: scalar, expires_at: scalar, state: scalar, approval_text: scalar, card_key: scalar, run_id: scalar, dispatched_at: scalar, report: { findings: scalar, refs: [{ file: scalar, line: scalar }], tests: [testResult], sha: scalar }, tests: [testResult], test_sentences: strings, reason: scalar, stale: scalar, project_id: scalar, at: scalar };
 const lookup = { kind: scalar, question_id: scalar, project_id: scalar, repository_ids: strings, provider: scalar, model: scalar, reads: [{ tool: scalar, ok: scalar }], failed: scalar, rounds: scalar, cost: scalar, outcome: scalar, at: scalar };
 const schemas = {
+  grant_status: { grant: { scope: scalar, expires_at: scalar } },
   whoami: { name: scalar, scope: scalar, projects: strings },
   status: { state: scalar, project: { id: scalar, name: scalar }, commit: scalar },
   projects: [{ id: scalar, name: scalar, slug: scalar, repositories: [{ id: scalar, path: scalar }] }],
@@ -23,8 +24,8 @@ const schemas = {
   approvals: { actions: { pending: [action], history: [action] }, shares: { pending: [share], running: share, history: [share] }, investigations: { pending: [investigation], running: investigation, active: [investigation], history: [investigation] }, can_approve: scalar },
   record: { day: scalar, lines: [], next: scalar },
 };
-const names = ['whoami', 'status', 'projects', 'standup', 'review', 'approvals', 'record'];
-const descriptions = ['Show this key’s identity and project list.', 'Show call availability.', 'List permitted projects.', 'Read a project standup.', 'Read project or card review.', 'Read project approvals.', 'Read project action record.'];
+const baseNames = ['whoami', 'status', 'projects', 'standup', 'review', 'approvals', 'record'];
+const descriptions = ['Show this key’s identity and project list.', 'Show call availability.', 'List permitted projects.', 'Read a project standup.', 'Read project or card review.', 'Read project approvals.', 'Read project action record.', 'Read the current call’s elevation grant.'];
 const PROJECT = /^(repo:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const atom = (value) => value === null || ['string', 'number', 'boolean'].includes(typeof value);
@@ -48,7 +49,8 @@ function pick(value, fields) {
   return out;
 }
 
-function createAgentTools({ reads, source, redactor, call, slot, actions, shares, investigations, record, commit, clock = Date }) {
+function createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit, clock = Date }) {
+  const names = readGrant ? [...baseNames, 'grant_status'] : baseNames;
   const list = () => names.map((name, i) => ({ name, description: `${descriptions[i]} ${NOTE}`, inputSchema: {
     type: 'object', properties: name === 'review' ? { project: { type: 'string' }, card_key: { type: 'string' } }
       : name === 'record' ? { project: { type: 'string' }, day: { type: 'string' }, after: { type: 'integer' } }
@@ -90,6 +92,13 @@ function createAgentTools({ reads, source, redactor, call, slot, actions, shares
             answer.state = 'call';
             answer.project = { id: call.project.id, name: call.project.name };
           }
+        }
+      } else if (name === 'grant_status') {
+        answer = { grant: null };
+        const id = !slot.starting && call?.running && call.project?.id;
+        if (id && agent.projects.includes(id) && reads.allowed?.has(id)) {
+          project = id;
+          answer.grant = readGrant().grant;
         }
       } else if (name === 'projects') answer = (await reads.listProjects(source)).filter((item) => agent.projects.includes(item.id));
       else if (name === 'approvals') {
