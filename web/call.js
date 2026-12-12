@@ -275,27 +275,25 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     });
   }
 
-  async function say(c, text, generation = c.generation, cancelled = () => false, watch) {
+  async function say(c, text, generation = c.generation, { cancelled = () => false, watch, aborted } = {}) {
     if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
     const sentences = toSpeech(text);
     if (!sentences.length) return;
     const synthesise = (sentence) => Promise.resolve().then(() => c.tts.say(sentence))
-      .then((wav) => {
-        if (call === c && c.tts.voice !== c.voice) { c.voice = c.tts.voice; emit({ type: 'voice', voice: c.voice }); }
-        return { wav };
-      }, (error) => ({ error }));
+      .then((wav) => ({ wav, voice: c.tts.voice }), (error) => ({ error }));
     let next = synthesise(sentences[0]);
     for (let i = 0; i < sentences.length; i++) {
-      const { wav, error } = await next;
+      const { wav, voice, error } = await (aborted ? Promise.race([next, aborted]) : next);
       if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
       if (error) { log(`tts failed: ${error.message}`); if (c.seq === 0) emit({ type: 'greeting', result: 'failed' }); return; }
+      if (voice !== c.voice) { c.voice = voice; emit({ type: 'voice', voice }); }
       next = i + 1 < sentences.length ? synthesise(sentences[i + 1]) : null;
       await speak(c, c.seq++, wav, watch);
     }
   }
 
-  function queueSpeech(c, text, generation = c.generation, cancelled, watch) {
-    const playing = c.speech.then(() => say(c, text, generation, cancelled, watch));
+  function queueSpeech(c, text, generation = c.generation, options) {
+    const playing = c.speech.then(() => say(c, text, generation, options));
     c.speech = playing.catch((error) => logFor(c, `speech failed: ${error.message}`));
     return playing;
   }
@@ -396,16 +394,20 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.lookupTurn = ctx;
     if (stale()) controller.abort();
     let expired = false;
-    const cue = (text) => { if (!privateTurn && !signal.aborted) queueSpeech(c, text, generation, () => signal.aborted); };
+    const aborted = new Promise((_, reject) => {
+      const fail = () => reject(new Error('aborted'));
+      if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
+    });
+    const cue = (text) => {
+      if (!privateTurn && !signal.aborted) queueSpeech(c, text, generation, {
+        cancelled: () => signal.aborted, aborted: aborted.catch((error) => ({ error })),
+      });
+    };
     const timers = [
       clock.setTimeout(() => cue('One moment.'), 3000),
       clock.setTimeout(() => cue('Still looking.'), 25000),
       clock.setTimeout(() => { expired = true; controller.abort(); }, Math.max(0, deadline - now())),
     ];
-    const aborted = new Promise((_, reject) => {
-      const fail = () => reject(new Error('aborted'));
-      if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
-    });
     const attributed = !privateTurn && (c.providerSelection || !!question.providerRequest);
     const responses = [];
     let interrupted = false;
@@ -699,7 +701,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       cancelWatch(c);
       return true;
     };
-    watch.speak = (text) => queueSpeech(c, text, origin.generation, cancelled, watch);
+    watch.speak = (text) => queueSpeech(c, text, origin.generation, { cancelled, watch });
     let established = false;
     async function read() {
       if (cancelled()) return;

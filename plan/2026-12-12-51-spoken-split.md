@@ -53,7 +53,11 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1 red: `node --test --test-name-pattern='a cancelled lookup cue releases the speech queue during synthesis' web/test/call.test.js` → 1 failed. The bot received no speech while the replacement answer was expected.
+- 1 red: `node --test --test-name-pattern='a cancelled lookup cue|stop and spoken leave discard|a discarded cue cannot' web/test/call.test.js` → 3 failed, 1 passed. The replacement answer was delayed and the discarded voice was published during Stop and after supersession. Playback acknowledgement passed.
+- 1: `node --test web/test/call.test.js` → 154 passed, 0 failed.
+- O1: `node --test web/test/call.test.js` → Deferred cue resolution and rejection both allowed the replacement answer through without late playback.
+- O2: `node --test web/test/call.test.js` → Playback acknowledgement, spoken-length and provider comparison tests passed.
 
 ## Review triage
 

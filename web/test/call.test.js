@@ -1377,7 +1377,7 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay, tts } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
@@ -1392,7 +1392,7 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira
       return { result: {} };
     },
   };
-  const f = setup({ sourceSnapshot, sourceStandup, ttsSay, brainTurn: async (snap, options) => {
+  const f = setup({ sourceSnapshot, sourceStandup, ttsSay, tts, brainTurn: async (snap, options) => {
     turns.push(options);
     const ctx = options.lookup && contexts.get(options.lookup.token);
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
@@ -1815,19 +1815,97 @@ test('lookups off: no turn context, limits or record, even when the parts are pa
   } finally { await f.end(); }
 });
 
-test('a cue queued before the abort does not play after it', async () => {
+function lookupCueCall({ playback = false } = {}) {
   const synthesis = deferred();
-  let first = true;
-  const f = lookupCall({ ttsSay: async (s) => { if (s === 'One moment.') await synthesis.promise; return Buffer.from(s); },
-    brainTurn: (ctx, options) => (first ? (first = false, untilAborted(ctx, options)) : { text: 'Unknown.', cost: 0 }) });
-  try {
-    await f.manager.start('link');
-    await f.heard('1', 'Factory, why is FCT-1 blocked?'); await settle();
+  let started = false;
+  const tts = { voice: 'initial', async say(text) {
+    if (text === 'One moment.') {
+      started = true;
+      if (!playback) {
+        await synthesis.promise;
+        tts.voice = 'discarded';
+      }
+    }
+    return Buffer.from(text);
+  } };
+  const f = lookupCall({ tts, brainTurn: (ctx, options) => ctx === f.contexts.get('token-1')
+    ? untilAborted(ctx, options) : { text: 'Unknown.', cost: 0 } });
+  async function startCue() {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: viewFor('alpha') });
+    await f.heard('1', 'Factory, why is FCT-1 blocked?');
     f.clock.tick(3000); await settle();
-    assert.deepEqual(f.said(), []);
-    await f.heard('2', 'Factory, what is in progress?'); await settle();
-    synthesis.resolve(); await settle();
-    assert.deepEqual(f.said(), ['Unknown.']);
+    assert.ok(started, 'the lookup cue reached synthesis');
+  }
+  return { ...f, synthesis, startCue };
+}
+
+test('a cancelled lookup cue releases the speech queue during synthesis', async () => {
+  for (const fail of [false, true]) {
+    const f = lookupCueCall();
+    try {
+      await f.startCue();
+      await f.heard('2', 'Factory, what is in progress?');
+      assert.deepEqual(f.said(), ['Unknown.']);
+      f.synthesis.resolve(fail ? Promise.reject(new Error('discarded cue')) : undefined);
+      await settle();
+      assert.deepEqual(f.said(), ['Unknown.']);
+      assert.ok(!f.events.some((e) => e.type === 'log' && /(?:speech|tts) failed/.test(e.message)));
+    } finally { await f.end(); }
+  }
+});
+
+test('a cancelled lookup cue already playing waits for its playback acknowledgement', async () => {
+  const f = lookupCueCall({ playback: true });
+  try {
+    await f.startCue();
+    await f.heard('2', 'Factory, what is in progress?');
+    assert.ok(f.events.some((e) => e.type === 'answer' && e.text === 'Unknown.'));
+    assert.deepEqual(f.said(), ['One moment.']);
+    await finishSpeech(f);
+    assert.deepEqual(f.said(), ['One moment.', 'Unknown.']);
+  } finally { await f.end(); }
+});
+
+test('stop and spoken leave discard a cue still synthesizing', async () => {
+  for (const leave of [false, true]) {
+    const f = lookupCueCall();
+    try {
+      await f.startCue();
+      if (leave) {
+        await f.heard('2', 'Factory, leave.');
+        assert.deepEqual(f.said(), ['Leaving now.']);
+        await finishSpeech(f);
+      }
+      if (leave) {
+        await endCall(f);
+        await f.manager.start('link', { binding: bindingFor('Beta', [2]), view: viewFor('beta') });
+      } else {
+        f.manager.stop();
+        await settle();
+        assert.ok(f.messages().some((m) => m.type === 'leave'));
+      }
+      f.synthesis.resolve(); await settle();
+      assert.ok(!f.events.some((e) => e.type === 'voice' && e.voice === 'discarded'));
+      assert.deepEqual(f.said(), leave ? ['Leaving now.'] : []);
+    } finally {
+      await endCall(f);
+      f.restore();
+    }
+  }
+});
+
+test('a discarded cue cannot publish a voice change', async () => {
+  const f = lookupCueCall();
+  try {
+    await f.startCue();
+    await f.heard('2', 'Factory, what is in progress?');
+    const beforeSettlement = f.said();
+    const voices = () => f.events.filter((e) => e.type === 'voice');
+    const before = voices();
+    f.synthesis.resolve(); await settle();
+    assert.deepEqual(voices(), before);
+    assert.equal(f.manager.current().find((e) => e.type === 'voice').voice, 'initial');
+    assert.deepEqual(beforeSettlement, ['Unknown.']);
   } finally { await f.end(); }
 });
 
