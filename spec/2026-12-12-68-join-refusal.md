@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 68
 intent: intent/2026-12-12-68-join-refusal.md
 ---
