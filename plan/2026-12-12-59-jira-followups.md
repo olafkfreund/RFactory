@@ -105,4 +105,7 @@ Remove the Jira write binding and revoke the write account’s API token. Restor
 
 ## Review triage
 
-Pending review.
+- Codex (gpt-6.2-astra) diff review: 7 confirmed (421 replay, GitHub token reuse, cross-project principal, stale transition, transitions read with the read account, lost workspace restriction, recovery with writes off). All fixed.
+- Codex re-check 1: 3 confirmed (record-tool leak, GitHub reuse with lookups off, cross-site reuse). All fixed. Re-check 2: 2 confirmed (mounted dormant credentials skipped). Fixed.
+- agy (gemini-4-neon-medium, plan mode): record-tool leak (duplicate of Codex), dormant mounts (fixed, then narrowed after re-check 2), recovery with switches off (kept, recorded in Deviations). Its "shared transport not reused" note is accepted as is: the protections are duplicated, not weakened. Evidence and graph notes were resolved by the lead.
+- Review output is advice; no reviewer approved anything.
