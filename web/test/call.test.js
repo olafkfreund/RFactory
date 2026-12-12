@@ -12,6 +12,7 @@ const { createInvestigationManager } = require('../investigations.js');
 const { createGrantManager } = require('../grants.js');
 const { hashLink } = require('../schedule.js');
 const { makeRedactor } = require('../../core/src/redact.js');
+const { createCfactorySource } = require('../../core/src/sources/cfactory.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
@@ -90,11 +91,12 @@ function pairingCall(t, config = {}) {
   const link = 'https://teams.microsoft.com/meet/123?p=not-for-the-log';
   const clock = fakeClock();
   const rows = [], speech = [], questions = [], transcriptions = [];
-  const slot = { id: 'slot', ends_at: 500000 };
+  const slot = config.slot ?? { id: 'slot', ends_at: 500000 };
   const record = { append: async (row) => { rows.push(row); await config.append?.(row); } };
   const grants = createGrantManager({ clock, record, roles: { has: () => true },
     schedule: { match: ({ linkHash, projectId }) => linkHash === hashLink(link) && projectId === (config.projectId ?? null) ? slot : null } });
-  const f = setup({ extra: { clock, grants }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
+  const actions = config.actions?.(grants);
+  const f = setup({ extra: { clock, grants, actions }, listen: config.listen ?? 'audio', stt: { transcribe: async (pcm) => {
     transcriptions.push(pcm); return { text: '' };
   } }, brainTurn: async (...args) => { questions.push(args); return { text: '' }; },
   ttsSay: async (text) => { speech.push(text); return Buffer.from(text); } });
@@ -109,7 +111,7 @@ function pairingCall(t, config = {}) {
     child.output({ type: 'pairing-result', code_id, displayed });
     return requested;
   }
-  return { ...f, request, grants, clock, link, rows, speech, questions, transcriptions };
+  return { ...f, request, grants, actions, clock, link, rows, speech, questions, transcriptions };
 }
 
 test('pairing follows in-call state, clears the bot tile and speaks activation and revoke once', async (t) => {
@@ -939,9 +941,10 @@ test('standup cache is separate and a warm question snapshot keeps its read time
     f.clock.tick(100);
     await f.heard('2', 'Factory, stand up.');
     spoken = await finishSpeech(f, spoken);
-    await f.heard('3', 'Factory, stand up.');
+    await f.heard('3', "Factory, what's next?");
     spoken = await finishSpeech(f, spoken);
     assert.equal(standups, 1);
+    assert.equal(f.events.filter((e) => e.type === 'answer').at(-1).text, 'Next up: FCT-2: Ready card.');
     f.clock.tick(100);
     await f.heard('4', 'Factory, why is FCT-1 blocked?');
     spoken = await finishSpeech(f, spoken);
@@ -961,48 +964,53 @@ test('standup cache is separate and a warm question snapshot keeps its read time
   } finally { f.restore(); }
 });
 
-test('a slow standup read still says One moment after three seconds', async () => {
-  const pending = deferred();
-  const f = setup({ sourceStandup: () => pending.promise });
-  try {
-    await f.manager.start('link');
-    await f.heard('1', 'Factory, stand up.');
-    f.clock.tick(2999); await flush();
-    assert.equal(f.messages().filter((m) => m.type === 'speak').length, 0);
-    f.clock.tick(1); await flush();
-    const moment = f.messages().find((m) => m.type === 'speak');
-    assert.equal(Buffer.from(moment.wav, 'base64').toString(), 'One moment.');
-    pending.resolve(f.standup); await flush();
-    assert.ok(f.events.some((e) => e.type === 'answer'));
-    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
-  } finally { f.restore(); }
-});
+for (const command of ['stand up.', "what's next?"]) {
+  test(`a slow ${command} read still says One moment after three seconds`, async () => {
+    const pending = deferred();
+    const f = setup({ sourceStandup: () => pending.promise });
+    try {
+      await f.manager.start('link');
+      await f.heard('1', `Factory, ${command}`);
+      f.clock.tick(2999); await flush();
+      assert.equal(f.messages().filter((m) => m.type === 'speak').length, 0);
+      f.clock.tick(1); await flush();
+      const moment = f.messages().find((m) => m.type === 'speak');
+      assert.equal(Buffer.from(moment.wav, 'base64').toString(), 'One moment.');
+      pending.resolve(f.standup); await flush();
+      assert.ok(f.events.some((e) => e.type === 'answer'));
+      const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+    } finally { f.restore(); }
+  });
 
-test('failed standup reads log only a code and speak the existing fallback', async () => {
-  const f = setup({ sourceStandup: async () => { throw new Error('private-marker'); } });
-  try {
-    await f.manager.start('link');
-    await f.heard('1', 'Factory, stand up.'); await flush();
-    assert.ok(f.events.some((e) => e.type === 'log' && e.message === 'source failed: source-error'));
-    assert.doesNotMatch(JSON.stringify(f.events), /private-marker/);
-    assert.equal(f.events.filter((e) => e.type === 'answer').length, 0);
-    const fallback = f.messages().find((m) => m.type === 'speak');
-    assert.equal(Buffer.from(fallback.wav, 'base64').toString(), "Sorry, I can't answer that right now.");
-    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
-  } finally { f.restore(); }
-});
+  test(`failed ${command} reads log only a code and speak the existing fallback`, async () => {
+    const f = setup({ sourceStandup: async () => { throw new Error('private-marker'); } });
+    try {
+      await f.manager.start('link');
+      await f.heard('1', `Factory, ${command}`); await flush();
+      assert.ok(f.events.some((e) => e.type === 'log' && e.message === 'source failed: source-error'));
+      assert.doesNotMatch(JSON.stringify(f.events), /private-marker/);
+      assert.equal(f.events.filter((e) => e.type === 'answer').length, 0);
+      const fallback = f.messages().find((m) => m.type === 'speak');
+      assert.equal(Buffer.from(fallback.wav, 'base64').toString(), "Sorry, I can't answer that right now.");
+      const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+    } finally { f.restore(); }
+  });
 
-test('a standup result arriving after stop emits no answer', async () => {
-  const pending = deferred();
-  const f = setup({ sourceStandup: () => pending.promise });
-  try {
-    await f.manager.start('link');
-    await f.heard('1', 'Factory, stand up.');
-    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
-    pending.resolve(f.standup); await flush();
-    assert.equal(f.events.filter((e) => e.type === 'answer').length, 0);
-  } finally { f.restore(); }
-});
+  test(`a ${command} result arriving after stop emits no answer`, async () => {
+    const pending = deferred();
+    let reads = 0;
+    const f = setup({ sourceStandup: () => { reads++; return pending.promise; } });
+    try {
+      await f.manager.start('link');
+      await f.heard('1', `Factory, ${command}`);
+      assert.equal(reads, 1);
+      const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+      pending.resolve(f.standup); await flush();
+      assert.equal(f.events.filter((e) => e.type === 'answer').length, 0);
+      assert.deepEqual(said(f), []);
+    } finally { f.restore(); }
+  });
+}
 
 test('slow source triggers one moment at three seconds and brain failure speaks fallback', async () => {
   const pending = deferred();
@@ -1419,13 +1427,13 @@ test('an explicit model is the call default, and a one-question override returns
     assert.deepEqual(f.manager.current().find(({ type }) => type === 'provider'),
       { type: 'provider', provider: configuredClaude.provider, model: configuredClaude.model });
     let spokenAt = 0;
-    for (const [i, command] of ['what is blocked?', 'ask OpenAI: what now?', 'what is next?'].entries()) {
+    for (const [i, command] of ['what is blocked?', 'ask OpenAI: what now?', 'what is in progress?'].entries()) {
       await f.heard(String(i), `Factory, ${command}`);
       spokenAt = await finishSpeech(f, spokenAt);
       assert.equal(f.manager.current().find(({ type }) => type === 'provider').provider, 'anthropic');
     }
     assert.deepEqual(f.turns.map(({ model, question }) => [model, question]),
-      [[configuredClaude.model, 'what is blocked?'], [configuredClaude.model, 'what is next?']]);
+      [[configuredClaude.model, 'what is blocked?'], [configuredClaude.model, 'what is in progress?']]);
     assert.deepEqual(openAiTurns.map(([config, { question }]) => [config, question]), [[OPENAI_CHOICE, 'what now?']]);
     assert.deepEqual(f.events.filter(({ type }) => type === 'answer').map(({ provider, model }) => [provider, model]),
       [['anthropic', 'claude-x'], ['openai', 'gpt-5-mini-2025-08-07'], ['anthropic', 'claude-x']]);
@@ -1536,6 +1544,9 @@ test('a lookup answer is spoken as at most 3 sentences without markdown; the pag
     assert.equal(spoken(long), 'One is done. Two is open. Three is left.');
     assert.equal(spoken('Only one.'), 'Only one.');
     assert.equal(spoken('A. B? C! D.'), 'A. B? C!');
+    assert.equal(spoken('The title is "Why jobs fail." Two? Three! Four.'), 'The title is "Why jobs fail." Two? Three!');
+    assert.equal(spoken('One.”) Two? Three! Four.'), 'One.”) Two? Three!');
+    assert.equal(spoken('One (queued) today. Two? Three! Four.'), 'One (queued) today. Two? Three!');
   } finally { await f.end(); }
 });
 
@@ -1614,7 +1625,7 @@ test('the deadline ends a turn whose snapshot never arrives', async () => {
 });
 
 for (const [name, interrupt] of [
-  ['a new question', (f) => f.heard('2', 'Factory, what is next?')],
+  ['a new question', (f) => f.heard('2', 'Factory, what is in progress?')],
   ['a standup', (f) => f.heard('2', 'Factory, stand up.')],
   ['a leave', (f) => f.heard('2', 'Factory, leave.')],
   ['Stop', (f) => { f.manager.stop(); }],
@@ -1637,6 +1648,65 @@ for (const [name, interrupt] of [
   });
 }
 
+test('what’s next in a separate caption aborts a running lookup', async () => {
+  let signal;
+  const f = lookupCall({ brainTurn: (ctx, options) => {
+    signal = options.signal;
+    return untilAborted(ctx, options);
+  } });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', 'Factory, what is slow?');
+    assert.equal(signal.aborted, false);
+    await f.heard('2', "Factory, what's next?");
+    await speakAll(f);
+    assert.equal(signal.aborted, true);
+    assert.equal(f.turns.length, 1);
+    assert.deepEqual(f.records.map((r) => r.outcome), ['aborted']);
+    assert.deepEqual(f.events.filter((e) => e.type === 'answer').map((e) => e.text), ['Next up: FCT-2: Ready card.']);
+    assert.deepEqual(said(f), ['Next up: F C T 2: Ready card.']);
+  } finally { await f.end(); }
+});
+
+test('what’s next in the same caption waits for the lookup answer', async () => {
+  const pending = deferred();
+  const f = lookupCall({ brainTurn: () => pending.promise });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', "Factory, what is slow? Factory, what's next?");
+    assert.equal(f.turns[0].signal.aborted, false);
+    assert.equal(f.turns.length, 1);
+    assert.deepEqual(f.events.filter((e) => e.type === 'answer'), []);
+    pending.resolve({ text: 'FCT-1 is blocked.', cost: 0 });
+    await speakAll(f);
+    assert.deepEqual(f.events.filter((e) => e.type === 'answer').map((e) => e.text),
+      ['FCT-1 is blocked.', 'Next up: FCT-2: Ready card.']);
+    assert.deepEqual(said(f), ['F C T 1 is blocked.', 'Next up: F C T 2: Ready card.']);
+    assert.deepEqual(f.records.map((r) => r.outcome), ['answered']);
+    assert.equal(f.turns.length, 1);
+  } finally { await f.end(); }
+});
+
+test('what’s next leaves the last lookup question available for a second opinion', async () => {
+  const openAiQuestions = [];
+  const f = lookupCall({ scope: providerScope(),
+    openAi: async (_config, _snapshot, options) => {
+      openAiQuestions.push(options.question);
+      return { text: 'FCT-1 is blocked.', cost: 0 };
+    } });
+  try {
+    await f.manager.start('link', { binding: providerBinding,
+      view: { snapshot: async () => f.snapshot, standupData: async () => f.standup } });
+    for (const [i, command] of ['why is FCT-1 blocked?', "what's next?", 'second opinion'].entries()) {
+      await f.heard(String(i), `Factory, ${command}`);
+      await speakAll(f);
+    }
+    assert.ok(f.events.some((e) => e.type === 'answer' && e.text === 'Next up: FCT-2: Ready card.'));
+    assert.deepEqual(f.turns.map((turn) => turn.question), ['why is FCT-1 blocked?', 'why is FCT-1 blocked?']);
+    assert.deepEqual(openAiQuestions, ['why is FCT-1 blocked?']);
+  } finally { await f.end(); }
+});
+
 test('#62: both requests of a two-wake caption are answered in order; a later caption still aborts', async () => {
   let later;
   const asked = [];
@@ -1653,11 +1723,11 @@ test('#62: both requests of a two-wake caption are answered in order; a later ca
     assert.deepEqual(f.records.map((r) => r.outcome), ['answered']);
     assert.equal(f.events.filter((e) => e.type === 'answer').length, 2);
     assert.ok(f.events.find((e) => e.type === 'answer').snapshot, 'the question is answered first');
-    await f.heard('2', 'Factory, what is slow? Factory, what is next?'); await settle();
+    await f.heard('2', 'Factory, what is slow? Factory, what is in progress?'); await settle();
     assert.equal(later.aborted, false);
     await f.heard('3', 'Factory, and now?'); await speakAll(f);
     assert.equal(later.aborted, true);
-    assert.deepEqual(asked, ["what's blocked", 'what is slow', 'what is next?', 'and now?']);
+    assert.deepEqual(asked, ["what's blocked", 'what is slow', 'what is in progress?', 'and now?']);
   } finally { await f.end(); }
 });
 
@@ -1755,7 +1825,7 @@ test('a cue queued before the abort does not play after it', async () => {
     await f.heard('1', 'Factory, why is FCT-1 blocked?'); await settle();
     f.clock.tick(3000); await settle();
     assert.deepEqual(f.said(), []);
-    await f.heard('2', 'Factory, what is next?'); await settle();
+    await f.heard('2', 'Factory, what is in progress?'); await settle();
     synthesis.resolve(); await settle();
     assert.deepEqual(f.said(), ['Unknown.']);
   } finally { await f.end(); }
@@ -1786,7 +1856,7 @@ test('a brain that ignores the signal cannot hang the queue', async () => {
   try {
     await f.manager.start('link');
     await f.heard('1', 'Factory, why is FCT-1 blocked?'); await settle();
-    await f.heard('2', 'Factory, what is next?'); await settle();
+    await f.heard('2', 'Factory, what is in progress?'); await settle();
     assert.equal(calls, 2);
     f.clock.tick(90000); await settle();
     await finishSpeech(f); await settle();
@@ -1940,7 +2010,8 @@ test('writes: a project without the default repository takes an action like any 
     await f.heard('a', 'Factory, create a card called Login');
     await speakAll(f);
     assert.equal(actions.requests.length, 1);
-    assert.deepEqual(actions.started, [[1, options]]);
+    assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+    assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
     assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
     await endCall(f);
   } finally { f.restore(); }
@@ -1958,7 +2029,8 @@ test('writes: every project proposes actions, shares, investigations and desktop
         await speakAll(f);
       }
       assert.deepEqual([actions, shares, investigations, desktop].map((m) => m.requests.length), [1, 1, 1, 1]);
-      assert.deepEqual(actions.started, [[1, options]]);
+      assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
+      assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
       assert.deepEqual(investigations.started, [[1, options]]);
       assert.equal(shares.started[0][1].binding, options.binding);
       assert.equal(shares.started[0][1].view, options.view);
@@ -2145,6 +2217,83 @@ test('a project standup is read from the call\'s own view', async () => {
     await endCall(f);
   } finally { f.restore(); }
 });
+
+test('what’s next reads only the bound project and speaks the first three ready cards in board order', async (t) => {
+  const secret = 'ghp_' + 'A'.repeat(36);
+  const cards = [
+    { card_key: 'OTH-9', title: 'Foreign card', repository_id: 2 },
+    { card_key: 'ALP-9', title: 'Conflicting card', repository_id: 1, issue_ref: 'owner/other#9' },
+    ...[['ALP-4', 'Zebra task'], ['ALP-2', `Alpha ${secret}`], ['ALP-1', 'Middle task'], ['ALP-3', 'Beta task']]
+      .map(([card_key, title]) => ({ card_key, title, repository_id: 1 })),
+  ].map((card) => ({ ...card, status: 'ready' }));
+  const replies = {
+    cfactory_list_git_repositories: { repositories: [{ id: 1, project: 'owner/alpha' }, { id: 2, project: 'owner/other' }] },
+    cfactory_list_cards: { cards },
+    cfactory_card_sync_state: { repositories: [{ repository_id: 1, stale: false, last_polled_at: 'today' }] },
+  };
+  const client = { async callTool({ name }) {
+    assert.ok(Object.hasOwn(replies, name), name);
+    return { content: [{ type: 'text', text: JSON.stringify(replies[name]) }] };
+  } };
+  const alphaView = createCfactorySource({ client, repositoryId: 2 }).forRepositories([1], { name: 'Alpha' });
+  let defaultReads = 0, brainCalls = 0, lookupCalls = 0;
+  const f = setup({
+    sourceStandup: async () => { defaultReads++; return { ...f.standup, cards: [cards[0]] }; },
+    sourceSnapshot: async () => { defaultReads++; throw new Error('default-source-read'); },
+    brainTurn: async () => { brainCalls++; throw new Error('brain-called'); },
+    extra: { scope: { lookups_enabled: true }, lookups: {},
+      lookupsFor: () => ({ lookups: {}, githubs: [] }),
+      endpoint: { register() { lookupCalls++; throw new Error('lookup-called'); } } },
+  });
+  t.after(f.restore);
+  await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view: alphaView });
+  t.after(() => endCall(f));
+  await f.heard('1', "Factory, what's next?");
+  await speakAll(f);
+  assert.deepEqual([defaultReads, brainCalls, lookupCalls], [0, 0, 0]);
+  const answer = f.events.find((event) => event.type === 'answer');
+  assert.ok(answer, 'the ready queue emits an answer');
+  assert.deepEqual(Object.keys(answer).sort(), ['counts', 'text', 'type']);
+  assert.equal(answer.counts.next, 4);
+  assert.equal(answer.text, 'Next up: ALP-4: Zebra task; ALP-2: Alpha [redacted]; ALP-1: Middle task.');
+  assert.deepEqual(said(f), ['Next up: A L P 4: Zebra task; A L P 2: Alpha [redacted]; A L P 1: Middle task.']);
+  assert.doesNotMatch(JSON.stringify(f.events), /ALP-3|OTH-9|ALP-9|Beta task|Foreign card|Conflicting card|ghp_/);
+});
+
+test('what’s next redacts secret-shaped card keys and titles in events and speech', async (t) => {
+  const secret = 'ghp_' + 'A'.repeat(36);
+  const f = setup({ sourceStandup: async () => ({ ...f.standup,
+    cards: [{ card_key: secret, status: 'ready', title: `Ship ${secret}` }] }) });
+  t.after(f.restore);
+  await f.manager.start('link');
+  t.after(() => endCall(f));
+  await f.heard('1', "Factory, what's next?");
+  await speakAll(f);
+  const expected = 'Next up: [redacted]: Ship [redacted].';
+  assert.equal(f.events.find((event) => event.type === 'answer')?.text, expected);
+  assert.deepEqual(said(f), [expected]);
+  assert.doesNotMatch(JSON.stringify([f.events, said(f)]), /ghp_/);
+});
+
+for (const [state, withCard, expected] of [
+  ['current', false, ['No ready cards on the board.']],
+  ['stale', false, ['Ready queue could not be confirmed.', 'Issue data is stale.']],
+  ['unavailable', false, ['Ready queue could not be confirmed.', 'Issue data is unavailable.']],
+  ['stale', true, ['Next up: F C T 2: Ready card.', 'Issue data is stale.']],
+  ['unavailable', true, ['Next up: F C T 2: Ready card.', 'Issue data is unavailable.']],
+]) {
+  test(`what’s next speaks the ${withCard ? 'non-empty' : 'empty'} ready queue with ${state} issue data`, async (t) => {
+    const f = setup({ sourceStandup: async () => ({ ...f.standup,
+      freshness: { state, last_polled_at: null }, cards: withCard ? f.standup.cards : [] }) });
+    t.after(f.restore);
+    await f.manager.start('link');
+    t.after(() => endCall(f));
+    await f.heard('1', "Factory, what's next?");
+    await speakAll(f);
+    assert.deepEqual(said(f), expected);
+    assert.equal(f.events.find((e) => e.type === 'answer')?.text, expected.join(' ').replace('F C T 2', 'FCT-2'));
+  });
+}
 
 // #58: standup notes
 function fakeNotes({ count = 0 } = {}) {
@@ -2370,8 +2519,308 @@ test('workspace typed turns stay read-only and private to their requester', asyn
   assert.equal(f.manager.meetingState(id, 'two@example.com').question, undefined);
   assert.doesNotMatch(JSON.stringify(f.events), /Move FCT-1|Private answer/);
   assert.equal(f.messages().filter(({ type }) => type === 'speak').length, 0);
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', "Factory, what's next?").state, 'queued');
+  await flush();
+  assert.equal(inputs[1].question, "Factory, what's next?");
+  assert.equal(inputs[1].privateTurn, true);
+  assert.equal(f.manager.meetingState(id, 'one@example.com').question.answer, 'Private answer.');
+  assert.equal(f.events.some((e) => e.kind === 'next' || e.type === 'answer'), false);
+  assert.deepEqual(said(f), []);
   const stopping = f.manager.stop();
   child.close();
   await stopping;
   assert.equal(f.manager.askMeeting(id, 'one@example.com', 'too late').error, 'stale-meeting');
 });
+
+for (const action of ['code_card', 'run_card']) {
+  test('spoken ' + action + ' follows the live call grant', async (t) => {
+    const email = 'approve@example.com';
+    const rows = [], writes = [];
+    const slot = { id: 'slot', ends_at: 500000 };
+    const f = pairingCall(t, { slot, listen: 'platform', actions: (grants) => createActionManager({
+      enabled: true, grants, scope: { writes_enabled: true, elevated_builds_enabled: true },
+      roles: { has: () => true }, redactor: makeRedactor([]),
+      record: { append: async (row) => rows.push(row), unfinished: () => [] },
+      brain: { propose: async () => ({ action, args: { card_key: 'FCT-1' } }) },
+      writer: { apply: async (...args) => { writes.push(args); return { outcome: 'done (started)' }; } },
+      readSource: { snapshot: async () => ({ items: [{ id: 'FCT-1' }] }),
+        getCard: async () => ({ inRepository: true, card: { updated_at: 'today' } }) },
+    }) });
+    await f.actions.recover();
+    await f.manager.start(f.link);
+    const child = f.children[0];
+    t.after(() => child.close());
+    const state = (state) => child.output({ type: 'state', state });
+    state('in-call');
+    child.output({ type: 'pairing-display', ready: true });
+    let turn = 0;
+    const ask = async () => {
+      child.output({ type: 'heard', id: String(++turn), speaker: 'Caller', final: true,
+        text: 'Factory, ' + (action === 'run_card' ? 'run' : 'build') + ' FCT-1' });
+      f.clock.tick(1500);
+      await speakAll(f);
+    };
+    const refused = async () => {
+      const start = f.speech.length;
+      await ask();
+      assert.equal(rows.at(-1).state, 'refused');
+      assert.match(f.speech.slice(start).join(' '), /Needs elevation/);
+      assert.deepEqual(f.actions.list().pending, []);
+    };
+    const pair = async (scope) => {
+      await f.request(email, scope);
+      const { code } = f.messages().findLast(({ type }) => type === 'pairing-code');
+      const result = await f.manager.verifyPairing(email, code);
+      assert.equal(result.status, 200);
+      return result.grant;
+    };
+    await refused();
+    const tests = await pair('tests');
+    await refused();
+    await f.manager.revokeGrant(email, tests.grant_id);
+    const grant = await pair('branch-write');
+    await ask();
+    const [item] = f.actions.list().pending;
+    assert.equal(item?.grant_id, grant.grant_id);
+    assert.equal(Object.hasOwn(item, 'project_id'), false);
+    assert.equal((await f.actions.approve(item.id, email, item.hash)).status, 200);
+    await f.manager.revokeGrant(email, grant.grant_id);
+    await refused();
+    const expiring = await pair('branch-write');
+    f.clock.tick(expiring.expires_at - f.clock.now());
+    await refused();
+    slot.ends_at = f.clock.now() + 500000;
+    await pair('branch-write');
+    state('lobby');
+    state('in-call');
+    await refused();
+    await pair('branch-write');
+    await ask();
+    const [last] = f.actions.list().pending;
+    await endCall(f);
+    assert.equal((await f.actions.approve(last.id, email, last.hash)).status, 403);
+    assert.equal(writes.length, 1);
+    assert.equal(JSON.stringify(rows).includes(f.link), false);
+    for (const { code } of f.messages().filter(({ type }) => type === 'pairing-code')) {
+      assert.equal(JSON.stringify(rows).includes(code), false);
+    }
+  });
+}
+
+const watchRequest = 'Factory, tell me when the tests on FCT-12 finish.';
+const watchResult = (status, card_key = 'FCT-12') => ({ card_key, stage_runs: { test: { status, log: 'private details' } } });
+const verdict = 'The recorded test status for F C T 12 is passed.';
+
+function watchCall(t, { scope = { test_watch_enabled: true }, ...options } = {}) {
+  const f = setup({ listen: 'platform', ...options, extra: { scope, ...options.extra } });
+  t.after(f.restore);
+  async function start(name = 'Alpha') {
+    const binding = name && bindingFor(name, [1]);
+    const reads = [];
+    const view = { ...viewFor('Card'), lookupCard(key, signal) {
+      const pending = Promise.withResolvers();
+      reads.push({ ...pending, key, signal });
+      return pending.promise;
+    } };
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { binding, view });
+    const child = f.children.at(-1);
+    const writes = [];
+    child.stdin.write = (line) => { writes.push(JSON.parse(line)); return true; };
+    const state = (state) => child.output({ type: 'state', state });
+    state('in-call');
+    let id = 0;
+    const request = (text = watchRequest) => f.heard(++id, text);
+    const speech = () => writes.filter(m => m.type === 'speak').map(m => Buffer.from(m.wav, 'base64').toString());
+    const ack = () => child.output({ type: 'spoke', seq: writes.filter(m => m.type === 'speak').at(-1).seq, result: 'done' });
+    return { binding, reads, child, state, request, writes, speech, ack };
+  }
+  const tick = async (ms) => { await flush(); f.clock.tick(ms); await flush(); };
+  return { ...f, start, tick };
+}
+
+for (const project of ['Alpha', 'Beta']) {
+  test(`test watch isolates late reads when the replacement project is ${project}`, async (t) => {
+    const f = watchCall(t);
+    const a = await f.start();
+    await a.request();
+    assert.equal(a.reads.length, 1, 'first scoped read');
+    const stopped = f.manager.stop();
+    assert.ok(a.reads[0].signal.aborted);
+    a.child.close(); await stopped;
+    const b = await f.start(project);
+    await b.request();
+    assert.equal(b.reads.length, 1);
+    a.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual([a.speech(), b.speech()], [[], []]);
+    await b.request();
+    assert.equal(b.reads.length, 1);
+    b.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual([a.speech(), b.speech()], [[], [verdict]]);
+    b.ack(); await f.tick(60000);
+    assert.equal(b.reads.length, 1);
+  });
+}
+
+test('test watch polls from settlement and coalesces duplicate and busy requests', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request(); await c.request(); await c.request(watchRequest.replace('12', '13'));
+  assert.deepEqual(c.speech(), ['Already watching another card.']); c.ack();
+  await f.tick(60000);
+  assert.deepEqual(c.reads.map(r => r.key), ['FCT-12']);
+  c.reads[0].resolve(watchResult('running'));
+  await f.tick(14999); assert.equal(c.reads.length, 1);
+  await f.tick(1); assert.equal(c.reads.length, 2);
+  c.reads[1].reject(new Error('timeout')); await f.tick(15000);
+  c.reads[2].resolve(watchResult(' PASSED ')); await flush();
+  await c.request(); assert.equal(c.reads.length, 3);
+  assert.deepEqual(c.speech(), ['Already watching another card.', verdict]); c.ack();
+  await f.tick(60000); assert.equal(c.reads.length, 3);
+});
+
+for (const error of ['card-out-of-scope', 'source-error: repository-missing']) {
+  test(`test watch retires on established ${error}`, async (t) => {
+    const f = watchCall(t), c = await f.start();
+    await c.request(); c.reads[0].resolve(watchResult('running')); await f.tick(15000);
+    c.reads[1].reject(new Error(error)); await f.tick(60000);
+    assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 2);
+  });
+}
+
+test('test watch handles foreign cards, initial errors and unknown states', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  for (const reject of [true, false]) {
+    await c.request();
+    const read = c.reads.at(-1);
+    if (reject) read.reject(new Error('private details'));
+    else read.resolve(watchResult('failed', 'FCT-13'));
+    await flush(); assert.equal(c.speech().at(-1), 'The test status is unavailable.'); c.ack(); await flush();
+  }
+  await c.request();
+  for (const status of [undefined, 'almost done']) {
+    c.reads.at(-1).resolve(watchResult(status)); await f.tick(15000);
+    assert.equal(c.speech().length, 2);
+  }
+  c.reads.at(-1).resolve(watchResult(' Done ')); await flush();
+  assert.equal(c.speech().at(-1), 'The recorded test status for F C T 12 is done.'); c.ack();
+  for (const status of ['failed', 'error', 'failure']) {
+    await flush(); await c.request();
+    c.reads.at(-1).resolve(watchResult(status)); await flush();
+    assert.equal(c.speech().at(-1), `The recorded test status for F C T 12 is ${status}.`); c.ack();
+  }
+});
+
+test('test watch releases its slot after a changed binding or child exit', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request(); c.binding.projectId = 'other';
+  c.reads[0].resolve(watchResult('passed')); await f.tick(60000);
+  assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 1);
+  c.binding.projectId = 'alpha'; await c.request();
+  c.child.close(); assert.ok(c.reads[1].signal.aborted);
+  c.reads[1].resolve(watchResult('passed')); await f.tick(60000);
+  assert.deepEqual(c.speech(), []); assert.equal(c.reads.length, 2);
+});
+
+test('test watch closes intake before scanning the rest of the leave caption', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request('Factory, leave. ' + watchRequest); await c.request();
+  assert.deepEqual(c.speech(), ['Leaving now.']); assert.equal(c.reads.length, 0); c.ack();
+});
+
+test('test watch rejects a caption from the previous presence', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  c.child.output({ type: 'heard', id: 1, text: watchRequest, speaker: 'Owner' });
+  c.child.output({ type: 'heard', id: 'self', text: watchRequest, speaker: 'Factory (AI)' });
+  c.state('lobby'); c.state('in-call'); await f.tick(1500);
+  assert.equal(c.reads.length, 0);
+  await f.heard(1, watchRequest);
+  await f.heard(1, watchRequest.replace('12', '13'));
+  await f.heard('self', watchRequest, 'Owner');
+  assert.equal(c.reads.length, 0);
+  await f.heard(2, watchRequest);
+  assert.deepEqual(c.reads.map(read => read.key), ['FCT-12']);
+});
+
+test('a reused caption ID after re-entry dispatches leave and suppresses the stale watch', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('reused', 'The tests are running.');
+  c.state('lobby');
+  c.state('in-call');
+  await f.heard('reused', watchRequest + ' Factory, leave.');
+  assert.equal(c.reads.length, 0);
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  c.ack();
+});
+
+test('replayed leave caption preserves the farewell already playing', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await f.heard('leave', 'Factory, leave.');
+  assert.deepEqual(c.speech(), ['Leaving now.']);
+  const writes = c.writes.slice();
+  await f.heard('leave', 'Factory, leave!');
+  await f.heard('leave', 'Factory, please leave.');
+  assert.deepEqual(c.writes, writes);
+  c.ack();
+});
+
+test('test watch binding mismatch cancels playback before acknowledgement', async (t) => {
+  const f = watchCall(t), c = await f.start();
+  await c.request();
+  c.reads[0].resolve(watchResult('passed')); await flush();
+  assert.deepEqual(c.speech(), [verdict]);
+  c.binding.projectId = 'other';
+  await c.request();
+  assert.deepEqual(c.writes.map(msg => msg.type), ['speak', 'cancel']);
+  assert.equal(c.reads.length, 1);
+  c.ack();
+  c.binding.projectId = 'alpha';
+  await c.request(); assert.equal(c.reads.length, 2);
+});
+
+test('test watch rejects audio transcribed after re-entry', async (t) => {
+  const pending = deferred();
+  const f = watchCall(t, { listen: 'audio', stt: { transcribe: () => pending.promise } }), c = await f.start();
+  c.child.output(audio(1)); await flush(); c.state('lobby'); c.state('in-call');
+  pending.resolve({ text: watchRequest }); await f.tick(1000); assert.equal(c.reads.length, 0);
+  c.child.output(audio(2)); await f.tick(1000); assert.equal(c.reads.length, 1);
+});
+
+for (const event of ['stop', 'lobby']) {
+  test(`test watch cancels unacknowledged child playback synchronously on ${event}`, async (t) => {
+    const hold = deferred();
+    const actions = { subscribe() {}, startCall() {}, endCall: () => hold.promise };
+    const f = watchCall(t, { extra: { actions } }), c = await f.start();
+    await c.request(); c.reads[0].resolve(watchResult('passed')); await flush();
+    assert.deepEqual(c.speech(), [verdict]);
+    const stopping = event === 'stop' ? f.manager.stop() : c.state('lobby');
+    assert.deepEqual(c.writes.map(m => m.type), ['speak', 'cancel']);
+    hold.resolve(); c.ack(); c.child.close(); await stopping;
+  });
+}
+
+for (const delay of ['synthesis', 'queue']) {
+  test(`test watch suppresses stale speech delayed by ${delay}`, async (t) => {
+    const hold = deferred();
+    const f = watchCall(t, { ttsSay: text => delay === 'synthesis' ? hold.promise : Buffer.from(text) });
+    const c = await f.start();
+    if (delay === 'queue') await c.request('Factory, what is blocked?');
+    await c.request(); c.reads[0].resolve(watchResult('passed')); await flush();
+    const before = c.speech();
+    c.state('lobby'); c.state('in-call');
+    if (delay === 'queue') c.ack();
+    else hold.resolve(Buffer.from(verdict));
+    await flush(); assert.deepEqual(c.speech(), before);
+  });
+}
+
+for (const scope of [{}, { test_watch_enabled: false }, { test_watch_enabled: true }]) {
+  test(`test watch skips reads with switch ${scope.test_watch_enabled} and binding ${!scope.test_watch_enabled}`, async (t) => {
+    let questions = 0, polls = 0;
+    const f = watchCall(t, { scope, brainTurn: async () => { questions++; return { text: 'Answer.' }; } });
+    const schedule = f.clock.setTimeout;
+    f.clock.setTimeout = (fn, delay) => { if (delay === 15000) polls++; return schedule(fn, delay); };
+    const c = await f.start(scope.test_watch_enabled ? null : 'Alpha');
+    await c.request(); await f.tick(60000);
+    if (!scope.test_watch_enabled) assert.equal(questions, 1);
+    assert.equal(c.reads.length, 0); assert.equal(polls, 0);
+  });
+}

@@ -29,6 +29,8 @@ test('Factory review data stays out of standup, call, brain record and shared bo
     detail: 'DETAIL_BOUNDARY_MARKER', sync: 'SYNC_BOUNDARY_MARKER',
     criteria: 'CRITERIA_BOUNDARY_MARKER', description: 'DESCRIPTION_BOUNDARY_MARKER',
     comments: 'COMMENTS_BOUNDARY_MARKER', failure: 'SYNC_FAILURE_BOUNDARY_MARKER',
+    readyDescription: 'READY_DESCRIPTION_MARKER', readyCriteria: 'READY_CRITERIA_MARKER',
+    readySync: 'READY_SYNC_MARKER', readyComments: 'READY_COMMENTS_MARKER',
   };
   const allMarkers = new RegExp(Object.values(marker).join('|'));
   const card = {
@@ -38,6 +40,14 @@ test('Factory review data stays out of standup, call, brain record and shared bo
     stage_runs: { code: { service: 'aifactory', status: 'failed', detail: marker.detail } },
     github_sync_error: marker.sync, comments: [{ body: marker.comments }],
   };
+  const secret = 'ghp_' + 'A'.repeat(36);
+  const ready = {
+    card_key: 'FCT-2', title: `Ready ${secret}`, status: 'ready', repository_id: 2,
+    issue_ref: 'owner/repo#13', correlation_key: null, stage_runs: { code: null },
+    description: marker.readyDescription, acceptance_criteria: [marker.readyCriteria],
+    github_sync_error: marker.readySync, comments: [{ body: marker.readyComments }],
+  };
+  const cards = [card, ready];
   const repos = { repositories: [{ id: 2, project: 'owner/repo' }], default_repository_id: 2 };
   const reply = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
   const client = {
@@ -45,7 +55,7 @@ test('Factory review data stays out of standup, call, brain record and shared bo
     async callTool({ name }) {
       if (name === 'cfactory_card_sync_state') throw new Error(marker.failure);
       if (name === 'cfactory_list_git_repositories') return reply(repos);
-      if (name === 'cfactory_list_cards') return reply({ cards: [card] });
+      if (name === 'cfactory_list_cards') return reply({ cards });
       if (name === 'cfactory_get_card') return reply(card);
       if (name === 'cfactory_card_comments') return reply({ issue_ref: card.issue_ref, synced_at: '2026-11-23T00:00:00Z',
         comments: [{ author: 'Ada', body: marker.comments }] });
@@ -55,8 +65,11 @@ test('Factory review data stays out of standup, call, brain record and shared bo
   const redactor = makeRedactor([]);
   const source = createCfactorySource({ client, clientFactory: () => client, mcpUrl: 'https://example.org/mcp', key: 'stub-key', repositoryId: 2, redactor });
   const brainInputs = [];
-  const brain = recordBrain({ turn: async (snapshot) => { brainInputs.push(snapshot); return { text: 'FCT-1 is blocked.' }; } },
-    redactor, process.env.RFACTORY_BRAIN_RECORD);
+  const brain = recordBrain({ turn: async (snapshot) => {
+    brainInputs.push(snapshot);
+    const readyTitle = snapshot.items.find(({ id }) => id === ready.card_key).title;
+    return { text: `FCT-1 is blocked. FCT-2 is titled ${readyTitle}.` };
+  } }, redactor, process.env.RFACTORY_BRAIN_RECORD);
 
   const server = createApp({ source, brain, redactor,
     roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'member@example.com' }) });
@@ -113,22 +126,37 @@ test('Factory review data stays out of standup, call, brain record and shared bo
     for (let i = 0; i < 50 && events.filter((event) => event.type === 'answer').length === count; i++) await flush();
     assert.equal(events.filter((event) => event.type === 'answer').length, count + 1);
   };
-  await heard('1', 'Factory, stand up.');
-  await heard('2', 'Factory, why is FCT-1 blocked?');
-  const questionAnswer = events.filter((event) => event.type === 'answer').at(-1).text;
-  const questionSpeech = toSpeech(questionAnswer)[0];
-  for (let i = 0; i < 50 && !spoken.includes(questionSpeech); i++) await flush();
+  await heard('1', 'Factory, why is FCT-1 blocked?');
+  const questionAnswer = events.find((event) => event.type === 'answer');
+  assert.equal(questionAnswer.text, 'FCT-1 is blocked. FCT-2 is titled Ready [redacted].');
+  assert.equal(questionAnswer.snapshot.items.find(({ id }) => id === ready.card_key)?.title, 'Ready [redacted]');
+  const questionSpeech = toSpeech(questionAnswer.text);
+  for (let i = 0; i < 50 && !spoken.includes(questionSpeech.at(-1)); i++) await flush();
+  assert.deepEqual(spoken, questionSpeech);
+  await heard('2', 'Factory, stand up.');
+  await heard('3', "Factory, what's next?");
+  assert.equal(events.filter((event) => event.type === 'answer').at(-1).text,
+    'Next up: FCT-2: Ready [redacted]. Issue data is unavailable.');
+  const readySpeech = 'Next up: F C T 2: Ready [redacted].';
+  for (let i = 0; i < 50 && !spoken.includes(readySpeech); i++) await flush();
+  assert.ok(spoken.includes(readySpeech));
   assert.equal(brainInputs.length, 1);
-  assert.ok(spoken.includes(questionSpeech));
-  assert.ok(fs.existsSync(process.env.RFACTORY_BRAIN_RECORD));
+  const record = fs.readFileSync(process.env.RFACTORY_BRAIN_RECORD, 'utf8');
+  const records = record.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].snapshot.items.find(({ id }) => id === ready.card_key)?.title, 'Ready [redacted]');
 
   const board = await source.boardView();
-  for (const value of [brainInputs, fs.readFileSync(process.env.RFACTORY_BRAIN_RECORD, 'utf8'), events, spoken, board]) {
-    assert.doesNotMatch(JSON.stringify(value), allMarkers);
+  const forbiddenKeys = /"(?:description|acceptance_criteria|comments|detail|github_sync_error|why)"\s*:/;
+  // This stub captures the internal snapshot before the real brain adapter redacts it for the model.
+  assert.equal(brainInputs[0].items.find(({ id }) => id === ready.card_key)?.title, ready.title);
+  for (const value of [brainInputs, records, events, spoken, board]) {
+    const serialized = JSON.stringify(value);
+    assert.doesNotMatch(serialized, allMarkers);
+    assert.doesNotMatch(serialized, /no Factory run yet/);
+    assert.doesNotMatch(serialized, forbiddenKeys);
   }
-  const forbiddenKeys = /"(?:description|acceptance_criteria|comments|detail|github_sync_error)"\s*:/;
-  assert.doesNotMatch(JSON.stringify(brainInputs), forbiddenKeys);
-  assert.doesNotMatch(JSON.stringify(events), forbiddenKeys);
+  assert.doesNotMatch(JSON.stringify([records, events, spoken, board]), /ghp_/);
 
   const reviewResponse = await get('/api/review/FCT-1');
   assert.equal(reviewResponse.status, 200);

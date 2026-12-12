@@ -88,7 +88,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
-    async apply(action, args, before) {
+    async apply(action, args, before, checkBeforeSend) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
       let timer;
       let expired = false;
@@ -98,6 +98,10 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         reply = await Promise.race([
           getClient().then((c) => {
             if (expired) return undefined;
+            if (checkBeforeSend) {
+              const grant = checkBeforeSend();
+              if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
+            }
             sent = true;
             return c.callTool({ name: TOOLS[action], arguments: args });
           }),
@@ -109,6 +113,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       } finally {
         clearTimeout(timer);
       }
+      if (!sent) return reply; // Local refusal before callTool.
       if (reply?.isError) return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
       let result;
       try {
