@@ -27,6 +27,13 @@ function hashOf(record) {
   return createHash('sha256').update(JSON.stringify(canon(facts(record)))).digest('hex');
 }
 
+function factoryObservations(rows) {
+  return Object.fromEntries(names.map(name => [name, {
+    checked: rows?.[name]?.checked ?? false,
+    running: rows?.[name]?.running ?? false,
+  }]));
+}
+
 function build({ cfactory, github, scopes, factories, holds, approved }) {
   const invalid = (name) => { throw new Error(name); };
   if (!plain(factories)) invalid('invalid-factories');
@@ -53,7 +60,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   const setsByKey = new Map();
   const setFor = (key) => {
     if (!setsByKey.has(key)) setsByKey.set(key, { key, github: null, entry: null, project: null, cards: [],
-      factories: Object.fromEntries(names.map((name) => [name, { checked: false, running: false }])) });
+      factories: factoryObservations() });
     return setsByKey.get(key);
   };
   const entryProjection = (e) => ({ id: e.id, connection_id: e.connection_id, project: e.project,
@@ -152,12 +159,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
       set.aifactory_project_id = carry.aifactory_project_id;
     }
     const projectId = set.project?.id ?? set.aifactory_project_id;
-    if (projectId != null) {
-      set.factories = Object.fromEntries(names.map(name => [name, {
-        checked: factories[projectId]?.[name]?.checked ?? false,
-        running: factories[projectId]?.[name]?.running ?? false,
-      }]));
-    }
+    if (projectId != null) set.factories = factoryObservations(factories[projectId]);
     const reasons = [];
     const protectedCards = set.cards.filter((card) => card.card_key.startsWith('FCT-'));
     if (protectedCards.length) {
@@ -501,4 +503,4 @@ if (require.main === module) {
   main(process.argv.slice(2), process.env, (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { main, build, hashOf, compare, compareAfter, takeInventory, readInventoryConfig };
+module.exports = { main, build, hashOf, compare, compareAfter, takeInventory, readInventoryConfig, factoryObservations };

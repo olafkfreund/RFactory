@@ -751,7 +751,9 @@ test('dry-run, pre-check and GitHub-only output hide embedded credential shapes'
   const embedded = 'prefix' + ALT_WRITE_KEY;
   world.cfactory.repositories.find(r => r.id === 10).aifactory_project_id = embedded;
   world.cfactory.projects.find(p => p.id === 'p10').id = embedded;
-  world.factories[embedded] = world.factories.p10;
+  // The redacted project ID cannot identify the raw factory row in a later phase.
+  // Approve the inspection gap so this fixture still exercises successful GitHub-only output.
+  world.holds.releases.push({ repository_id: 10, kind: 'not-checked', by: 'owner', link: COMMENT });
   const t = await setupCli(world);
   const h = makeHarness(world);
   const dry = await runCli(applyArgs(t).slice(0, 4), { HOME: '/nonexistent' }, h);
@@ -759,6 +761,7 @@ test('dry-run, pre-check and GitHub-only output hide embedded credential shapes'
   assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, h)).code, 0);
   const github = await runCli(applyArgs(t, '--phase', 'github'), t.env, h);
   assert.deepEqual([dry.code, pre.code, github.code], [0, 1, 0]);
+  assert.ok(github.lines.includes('[manual] unregister aifactory project prefix[redacted]'));
   for (const r of [dry, pre, github]) assert.doesNotMatch(r.lines.join('\n'), /acw_AltWriteKey/);
 });
 
@@ -939,4 +942,60 @@ test('archive-only reconciliation verifies a repository that is already archived
   assert.equal(result.code, 0);
   assert.ok(h.ghCalls.some(c => c.args.at(-1) === '/repos/' + repoPath(11)));
   assert.ok(!h.ghCalls.some(c => c.args[1] === 'graphql' || c.args[0] === 'repo'));
+});
+
+for (const loss of ['missing --factories', 'missing project row', 'checked changed to false']) {
+  test(`ordinary factory evidence blocks GitHub mutations: ${loss}`, async () => {
+    const world = makeWorld();
+    // Keep held sets identical even when the entire observations file is omitted.
+    delete world.factories.p12;
+    const t = await setupCli(world);
+    const cf = await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, makeHarness(world));
+    assert.equal(cf.code, 0);
+
+    const args = applyArgs(t, '--phase', 'github');
+    if (loss === 'missing --factories') args.splice(args.indexOf('--factories'), 2);
+    if (loss === 'missing project row') delete world.factories.p11;
+    if (loss === 'checked changed to false') world.factories.p11.tfactory.checked = false;
+    t.put('factories.json', world.factories);
+    const h = makeHarness(world);
+    const r = await runCli(args, t.env, h);
+    assert.equal(h.ghCalls.filter(c => c.args[1] === 'graphql' || c.args[0] === 'repo').length, 0);
+    assert.equal(r.code, 1);
+    assert.ok(r.lines.includes('changed ' + repoPath(11).toLowerCase() + ' factory eligibility'));
+  });
+}
+
+test('final lookup leaves an archived tombstone for recovery', async () => {
+  const world = makeWorld();
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  const spawn = (cmd, args, opts) => {
+    const endpoint = args.at(-1);
+    if (endpoint.startsWith('/repos/') && endpoint.includes('-rfx-del-')) {
+      world.github.find(r => '/repos/' + r.full_name === endpoint).archived = true;
+    }
+    return h.spawn(cmd, args, opts);
+  };
+  const r = await runCli(applyArgs(t), t.env, h, { spawn });
+  assert.ok(!h.ghCalls.some(c => c.args[0] === 'repo' && c.args[1] === 'delete'));
+  assert.equal(r.code, 4);
+  assert.equal(r.lines.at(-1), 'error: github-delete-failed');
+  const repo = world.github.find(r => r.node_id === 'node-10');
+  assert.match(repo.full_name, /-rfx-del-[0-9a-f]{32}$/);
+  assert.equal(repo.archived, true);
+});
+
+test('unchanged approved not-checked release survives factory normalization', async () => {
+  const world = makeWorld();
+  delete world.factories.p11.tfactory;
+  world.holds.releases.push({ repository_id: 11, kind: 'not-checked', by: 'owner', link: COMMENT });
+  const t = await setupCli(world);
+  const h = makeHarness(world);
+  assert.equal((await runCli(applyArgs(t, '--phase', 'cfactory'), t.env, h)).code, 0);
+  world.factories.p11.tfactory = { checked: false, running: false };
+  t.put('factories.json', world.factories);
+  const r = await runCli(applyArgs(t, '--phase', 'github'), t.env, h);
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.equal(world.github.find(repo => repo.node_id === 'node-11').archived, true);
 });

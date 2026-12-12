@@ -8,7 +8,7 @@ const { spawn: nodeSpawn } = require('node:child_process');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { hashOf, compare, compareAfter, takeInventory, readInventoryConfig } = require('../bin/e2e-inventory.js');
+const { hashOf, compare, compareAfter, takeInventory, readInventoryConfig, factoryObservations } = require('../bin/e2e-inventory.js');
 const { makeRedactor } = require('../src/redact.js');
 const { createCfactorySource, boundedFetch } = require('../src/sources/cfactory.js');
 
@@ -118,11 +118,13 @@ function comparePartial(approved, fresh, options, intermediate) {
 
     if (intermediate) {
       const projectId = set.project?.id ?? set.aifactory_project_id;
-      const observations = options.factories?.[projectId] ?? now?.factories ?? {};
+      const observations = options.factories === undefined ? now?.factories ?? {} :
+        factoryObservations(options.factories[projectId]);
+      const factoryDrift = options.phase === 'github' && projectId != null && !equal(set.factories, observations);
       const running = projectId != null && Object.values(observations).some(row => row.running);
       const carriedDrift = Object.hasOwn(set, 'aifactory_project_id') &&
         (!equal(set.factories, now?.factories) || set.state !== now?.state || !equal(set.reasons, now?.reasons));
-      if (running || carriedDrift) changes.push(`changed ${set.key} factory eligibility`);
+      if (running || factoryDrift || carriedDrift) changes.push(`changed ${set.key} factory eligibility`);
     }
     if (intermediate && set.github) {
       if (!equal(set.github, now?.github)) changes.push(`changed ${set.key} github`);
@@ -278,7 +280,8 @@ async function applyGithubStep(spawn, step, timeoutMs) {
   const result = await ghJson(spawn, ['api', 'graphql', '-f', 'query=' + query, '-f', 'id=' + nodeId, '-f', 'name=' + tombstone], timeoutMs);
   const repo = result?.data?.updateRepository?.repository;
   if (result?.errors || repo?.id !== nodeId || repo.nameWithOwner !== target) fail('github-delete-failed');
-  await verifyGithubRepo(spawn, target, nodeId, timeoutMs);
+  const renamed = await verifyGithubRepo(spawn, target, nodeId, timeoutMs);
+  if (renamed.archived !== false) fail('github-delete-failed');
   await runGh(spawn, ['repo', 'delete', target, '--yes'], timeoutMs);
 }
 
