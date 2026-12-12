@@ -35,16 +35,16 @@ dependencies: []
 
 Use the existing `projects` switch and resolved `/p/<slug>` page. Combine call state, selected captions mode and observed audio evidence in one status beside the existing controls. Show board-share progress and failure guidance and link to the board after a successful scoped read. Preserve the member and approver gates, project binding, hash-bound decisions and generation-qualified Leave.
 
-**Scope decision and cost.** The project page needs server-side status scoping and a generation-checked SSE open. A frontend change cannot hide fields already delivered over the wire or stop a replacement call from replaying under an older poll result. Ship the server and page changes together and migrate the CLI and desktop verification uses of the changed status contract. Global status retains slot flags and drops project and generation fields. The timing runbook loses the idle generation lookup. The server adds one replay boundary frame for generation-checked subscribers. Captions wording and historical share guidance use the existing producer data.
+**Scope decision and cost.** The project page needs server-side call and grant status scoping and a generation-checked SSE open. Ship the server and page changes together and migrate the CLI and desktop verification uses of the changed status contract. Global call status retains slot flags and drops project and generation fields. Generic grant status retains role and availability flags without a generation. The desktop probe requires the new scoped status shape before taking ownership of cleanup. The timing runbook loses the idle generation lookup. The server adds one replay boundary frame for generation-checked subscribers. Captions wording and historical share guidance use the existing producer data.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 The bound project and readiness are visible with guidance for the observed state. | DOM and server regressions cover seed-only admission, slot reservations, exact scoped requests and response bodies, and same-project replacement between poll and stream open. | pre-merge |
+| O1 The bound project and readiness are visible with guidance for the observed state. | DOM and server regressions cover seed-only admission, slot reservations, exact scoped call and grant requests and response bodies, and same-project replacement between poll and stream open. | pre-merge |
 | O2 Board share status and recovery are visible, with the board link for viewers with access. | DOM tests cover share events, both replay histories, scoped reads, permitted controls and failed access. | pre-merge |
 | O3 A keyboard or screen-reader user can get the status and reach the existing controls. | Chromium checks the empty live region is exposed before the first proposal, then updated in place, and verifies focus and keyboard navigation on the real page. | pre-merge |
-| O4 Project entry and approved #80 captions checks run using a disposable microVM. | Lead records the Chromium fixture and focused #80 suite results from the microVM. | pre-merge |
+| O4 Project entry and approved #80 captions checks run using a disposable microVM. | Lead records the Chromium, focused #80 and desktop probe results, including zero DELETE requests after a foreign legacy status. | pre-merge |
 
 ## Steps
 
@@ -66,9 +66,11 @@ Use the existing `projects` switch and resolved `/p/<slug>` page. Combine call s
 
    Assert exact JSON bodies and parsed SSE frames for foreign, unscoped, denied, malformed and reserved requests. Poll A, replace it with B on the same project, and subscribe using A's generation. Assert the mismatch frame is the only frame, the stream closes, and a fresh B-qualified connection replays B and emits replay completion. Use a gated bind to verify reservation followed by success, and a separate gated bind rejection to verify return to idle. Update project-mode SSE tests that expected metadata in busy and the replay-boundary fixture to use a generation-checked URL.
 
+   Scope `GET /api/call/grant` in `web/server.js:430–433` with the member gate and the same supplied-project validation as call status. In project mode include `generation` only for a running call in the requested project. Foreign, idle and unscoped reads return exactly `{grant:null,pending:false,can_verify:false,can_approve:<viewer role>,scheduled:false,display_ready:false}`. Keep the matching status shape, grant mutation checks and the projects-disabled response. Before the change, add exact-body assertions in `web/test/server.test.js:682–688,739–759` for matching, foreign and truly unscoped requests while a grant is active. Exercise both role values, idle after a call, invalid project and the project-disabled response. Keep matching request, verify and revoke assertions. In `web/test/app.test.js:496–545`, assert that `wireElevation()` sends the scoped GET on the resolved page and still uses the matching generation in grant mutations.
+
    Migrate status consumers. In `core/src/rfactory-client.js:59–85,214–234` and `core/test/rfactory.test.js:215–236,269–318`, keep the global CLI status at slot flags, and scope CLI Leave's status request to the supplied ID. Fall back to slug resolution only for a specific project-not-allowed response, preserving exact-ID Leave during a catalog outage and normal authentication errors. Require a valid running generation and refuse a legacy response identifying another project. CLI `heard` retains direct project-only observation, treats `starting` as a terminal slot event and strips fields from `busy`. Assert CLI request paths and bodies, foreign refusal and catalog outage behavior.
 
-   In `desktop/verify/readiness.sh:95–116,225–247`, use the configured encoded project for the post-start status lookup and pass its generation to `desktop/verify/callevents.js:44–73` using an optional generation argument. The reader treats starting and stale-generation as terminal refusals and skips the replay boundary in its output. Keep the global flags for verifying an idle slot after stop. Exercise the URL and generation argument in `desktop/verify/verify.test.js:77–102,140–225`. In `docs/desktop-startup-timing.md:19–24`, document using generation 1 on a known unused test process or the previously observed generation plus one in the same isolated process with no intervening starts. Keep capture armed before Join, verify the predicted generation against the running call's scoped status, and rerun with a known baseline if the prediction cannot be verified.
+   In `desktop/verify/readiness.sh:12–34,95–116,225–247`, use the configured encoded project for the post-start status lookup. Assign `GEN` only after a successful status request yields a single JSON object with exactly `running:true`, `starting:false`, `busy:false` and `generation` as a positive safe integer. All legacy bodies fail this check. On validation failure exit with `GEN` empty, which leaves `extra_cleanup` unable to send a call DELETE. Pass a validated generation to `desktop/verify/callevents.js:44–73` using an optional generation argument. The reader treats starting and stale-generation as terminal refusals and skips the replay boundary in its output. Keep the global flags for verifying an idle slot after stop. In `desktop/verify/verify.test.js:77–102,134–259`, exercise the scoped URL and generation argument with the new response. Run the real script under the dry-run harness with a successful POST and a foreign legacy response containing `{running:true,starting:false,generation:7,project:{id:'foreign-project'}}`. Assert the start succeeded, the scoped GET was made, validation failed before the reader started, and the complete mock HTTP log contains zero DELETE requests after the real exit trap. Also assert a valid scoped response is accepted and normal stop carries the validated generation. In `docs/desktop-startup-timing.md:19–24`, document using generation 1 on a known unused test process or the previously observed generation plus one in the same isolated process with no intervening starts. Keep capture armed before Join, verify the predicted generation against the running call's scoped status, and rerun with a known baseline if the prediction cannot be verified.
 
    Deps: none
    Traps: A numeric zero is valid `dropped` evidence. Captions seeds and observations can share the same shape. Replay order is not share chronology. Keep project and generation out of generic responses, including unscoped status. Never infer an unreported share refusal from unrelated output.
@@ -108,7 +110,7 @@ Pending implementation and verification.
 
 ## Review triage
 
-The Codex plan review raised seven findings. The draft addresses them in the steps above.
+The Codex plan review and re-check raised nine findings. The draft addresses them in the steps above.
 
 - P1 captions. Step 1 uses labels supported by startup and replay and tests admission with producer seeds alone.
 - P1 foreign call identity. Step 1 asserts scoped status and generic SSE bodies and removes the denied-path poll.
@@ -117,5 +119,7 @@ The Codex plan review raised seven findings. The draft addresses them in the ste
 - P2 share replay order. Step 1 covers both live histories and their identical reload snapshots.
 - P2 live region. Steps 1 and 2 expose the empty region before the first proposal and verify the later text change in place.
 - P2 step dependencies. Step 2 depends on step 1 for its integrated browser check.
+- P1 grant status. Step 1 asserts exact grant response bodies and exposes generation only for matching project-mode reads.
+- P2 desktop cleanup. Step 1 requires the scoped running shape before setting `GEN` and asserts a foreign legacy response sends no DELETE, including during the exit trap.
 
 Implementation diff reviews are pending.
