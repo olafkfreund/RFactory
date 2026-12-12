@@ -2316,6 +2316,86 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
   }
 });
 
+test('only a retained page approval stages its exact redacted title for a separate scoped action decision', async t => {
+  const marker = 'synthetic-private-marker';
+  const reader = 'reader@example.com';
+  const redactor = makeRedactor([marker]), roles = rolesFor(ME + ',' + reader, ME);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-journal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writes = [];
+  let models = 0, save = true, member = true;
+  const scope = { ...scope52, agreed_items_enabled: true, writes_enabled: true, notes_enabled: true };
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  const repositories = [{ id: 2, path: 'owner/board' }];
+  const actions = require('../actions.js').createActionManager({ enabled: true, scope, roles, record, redactor,
+    rebind: async projectId => ({ projectId, writable: true, repositories }), mayViewJira: () => member,
+    brain: { propose() { models++; } }, writer: { apply: async (action, args, before, check, binding) => {
+      assert.ok(await binding()); assert.ok(check().ok); writes.push(args); return { outcome: 'done' };
+    } } });
+  await actions.recover();
+  const notes = require('../notes.js').createNotesManager({ actions, roles, record, redactor,
+    mayUseMeeting: () => member, meetings: { get: () => ({ projectId: ALPHA }), approve: async () => save, remove: async () => true } });
+  notes.startCall(1, { project: { id: ALPHA, repositories }, writable: true, meetingId: 'meeting' });
+  for (const text of ['Check logs', 'Check ' + marker]) notes.note({ kind: 'action', text }, { generation: 1 });
+  notes.endCall();
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  const resolved = async slug => (await get('/api/projects/resolve?slug=' + slug, { method: 'GET' })).json();
+  assert.equal((await resolved('alpha')).agreed_items_enabled, true);
+  assert.equal((await resolved('beta')).agreed_items_enabled, undefined);
+  const list = () => notes.list(ME, ALPHA).sets[0];
+  const set = list(), [first, second] = set.notes;
+  const post = (tail, body, project = ALPHA, email = ME) => get('/api/notes/' + set.id + '/' + tail + '?project=' + project, { body, email });
+  const stage = (note = first, project) => post(note.id + '/propose', { what: 'agreed_card' }, project);
+  const page = hash => post('approve', { hash });
+  assert.equal((await post(first.id + '/edit', { kind: 'action', text: 'Check  logs' })).status, 200);
+  assert.equal(list().markdown, set.markdown);
+  assert.equal((await page(set.hash)).status, 409);
+  assert.notEqual((await stage()).status, 202);
+  save = false;
+  const hash = list().hash;
+  assert.equal((await page(hash)).status, 409);
+  assert.notEqual((await stage()).status, 202);
+  assert.deepEqual(actions.list(false, ME).pending, []);
+  save = true;
+  assert.equal((await page(hash)).status, 200);
+  const download = () => get('/api/notes/' + set.id + '/download?project=' + ALPHA, { method: 'GET' }).then(r => r.text());
+  const bytes = await download();
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card' }, ALPHA, reader)).status, 403);
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card', title: 'Override' })).status, 400);
+  assert.deepEqual(actions.list(false, ME).pending, []);
+  assert.notEqual((await stage(first, BETA)).status, 202);
+  assert.deepEqual((await Promise.all([stage(), stage()])).map(r => r.status).sort(), [202, 409]);
+  assert.equal((await stage(second)).status, 202);
+  assert.deepEqual(writes, []);
+  const { pending } = await (await get('/api/actions?project=' + ALPHA, { method: 'GET' })).json();
+  for (const [index, a] of pending.entries()) {
+    assert.deepEqual([a.origin, a.project_id, a.repository_id, a.repository_path, a.args.status, a.set_id, a.note_id, a.source_hash],
+      ['approved_note', ALPHA, 2, 'owner/board', 'backlog', set.id, set.notes[index].id, hash]);
+  }
+  assert.deepEqual(pending.map(a => a.args.title), ['Check  logs', 'Check [redacted]']);
+  for (const a of pending) {
+    const approve = (project, email = ME, body = { hash: a.hash }) =>
+      get('/api/actions/' + a.id + '/approve?project=' + project, { body, email });
+    const before = writes.length;
+    assert.equal((await approve(ALPHA, reader)).status, 403);
+    assert.equal((await approve(ALPHA, ME, { hash: a.hash, title: 'Override' })).status, 400);
+    assert.equal(writes.length, before);
+    member = false;
+    assert.deepEqual(actions.list(false, ME).pending, []);
+    assert.equal((await approve(BETA)).status, 409);
+    assert.equal((await approve(ALPHA)).status, 409);
+    member = true;
+    assert.equal((await approve(ALPHA)).status, 200);
+  }
+  assert.deepEqual(writes.map(args => args.title), ['Check  logs', 'Check [redacted]']);
+  const journal = fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('');
+  assert.ok(journal.includes('Check [redacted]'));
+  assert.ok(!JSON.stringify([pending, journal, writes]).includes(marker));
+  assert.equal(models, 0);
+  assert.equal(await download(), bytes);
+  assert.equal((await stage()).status, 409);
+});
+
 test('generation checked replay refuses same-project replacement', async t => {
   const a = await projectApp(t);
   await a.begin();

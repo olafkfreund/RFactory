@@ -9,6 +9,7 @@ const { CARD_KEY } = require('./reads.js');
 const LIMIT = 10;
 const UNSAFE_DISPLAY = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
 const PENDING_LIMIT = 5;
+const AGREED_HISTORY_LIMIT = 100;
 const LIFETIME = 10 * 60 * 1000;
 const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
 const ELEVATED_SCOPE = 'branch-write';
@@ -25,7 +26,7 @@ async function recoverActions(record, onRecovered) {
 }
 
 function actionVisible(item, email, mayViewJira) {
-  return !item.operation || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
+  return (!item.operation && item.origin !== 'approved_note') || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
 }
 
 function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null }) {
@@ -33,7 +34,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
   const history = [];
-  let pending = new Map();
+  const pending = new Map();
   let generation;
   let callTarget;
   let budget = { used: 0 };
@@ -58,8 +59,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return entry.requiresElevation && !checkElevation(entry.grantCtx, entry.payload.grant_id).ok;
   }
 
-  async function publishDenial(item, generation) {
+  function remember(item) {
     history.push(item);
+    if (item.origin !== 'approved_note') return;
+    const agreed = history.filter(row => row.origin === 'approved_note');
+    if (agreed.length > AGREED_HISTORY_LIMIT) history.splice(history.indexOf(agreed[0]), 1);
+  }
+
+  async function publishDenial(item, generation) {
+    remember(item);
     emit('action-updated', item, generation);
     try { await record.append(item); } catch { /* A failed audit write cannot restore authority. */ }
     return item;
@@ -70,15 +78,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (entry.timer) (clock.clearTimeout || clearTimeout)(entry.timer);
     pending.delete(entry.payload.id);
     const item = safe({ ...entry.payload, hash: entry.hash, ...entry.decision, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
+    if (item.origin === 'approved_note' && ['rejected', 'expired'].includes(state)) return publishDenial(item, entry.generation);
     if (entry.requiresElevation && ['expired', 'refused'].includes(state) && extra.detail === NEEDS_ELEVATION) return publishDenial(item, entry.generation);
     await record.append(item);
-    history.push(item);
+    remember(item);
     emit('action-updated', item, entry.generation);
     return item;
   }
 
   function withinLifetime(entry) {
-    return generation === entry.generation && now() < Date.parse(entry.payload.expires_at) &&
+    return (entry.payload.origin === 'approved_note' || generation === entry.generation) && now() < Date.parse(entry.payload.expires_at) &&
       (!entry.agentLive || entry.agentLive());
   }
 
@@ -215,6 +224,35 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       agentLive, quiet, view: source, binding: target?.binding });
   }
 
+  function agreedRepository() {
+    return enabled && scope.writes_enabled && scope.notes_enabled && scope.agreed_items_enabled === true
+      ? scope.source.repository_id : null;
+  }
+
+  async function submitAgreedCard(note, email, { projectId, setId, meetingId, sourceHash, sourceExpiresAt, current }) {
+    const repositoryId = agreedRepository();
+    const expires = Math.min(now() + LIFETIME, sourceExpiresAt);
+    const authorized = caller => repositoryId != null && agreedRepository() === repositoryId && roles.has(caller, 'approver') &&
+      current(caller) && now() < expires;
+    const refuse = () => reply(409, 'This note cannot be proposed.');
+    if (!authorized(email) || note.kind !== 'action' || !note.text?.trim()) return refuse();
+    let binding;
+    try { binding = await rebind(projectId); } catch { return refuse(); }
+    const repository = binding?.repositories.find(repo => repo.id === repositoryId);
+    if (!repository || !binding.writable || binding.projectId !== projectId || !authorized(email)) return refuse();
+    const action = 'create_card';
+    const checked = validate({ action, args: { title: note.text, status: 'backlog' } }, { scope, redactor, repositories: [repository] });
+    if (!checked.ok) return refuse();
+    const args = Object.freeze(checked.payload.args);
+    const effects = deriveEffects(action, args, null);
+    Object.freeze(effects.stages);
+    const payload = Object.freeze({ id: randomUUID(), origin: 'approved_note', action, args, effects: Object.freeze(effects),
+      project_id: projectId, repository_id: repositoryId, repository_path: repository.path, note_id: note.id,
+      set_id: setId, meeting_id: meetingId ?? null, source_hash: sourceHash, proposed_by: email,
+      proposed_at: new Date(now()).toISOString(), expires_at: new Date(expires).toISOString() });
+    return enqueue(payload, undefined, { binding, authorized, current: () => authorized(email) });
+  }
+
   function jiraProject(projectId) {
     if (!enabled || !scope.writes_enabled || !scope.notes_enabled || !projectId ||
         callTarget?.binding?.projectId !== projectId || !callTarget.binding.writable) return null;
@@ -268,8 +306,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   async function enqueue(payload, callGeneration, context) {
     for (const entry of [...pending.values()]) if (!live(entry)) await expire(entry);
-    if (callGeneration !== generation || (context.agentLive && !context.agentLive())) return reply(409, 'The call has ended.');
-    if (pending.size >= PENDING_LIMIT) return reply(409, 'There are already five actions waiting for approval.');
+    const agreed = payload.origin === 'approved_note';
+    if (!agreed && (callGeneration !== generation || (context.agentLive && !context.agentLive()))) return reply(409, 'The call has ended.');
+    if ([...pending.values()].filter(entry => (entry.payload.origin === 'approved_note') === agreed).length >= PENDING_LIMIT) return reply(409, 'There are already five actions waiting for approval.');
     if (context.agentLive && [...pending.values()].filter(entry => entry.agentLive).length >= 2)
       return reply(409, 'Two agent actions are waiting for approval.');
     if (context.current && !context.current()) return reply(409, 'The note has changed.');
@@ -285,7 +324,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       await expire(entry, { detail: NEEDS_ELEVATION });
       return reply(403, NEEDS_ELEVATION);
     }
-    if (callGeneration !== generation || (context.current && !context.current())) { await expire(entry); return reply(409, 'The call has ended.'); }
+    if ((!agreed && callGeneration !== generation) || (context.current && !context.current())) { await expire(entry); return reply(409, 'The call has ended.'); }
     entry.timer = (clock.setTimeout || setTimeout)(() => { expire(entry).catch(() => {}); }, Math.max(0, Date.parse(payload.expires_at) - now()));
     entry.timer.unref?.();
     emit('action-pending', { ...payload, hash, state: 'pending', description: description(payload, effects, entry.binding),
@@ -312,6 +351,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       return reply(403, NEEDS_ELEVATION);
     }
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
+    if (entry.authorized && (!visible(entry.payload, email) || !entry.authorized(email))) return reply(409, 'The approved note is unavailable.');
     const reserved = entry.payload.effects.stages.length;
     if (entry.budget.used + reserved > LIMIT) return reply(409, 'The call has reached its work limit.');
     // Claim and reserve synchronously: another approval cannot pass these checks.
@@ -329,7 +369,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       entry.budget.used -= reserved;
       entry.state = 'failed';
       const { project_id, operation, meeting_id, set_id } = entry.payload;
-      emit('action-updated', { id, state: 'failed', project_id,
+      if (entry.authorized) await publishDenial(safe({ ...base, state: 'refused', detail: 'Nothing was sent.' }), entry.generation);
+      else emit('action-updated', { id, state: 'failed', project_id,
         ...(operation ? { operation, meeting_id, set_id } : {}) }, entry.generation);
       return reply(500, 'The action could not be recorded.');
     }
@@ -364,7 +405,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         return reply(outcome === 'refused' ? 409 : 200, text, item);
       }
       let repository;
-      if (!state && entry.binding) {
+      if (!state && entry.authorized) repository = { id: entry.payload.repository_id };
+      else if (!state && entry.binding) {
         try {
           const fresh = await rebind(entry.payload.project_id);
           repository = fresh.repositories.find((repo) => repo.id === entry.payload.repository_id);
@@ -396,11 +438,24 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       if (!state && !withinLifetime(entry)) state = 'expired';
       let result;
       if (!state) {
-        try { result = await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
+        const checkBinding = entry.authorized && (async () => {
+          const { project_id, repository_id, repository_path } = entry.payload;
+          const fresh = await rebind(project_id);
+          return fresh?.projectId === project_id && fresh.writable === true &&
+            fresh.repositories.some(repo => repo.id === repository_id && repo.path === repository_path);
+        });
+        try { result = entry.authorized
+          ? await writer.apply(entry.payload.action, entry.payload.args, before,
+            () => ({ ok: entry.authorized(email) && visible(entry.payload, email) }), checkBinding)
+          : await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
         if (checkBeforeSend && result?.outcome === 'refused') {
           if (result.reason !== 'action-expired') return await refuseElevation(result.reason);
           state = 'expired';
+        }
+        if (entry.authorized && result?.outcome === 'refused') {
+          const item = await finish(entry, 'refused', { approved_by: base.approved_by });
+          return reply(409, 'The approved source or destination is unavailable.', item);
         }
       }
       if (state) {
@@ -408,7 +463,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         await finish(entry, state, { approved_by: base.approved_by });
         const result = reply(state === 'uncertain' ? 200 : 409, state === 'expired' ? 'This action has expired.'
           : state === 'uncertain' ? "I'm not sure that went through; check the board." : "I can't do that.");
-        emit('action-result', { generation: entry.generation, text: result.text }, entry.generation);
+        if (!entry.authorized) emit('action-result', { generation: entry.generation, text: result.text }, entry.generation);
         return result;
       }
       state = FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
@@ -424,10 +479,11 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
               : state === 'done' ? `${target} changed.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
       if (entry.quiet && !entry.payload.card_key) sentence = sentence[0].toUpperCase() + sentence.slice(1);
-      emit('action-result', { generation: entry.generation, text: safe(sentence) }, entry.generation);
+      if (!entry.authorized) emit('action-result', { generation: entry.generation, text: safe(sentence) }, entry.generation);
       return reply(200, safe(sentence), item);
     } catch {
       // After dispatch or an unconfirmed record write, do not retry the action.
+      if (entry.authorized) await publishDenial(safe({ ...base, state: 'uncertain', detail: 'The result could not be recorded.' }), entry.generation);
       return reply(500, 'The result could not be recorded.');
     }
   }
@@ -438,6 +494,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const entry = pending.get(id);
     if (!entry || typeof hash !== 'string' || preview(entry, email).hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
+    if (entry.authorized && (!visible(entry.payload, email) || !entry.authorized(email))) return reply(409, 'The approved note is unavailable.');
     if (entry.payload.operation) entry.decision = { decision_hash: hash, attribution: preview(entry, email).attribution };
     await finish(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
     return reply(200, 'Action rejected.');
@@ -451,19 +508,23 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       ...(entry.project_id ? { project_id: entry.project_id } : {}) })), history: history.filter(item => visible(item, email)).map(safe) };
   }
 
+  function detachCallEntries() {
+    const old = [...pending.values()].filter(entry => !entry.authorized);
+    for (const entry of old) pending.delete(entry.payload.id);
+    return old;
+  }
+
   function startCall(nextGeneration, target) {
-    const old = [...pending.values()];
-    pending = new Map();
+    const old = detachCallEntries();
     generation = nextGeneration;
     callTarget = target;
     budget = { used: 0 };
-    history.length = 0;
+    for (let i = history.length - 1; i >= 0; i--) if (history[i].origin !== 'approved_note') history.splice(i, 1);
     return Promise.all(old.map((entry) => expire(entry, entry.requiresElevation ? { detail: NEEDS_ELEVATION } : {})));
   }
 
   function endCall() {
-    const old = [...pending.values()];
-    pending = new Map();
+    const old = detachCallEntries();
     generation = undefined;
     callTarget = undefined;
     return Promise.all(old.map((entry) => expire(entry, entry.requiresElevation ? { detail: NEEDS_ELEVATION } : {})));
@@ -472,13 +533,14 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   async function recover() {
     await recoverActions(record, row => {
       const item = safe(row);
-      history.push(item);
+      remember(item);
       emit('action-updated', item);
     });
     recovered = true;
   }
 
-  return { request, submit, submitAgent, submitJira, visible, isJira: id => !!pending.get(id)?.payload.operation, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  return { request, submit, submitAgent, submitAgreedCard, agreedRepository, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
+    isJira: id => !!pending.get(id)?.payload.operation, isAgreedCard: id => !!pending.get(id)?.authorized, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }
 

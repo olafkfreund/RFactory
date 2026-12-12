@@ -86,7 +86,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   // the page of a deployment without projects gets the events as before
   const outgoing = (event) => { if (bound) return event; const { generation, ...plain } = event; return plain; };
   if (actions) actions.subscribe((event) => {
-    if (foreign(event)) return;
+    if (event.action?.origin === 'approved_note' || foreign(event)) return;
     if (event.type === 'action-result') {
       if (call && callCount === event.action.generation && !call.stopping) queueSpeech(call, event.action.text);
     } else emit(outgoing(event));

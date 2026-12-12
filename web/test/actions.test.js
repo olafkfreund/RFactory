@@ -22,7 +22,7 @@ function setup(options = {}) {
   const brain = { propose: options.propose || (async () => ({ action: 'move_card', args: { card_key: 'FCT-9', status: 'ready' } })) };
   const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
-    grants: options.grants, scope: { elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
+    grants: options.grants, scope: { agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
@@ -778,6 +778,142 @@ test('ordinary approval covers planning-only metadata, stopping code and writes 
     assert.equal(f.calls[0][3], undefined);
   }
 });
+
+test('approved note rebinds after writer connection and checks access again after the read', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'agreed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(dir + '/key', KEY, { mode: 0o600 });
+  for (const change of ['path', 'removed', 'access', 'deadline']) {
+    const connection = deferred(), connecting = deferred(), reading = deferred(), release = deferred();
+    let fresh = { ...binding, writable: true }, access = true, sends = 0, reads = 0;
+    const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({
+      writeKeyFile: dir + '/key', redactor: makeRedactor([]), timeoutMs: change === 'deadline' ? 30 : 1000,
+      connectClient: () => { connecting.resolve(); return connection.promise; },
+    });
+    const f = setup({ agreed: true, writer, rebind: async () => {
+      if (++reads > 1) { reading.resolve(); await release.promise; }
+      return fresh;
+    } });
+    await f.manager.recover();
+    const result = await f.manager.submitAgreedCard({ kind: 'action', id: 'note', text: 'Exact title' }, 'owner@example.com', {
+      projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 20000,
+      current: () => access,
+    });
+    assert.equal(result.status, 202);
+    await f.manager.startCall(1); await f.manager.endCall();
+    const approval = approve(f, result.action);
+    await connecting.promise;
+    assert.equal(reads, 1);
+    if (change === 'path') fresh = { ...fresh, repositories: [{ id: 1, path: 'changed/path' }] };
+    if (change === 'removed') fresh = { ...fresh, repositories: [] };
+    connection.resolve({ callTool: () => { sends++; } });
+    await reading.promise;
+    if (change === 'access') access = false;
+    if (change !== 'deadline') release.resolve();
+    assert.equal((await approval).status, 409);
+    release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sends, 0);
+    assert.equal(f.entries.at(-1).state, 'refused');
+  }
+});
+
+test('ordinary and agreed actions have independent caps and an audit error refuses before dispatch', async () => {
+  const f = setup({ agreed: true, rebind: async () => ({ ...binding, writable: true }),
+    append: async row => { if (row.state === 'executing') throw new Error('audit unavailable'); } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const stage = () => f.manager.submitAgreedCard({ id: 'note', kind: 'action', text: 'Add test' }, 'owner@example.com', {
+    projectId: binding.projectId, setId: 'set', sourceHash: 'b'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+  });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await stage()).status, 202);
+    await proposal(f);
+  }
+  assert.equal((await stage()).status, 409);
+  assert.equal((await f.manager.request('move FCT-9', 'Someone')).status, 409);
+  await f.manager.endCall();
+  const remaining = f.manager.list().pending;
+  assert.equal(remaining.length, 5);
+  const [first] = remaining;
+  assert.equal(Date.parse(first.expires_at), f.clock.now() + 60000);
+  assert.equal((await approve(f, first)).status, 500);
+  assert.equal(f.entries.at(-1).state, 'refused');
+  assert.equal(f.calls.length, 0);
+  f.clock.t += 60000;
+  assert.equal((await approve(f, remaining[1])).status, 409);
+  assert.equal(f.calls.length, 0);
+});
+
+test('only the newest 100 approved-note results survive recovery and call rotation', async () => {
+  const unfinished = Array.from({ length: 101 }, (_, i) => ({
+    id: 'note-' + i, origin: 'approved_note', meeting_id: null, state: 'executing',
+  }));
+  const f = setup({ unfinished, agreed: true, rebind: async () => ({ ...binding, writable: true }) });
+  await f.manager.recover();
+  const expected = unfinished.slice(1).map(item => item.id);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  await f.manager.startCall(1);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  assert.equal(f.entries.length, 101);
+  const { action } = await f.manager.submitAgreedCard({ id: 'fresh', kind: 'action', text: 'Fresh title' }, 'owner@example.com', {
+    projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+  });
+  assert.equal((await f.manager.reject(action.id, 'owner@example.com', action.hash)).status, 200);
+  assert.deepEqual(f.manager.list().pending, []);
+  const rejected = f.entries.at(-1);
+  assert.deepEqual([rejected.id, rejected.origin, rejected.state, rejected.rejected_by],
+    [action.id, 'approved_note', 'rejected', 'owner@example.com']);
+  assert.equal(f.manager.list().history.at(-1).state, 'rejected');
+  assert.equal((await approve(f, action)).status, 409);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), [...expected.slice(1), action.id]);
+});
+
+for (const state of ['rejected', 'expired']) {
+  test('an agreed note can be proposed again when journaling ' + state + ' fails', async () => {
+    const owner = 'owner@example.com';
+    let failures = 0;
+    const f = setup({ agreed: true, rebind: async () => ({ ...binding, writable: true }),
+      append: async row => {
+        if (row.state === state && !failures) { failures++; throw new Error('journal unavailable'); }
+      } });
+    await f.manager.recover();
+    let expire;
+    f.clock.setTimeout = fn => { expire = fn; return { unref() {} }; };
+    f.clock.clearTimeout = () => {};
+    const notes = require('../notes.js').createNotesManager({ actions: f.manager, record: f.record, redactor: makeRedactor([]),
+      roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: owner, RFACTORY_APPROVERS: owner }),
+      clock: { now: () => f.clock.now(), setTimeout, clearTimeout } });
+    const projectId = binding.projectId;
+    notes.startCall(1, { project: { id: projectId, repositories: binding.repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Check logs' }, { generation: 1 });
+    notes.endCall();
+    const list = () => notes.list(owner, projectId).sets[0];
+    const set = list();
+    assert.equal((await notes.approve(set.id, owner, set.hash, projectId)).status, 200);
+    const propose = () => notes.propose(set.id, set.notes[0].id, owner, { what: 'agreed_card' }, projectId);
+    assert.equal((await propose()).status, 202);
+    const [first] = f.manager.list().pending;
+    if (state === 'rejected') {
+      assert.equal((await f.manager.reject(first.id, owner, first.hash)).status, 200);
+    } else {
+      f.clock.t = Date.parse(first.expires_at);
+      expire();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(failures, 1);
+    assert.equal(list().proposals[0].state, state);
+    assert.equal(list().notes[0].can_propose_agreed_card, true);
+    assert.equal((await approve(f, first)).status, 409);
+    assert.equal((await propose()).status, 202);
+    const [next] = f.manager.list().pending;
+    assert.notEqual(next.id, first.id);
+    assert.equal(f.entries.at(-1).id, next.id);
+    assert.deepEqual(f.calls, []);
+  });
+}
 
 test('agent proposals use the frozen project and repository view for create and existing cards', async () => {
   const f = setup();

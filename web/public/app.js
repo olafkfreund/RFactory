@@ -382,7 +382,7 @@ async function loadReviewCard(doc, card_key) {
 
 // Actions: one store per document, keyed by id so a replayed event and the first render cannot duplicate.
 const stores = new WeakMap();
-const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), canApprove: false }); return stores.get(doc); };
+const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), agreedDeadlines: new Map(), canApprove: false }); return stores.get(doc); };
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9]\d*$/;
 const JIRA_PROJECT = /^[A-Z][A-Z0-9_]{1,19}$/;
 const JIRA_DONE_NOTE = /^([A-Z][A-Z0-9_]{1,19}-[1-9]\d*) (?:is )?done[.!]?$/i;
@@ -493,9 +493,10 @@ function renderAction(doc, a, store, now) {
     : `Proposed by ${a.proposed_by} (display name, not verified)`;
   li.appendChild(el(doc, 'div', proposer, 'evidence'));
   if (a.state === 'pending') {
-    const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
+    const remaining = Date.parse(a.expires_at) - now;
+    const left = Math.max(0, Math.round(remaining / 60000));
     li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
-    if (store.canApprove) {
+    if (store.canApprove && !(a.origin === 'approved_note' && remaining <= 0)) {
       const row = el(doc, 'div', undefined, 'action-buttons');
       for (const verb of ['approve', 'reject']) {
         const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
@@ -545,17 +546,32 @@ async function decide(doc, a, verb) {
     const body = await r.json();
     status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
+  if (a.origin === 'approved_note') await Promise.all([loadActions(doc, true), loadNotes(doc)]);
 }
 
-async function loadActions(doc) {
+async function loadActions(doc, postCallOnly = false) {
+  const store = storeOf(doc);
+  const seq = store.seq = (store.seq || 0) + 1;
   try {
     const r = await fetch(scoped(doc, '/api/actions'));
     if (!r.ok) return; // 404 when changes are off: the panels stay hidden
     const data = await r.json();
-    const store = storeOf(doc);
+    if (seq !== store.seq) return;
     store.canApprove = !!data.can_approve;
-    for (const a of [...data.history, ...data.pending]) store.items.set(a.id, a);
-    renderActions(doc);
+    for (const [id, a] of store.items) if (a.origin === 'approved_note') store.items.delete(id);
+    for (const a of [...data.history, ...data.pending]) {
+      if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
+      if (a.origin === 'approved_note') {
+        if (a.state === 'pending') store.agreedDeadlines.set(a.id, Date.parse(a.expires_at));
+        else store.agreedDeadlines.delete(a.id);
+      }
+    }
+    const now = Date.now();
+    // A write in progress can be absent from both pending and history.
+    for (const [id, deadline] of store.agreedDeadlines) {
+      if (!(deadline > now) && !store.items.has(id)) store.agreedDeadlines.delete(id);
+    }
+    renderActions(doc, now);
   } catch { /* panels stay hidden */ }
 }
 
@@ -592,7 +608,7 @@ async function postNote(doc, tail, payload = {}) {
     if (status) status.textContent = 'Failed: network';
   }
   notesStoreOf(doc).editing = false;
-  await loadNotes(doc);
+  await Promise.all([loadNotes(doc), payload.what === 'agreed_card' && loadActions(doc, true)]);
 }
 
 function renderNote(doc, set, n, store) {
@@ -615,6 +631,13 @@ function renderNote(doc, set, n, store) {
   if (ev) {
     for (const s of ev.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
     li.appendChild(el(doc, 'div', 'the stage results contradict this', 'evidence'));
+  }
+  if (store.canApprove && set.state === 'approved' && n.kind === 'action' && n.can_propose_agreed_card === true) {
+    const propose = el(doc, 'button', 'Propose backlog card', 'btn');
+    propose.setAttribute('type', 'button');
+    propose.addEventListener('click', () => postNote(doc,
+      `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
+    li.appendChild(propose);
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');
@@ -1602,11 +1625,14 @@ function wireProjectCall(doc, project) {
   return refresh();
 }
 
-function loadPanels(doc) {
+function loadPanels(doc, agreedItems = false) {
   if (!projectIds.has(doc)) loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
-  loadActions(doc).then(() => setInterval(() => renderActions(doc), 30000));
+  loadActions(doc).then(() => setInterval(() => {
+    renderActions(doc);
+    if (agreedItems || storeOf(doc).agreedDeadlines.size) return loadActions(doc, true);
+  }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
 }
@@ -1659,7 +1685,7 @@ async function openPage(doc, location, config) {
   projectIds.set(doc, project.id);
   get('project-info').textContent = `${project.name}: ${project.repositories.map((repo) => repo.path).join(', ')}`;
   wireProjectCall(doc, project);
-  return loadPanels(doc);
+  return loadPanels(doc, project.agreed_items_enabled === true);
 }
 
 if (typeof document !== 'undefined') {

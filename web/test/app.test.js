@@ -481,7 +481,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
       'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
-  const page = { doc, byId, requests: [], streams: [], timers: [], assigned: [], headers: [], status };
+  const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
   const answers = { '/api/projects': [200, [ALPHA, BETA]], '/api/projects/resolve?slug=alpha': [200, ALPHA], ...routes };
   const real = { fetch: global.fetch, EventSource: global.EventSource, setInterval: global.setInterval };
   t.after(() => Object.assign(global, real));
@@ -494,7 +494,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   };
   global.EventSource = class { constructor(url) { this.url = url; page.streams.push(this); } close() { this.closed = true; }
     send(event) { this.onmessage({ data: JSON.stringify(event) }); } };
-  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); };
+  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); if (ms === 30000) page.panelTimers.push(fn); };
   await openPage(doc, { pathname: path, assign: (url) => page.assigned.push(url) }, Promise.resolve(config));
   await settle();
   page.urls = () => page.requests.map((r) => r[1]);
@@ -1613,6 +1613,158 @@ test('elevated actions: refused code_card/run_card proposals and approvals show 
   await approveBtn.listeners.click();
   assert.equal(byId['actions-status'].textContent, detail);
 });
+
+test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
+  const { doc, byId } = notesShim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const note = { id: 'note', kind: 'action', text: 'Exact title' };
+  const set = { id: 'set', state: 'approved', ended_at: '2026-12-12', notes: [note], proposals: [] };
+  const action = { id: 'action', state: 'pending', origin: 'approved_note', args: { title: note.text }, hash: 'decision',
+    repository_path: 'owner/board', effects: { text: 'Opens its GitHub issue.' } };
+  let canApprove = true, pending = [];
+  const posts = [];
+  t.mock.method(global, 'fetch', async (url, opts) => {
+    if (opts) {
+      posts.push([url, JSON.parse(opts.body)]);
+      pending = url.includes('/propose') ? [action] : [];
+    }
+    return { ok: true, json: async () => url === '/api/actions' ? { can_approve: true, pending, history: [] } :
+      { can_approve: canApprove, sets: [set] } };
+  });
+  const button = () => byId['notes-list'].all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  note.can_propose_agreed_card = true;
+  canApprove = false;
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  canApprove = true;
+  set.state = 'open';
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  set.state = 'approved';
+  await loadNotes(doc);
+  await button().listeners.click();
+  assert.deepEqual(posts, [['/api/notes/set/note/propose', { what: 'agreed_card' }]]);
+  const preview = byId['actions-pending'];
+  for (const value of ['Exact title', 'owner/board', 'Opens its GitHub issue.']) assert.ok(preview.textContent.includes(value));
+  await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
+  assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
+  assert.equal(preview.textContent, 'None');
+});
+
+test('actions timer refreshes remotely only on an agreed-items page and renders the countdown otherwise', async t => {
+  const url = '/api/actions?project=id-a';
+  for (const enabled of [false, true]) {
+    const page = await projectPage(t, '/p/alpha', { routes: {
+      '/api/projects/resolve?slug=alpha': [200, { ...ALPHA, agreed_items_enabled: enabled }],
+      [url]: [200, { pending: [], history: [] }],
+    } });
+    page.byId['actions-count'].textContent = 'unrendered';
+    for (const tick of page.panelTimers) await tick();
+    assert.equal(page.urls().filter(u => u === url).length, enabled ? 2 : 1);
+    assert.equal(page.byId['actions-count'].textContent, '0');
+  }
+});
+
+test('post-call action refresh removes stale approved-note rows and preserves live call updates', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history']) byId[id] = new Node('div');
+  const stale = { id: 'stale', origin: 'approved_note', state: 'pending', args: { title: 'Stale approved note' } };
+  let pending = [stale], history = [{ ...stale, id: 'old-result', state: 'done', args: { title: 'Old approved result' } }];
+  t.mock.method(global, 'fetch', async () => ({ ok: true, json: async () => ({ pending, history }) }));
+  await loadActions(doc);
+  const live = { id: 'live', state: 'pending', args: { title: 'Live call update' } };
+  handleCall(doc, { type: 'action-pending', action: live });
+  assert.match(byId['actions-pending'].textContent, /Stale approved note/);
+  assert.match(byId['actions-history'].textContent, /Old approved result/);
+  pending = [{ ...live, args: { title: 'Older call snapshot' } }];
+  history = [{ ...stale, state: 'done', args: { title: 'Fresh approved result' } }];
+  await loadActions(doc, true);
+  assert.match(byId['actions-pending'].textContent, /Live call update/);
+  assert.doesNotMatch(byId['actions-pending'].textContent, /Stale approved note|Older call snapshot/);
+  assert.match(byId['actions-history'].textContent, /Fresh approved result/);
+  assert.doesNotMatch(byId['actions-history'].textContent, /Old approved result/);
+});
+
+for (const outcome of ['terminal result', 'deadline']) {
+  test('a project that lost its repository polls through an empty snapshot until the ' + outcome, async t => {
+    const url = '/api/actions?project=id-a';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60000;
+    const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' },
+      expires_at: new Date(deadline).toISOString() };
+    const snapshot = { pending: [card], history: [], can_approve: true };
+    const page = await projectPage(t, '/p/alpha', { routes: { [url]: [200, snapshot] } });
+    const pending = page.byId['actions-pending'];
+    const tick = async () => { for (const timer of page.panelTimers) await timer(); };
+    const requests = () => page.urls().filter(u => u === url).length;
+    assert.ok(pending.all().some(n => n.tag === 'button' && n.textContent === 'Approve'));
+    snapshot.pending = [];
+    await tick();
+    assert.equal(requests(), 2);
+    assert.equal(pending.textContent, 'None');
+    if (outcome === 'terminal result') {
+      snapshot.history.push({ ...card, state: 'done' });
+      await tick();
+      assert.equal(requests(), 3);
+      assert.match(page.byId['actions-history'].textContent, /done/);
+    } else {
+      await tick();
+      assert.equal(requests(), 3);
+      now = deadline;
+      await tick();
+      assert.equal(requests(), 4);
+    }
+    await tick();
+    assert.equal(requests(), outcome === 'deadline' ? 4 : 3);
+  });
+}
+
+for (const firstRefresh of ['failed request', 'late pending response']) {
+  test('an agreed card reaches its expired result after a ' + firstRefresh, async t => {
+    const url = '/api/actions?project=id-a';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60000;
+    const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' },
+      expires_at: new Date(deadline).toISOString() };
+    const pendingSnapshot = { pending: [card], history: [], can_approve: true };
+    const response = [200, pendingSnapshot];
+    const page = await projectPage(t, '/p/alpha', { routes: { [url]: response } });
+    const pending = page.byId['actions-pending'];
+    const tick = async () => { for (const timer of page.panelTimers) await timer(); };
+    const requests = () => page.urls().filter(u => u === url).length;
+    assert.deepEqual(pending.all().filter(n => n.tag === 'button').map(n => n.textContent), ['Approve', 'Reject']);
+    if (firstRefresh === 'failed request') {
+      now = deadline + 1000;
+      response[0] = 502;
+      await tick();
+    } else {
+      now = deadline - 1000;
+      let release;
+      response[1] = new Promise(resolve => { release = resolve; });
+      const refresh = tick();
+      await settle();
+      assert.equal(requests(), 2);
+      now = deadline + 1000;
+      release(pendingSnapshot);
+      await refresh;
+    }
+    assert.equal(requests(), 2);
+    assert.match(pending.textContent, /Check logs/);
+    assert.equal(pending.all().filter(n => n.tag === 'button').length, 0);
+    response[0] = 200;
+    response[1] = { pending: [], history: [{ ...card, state: 'expired' }], can_approve: true };
+    await tick();
+    assert.equal(requests(), 3);
+    assert.equal(pending.textContent, 'None');
+    assert.match(page.byId['actions-history'].textContent, /expired/);
+    await tick();
+    assert.equal(requests(), 3);
+  });
+}
 
 test('busy retires Stop despite late share reads and retired stream messages', async (t) => {
   let finish;

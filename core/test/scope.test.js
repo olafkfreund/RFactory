@@ -1042,6 +1042,25 @@ test('test watches require an enabled CFactory project scope', () => {
   } finally { f.cleanup(); }
 });
 
+test('agreed items require paired opt-in, projects, notes and writes', t => {
+  const { f, env } = jiraWriteFixture(t);
+  const on = { ...env, RFACTORY_AGREED_ITEMS: 'on' };
+  assert.throws(() => f.load([], on), /agreed-items-enabled-env/);
+  f.scope.agreed_items_enabled = 'yes';
+  assert.throws(() => f.load([], on), /agreed-items-enabled/);
+  f.scope.agreed_items_enabled = true;
+  assert.throws(() => f.load([], env), /agreed-items-enabled/);
+  assert.deepEqual(f.load([], on), f.scope);
+  for (const key of ['projects', 'notes_enabled', 'writes_enabled']) {
+    const orig = f.scope[key];
+    if (key === 'projects') delete f.scope[key];
+    else f.scope[key] = false;
+    assert.throws(() => f.load([], { ...on, ...(key === 'notes_enabled' ? { RFACTORY_NOTES: 'off' } :
+      key === 'writes_enabled' ? { RFACTORY_WRITES: 'off' } : {}) }), /agreed-items-enabled/);
+    f.scope[key] = orig;
+  }
+});
+
 test('local Git binds one absolute clone path without opening it', t => {
   const f = fixture();
   t.after(f.cleanup);

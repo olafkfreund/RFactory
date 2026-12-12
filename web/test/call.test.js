@@ -2098,6 +2098,9 @@ test('a project call drops a manager event from another call: not delivered, rep
     await endCall(f);
     await f.manager.start('link', options);
     const from = f.events.length;
+    for (const type of ['action-pending', 'action-updated', 'action-result']) {
+      actions.fire({ type, action: { id: 'old-note', origin: 'approved_note', generation: 2, text: 'Private result.' }, generation: 2 });
+    }
     for (const generation of [1, undefined]) {
       actions.fire({ type: 'action-updated', action: { id: 'old' }, generation });
       actions.fire({ type: 'action-result', action: { generation, text: 'Old result.' }, generation });

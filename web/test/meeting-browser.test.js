@@ -25,7 +25,7 @@ const meetingLink = 'https://meet.google.com/abc-defg-hij';
 const decision = 'Ship the reviewed release Friday.';
 const typed = 'What is in the project backlog?';
 
-function fixture(dir) {
+function fixture(dir, writer) {
   const messages = [], seenTurns = [];
   let worker;
   const redactor = makeRedactor([]);
@@ -52,7 +52,10 @@ function fixture(dir) {
   };
   const record = createRecord({ dir: path.join(dir, 'actions'), redactor });
   const meetings = createMeetings({ dir: path.join(dir, 'actions', 'meetings') });
-  const notes = createNotesManager({ meetings, roles, redactor, record,
+  if (writer) Object.assign(scope, { agreed_items_enabled: true, notes_enabled: true, writes_enabled: true });
+  const actions = writer && require('../actions.js').createActionManager({ writer, scope, roles, redactor, record, enabled: true,
+    rebind: id => require('../reads.js').createReads({ scope }).bind(source, id) });
+  const notes = createNotesManager({ actions, meetings, roles, redactor, record,
     mayUseMeeting: (id, email) => scope.meeting_workspaces.members[id]?.includes(email) });
   const spawn = () => {
     const child = new EventEmitter();
@@ -75,8 +78,8 @@ function fixture(dir) {
   };
   const call = createCallManager({ source, brain, redactor, notes, record, scope, meetings, spawn,
     tts: { voice: 'fixture', say: async (text) => ({ wav: Buffer.from(text), voice: 'fixture' }) }, quietMs: 10 });
-  const server = createApp({ source, scope, meetings, notes, redactor, roles, call });
-  return { server, meetings, record, call, messages, seenTurns, worker: () => worker };
+  const server = createApp({ source, scope, actions, meetings, notes, redactor, roles, call });
+  return { server, actions, notes, meetings, record, call, messages, seenTurns, worker: () => worker };
 }
 
 test('real browser uses the project meeting link, private question, and same-link recap after restart',
@@ -177,4 +180,50 @@ test('real browser uses the project meeting link, private question, and same-lin
       fs.chmodSync(dir, 0o700);
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+test('project page creates one agreed backlog card only after the separate Actions approval',
+  { skip: !chrome, timeout: 30000 }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-browser-'));
+    const writes = [];
+    const f = fixture(dir, { async apply(action, args, before, check, checkBinding) {
+      writes.push({ action, args });
+      assert.ok(await checkBinding());
+      assert.ok(check().ok);
+      return { outcome: 'done', card: { card_key: 'FCT-1' } };
+    } });
+    t.after(async () => {
+      f.server.closeAllConnections();
+      await new Promise(resolve => f.server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await f.actions.recover();
+    f.notes.startCall(1, { project: { id: projectId, name: 'Alpha', repositories: [{ id: 1, path: 'org/alpha' }] }, writable: true });
+    f.notes.note({ kind: 'action', text: 'Check logs' }, { generation: 1 });
+    f.notes.endCall();
+    f.server.listen(0, '127.0.0.1');
+    await once(f.server, 'listening');
+    const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ extraHTTPHeaders: { 'X-Forwarded-Email': owner } });
+    await page.goto('http://127.0.0.1:' + f.server.address().port + '/p/alpha');
+    const approveNotes = page.locator('#notes').getByRole('button', { name: 'Approve', exact: true });
+    await approveNotes.waitFor();
+    const [set] = f.notes.list(owner, projectId).sets;
+    await f.notes.edit(set.id, set.notes[0].id, owner, { kind: 'action', text: 'Check  logs' }, projectId);
+    const stale = page.waitForResponse(r => r.url().includes('/approve?'));
+    await approveNotes.click();
+    assert.equal((await stale).status(), 409);
+    await page.reload();
+    await approveNotes.click();
+    const propose = page.getByRole('button', { name: 'Propose backlog card' });
+    await propose.waitFor();
+    assert.deepEqual(writes, []);
+    await propose.click();
+    const approveCard = page.locator('#actions-pending').getByRole('button', { name: 'Approve' });
+    await approveCard.waitFor();
+    assert.deepEqual(writes, []);
+    await approveCard.click();
+    await page.locator('#actions-history').getByText('done', { exact: true }).waitFor();
+    assert.deepEqual(writes, [{ action: 'create_card', args: { title: 'Check  logs', status: 'backlog', repository_id: 1 } }]);
   });
