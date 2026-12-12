@@ -46,6 +46,27 @@ Configure the three comma-separated lists in `roles.env` with file mode `0600`. 
 
 Approvers and admins must also be members. A mismatch prevents startup with `roles-not-members`.
 
+## CLI approvals and decisions
+
+Approval and stop decisions take place on the signed-in page or the signed-in CLI. CLI decisions are off by default and require explicit opt-in with `RFACTORY_CLI_APPROVALS=1` (forwarded by `deploy/pod.sh` only when set to `1`, independent of desktop flags).
+
+### Prerequisites and gate
+
+- **Project scope:** CLI decisions are enabled only on project-scoped deployments (`projects.allow`).
+- **Proxy contract:** The identity proxy must preserve the CLI's `Authorization: Bearer` header to the web app and overwrite any caller-supplied identity header with the authenticated member email. Verify this live against the deployed proxy before enabling `RFACTORY_CLI_APPROVALS=1`.
+- **Route boundary:** Only the eight decision routes (`approve` and `reject` for `actions`, `shares`, and `investigations`; `stop` for `shares` and `investigations`) accept `X-RFactory-Action: cli` with absent `Origin`, `Content-Type: application/json`, no `Cookie`, and no cross-site fetch metadata. Browser requests still require matching `Origin` and `X-RFactory-Action: 1`.
+- **Token verification:** The web app verifies the `Bearer` token with `jose` against the pinned Keycloak `factory` realm JWKS (`RS256`, audience `rfactory`, required `exp`, `typ: Bearer`, `azp: rfactory-cli`, and a non-empty `email` matching the proxy-authenticated member).
+
+### Roles, audit fields, and refusals
+
+- **Roles:** `approve` and `reject` require the `approver` role (`admin` alone confers no approval); `stop` requires the `member` role.
+- **Audit fields:** Accepted manual decisions record `source` (`page` or `cli`), `decision` (`approve`, `reject`, or `stop`), normalized `approved_by`, `rejected_by`, or `stopped_by`, `id`, `hash`, and `project_id` in the transition log. Automatic stops and expiry remain distinct.
+- **Refusals:** Requests fail closed (`401`/`403`/`409`/`400`) when `RFACTORY_CLI_APPROVALS` is not `1`, the token or headers fail validation, the caller lacks the required role, the hash is stale, or the target belongs to another project. The CLI maps these to exit `3` (auth/forbidden/disabled), `4` (refusal/stale/cross-project), `2` (usage), and `1` (unexpected).
+
+### Rollback
+
+Remove or unset `RFACTORY_CLI_APPROVALS=1` and restart the web deployment to disable CLI decisions immediately. Existing audit rows, pending proposals, device sign-in (`rfactory login`), and signed-in page access remain intact. Disabling CLI decisions cannot undo an operation that was already dispatched.
+
 ## Troubleshooting calls
 
 | Symptom | Checks |
@@ -56,3 +77,5 @@ Approvers and admins must also be members. A mismatch prevents startup with `rol
 | Captions garble a request or a Meet dialog blocks the view | Check the **Call** log for the recognised request and compare it with what was said. If the log shows captions arrived without a question, check how the sentence starts. A garbled repository name or card key can prevent the intended action or lookup. The “Captions and translation” dialog and these recognition problems are tracked together. The live check is pending. [Caption recognition issue](https://github.com/olafkfreund/RFactory/issues/80) · [Recorded captions results](https://github.com/olafkfreund/RFactory/issues/52#issuecomment-7228637873) |
 
 For an authorised multi-participant check, use the [test runbook](multi-participant-test.md).
+
+> **Do not make the proxy inject `Authorization`.** RFactory treats a decision request that carries an `Authorization` header as a CLI request (#26). If oauth2-proxy were configured to set `Authorization` on browser requests, every approve, reject and stop from the page would be refused. Keep `injectRequestHeaders` to `X-Forwarded-Email` only.

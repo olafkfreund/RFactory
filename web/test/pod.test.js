@@ -88,6 +88,21 @@ test('pod.sh forwards Zoom opt-in only with desktop VM calls', () => {
   assert.match(run({ ...desktop, ...zoom }, options).web, /-e RFACTORY_ZOOM_CALLS=1/);
 });
 
+test('pod.sh forwards RFACTORY_CLI_APPROVALS=1 only on explicit opt-in, independent of desktop flags', () => {
+  assert.doesNotMatch(run({}).web, /RFACTORY_CLI_APPROVALS/);
+  for (const value of ['0', 'true', 'on', 'yes']) {
+    const r = run({ RFACTORY_CLI_APPROVALS: value });
+    assert.equal(r.status, 0);
+    assert.doesNotMatch(r.web, /RFACTORY_CLI_APPROVALS/);
+  }
+  const withoutDesktop = run({ RFACTORY_CLI_APPROVALS: '1' });
+  assert.equal(withoutDesktop.status, 0);
+  assert.match(withoutDesktop.web, /-e RFACTORY_CLI_APPROVALS=1/);
+  const withDesktop = run({ RFACTORY_DESKTOP: '1', RFACTORY_RUNNER_URL: 'https://x:1', RFACTORY_CLI_APPROVALS: '1' }, { runnerFiles: true });
+  assert.equal(withDesktop.status, 0);
+  assert.match(withDesktop.web, /-e RFACTORY_CLI_APPROVALS=1/);
+});
+
 test('pod.sh forwards RFACTORY_SHARES and mounts the record when writes are off; refuses other values', () => {
   const off = run({ RFACTORY_WRITES: 'off', RFACTORY_SHARES: 'on' });
   assert.equal(off.status, 0);

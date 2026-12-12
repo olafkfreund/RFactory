@@ -97,13 +97,39 @@ Say “Hey Factory, stop” or click **Leave** on the project page. When asked b
 
 ## Roles and permissions
 
+Decisions on proposals and running work happen on the signed-in page or the signed-in CLI when CLI approvals are enabled for the deployment.
+
 | Role | What you can do |
 |---|---|
-| `member` | Open the project page, read the board and review, join or leave calls, and stop a running share. |
-| `approver` | Approve or reject proposed actions, shares, and investigations. Approve notes when enabled. Schedule a meeting and request or revoke an elevated grant where pairing is available. |
+| `member` | Open the project page, read the board and review, join or leave calls, and stop a running share or investigation on the signed-in page or signed-in CLI. |
+| `approver` | Approve or reject proposed actions, shares, and investigations on the signed-in page or signed-in CLI. Approve notes when enabled. Schedule a meeting and request or revoke an elevated grant where pairing is available. |
 | `admin` | Manage browser profiles. Approval requires the separate `approver` role. |
 
 Every `approver` and `admin` must also be listed as a `member`.
+
+## CLI approvals and decisions
+
+When the deployment enables `RFACTORY_CLI_APPROVALS=1`, signed-in users can list pending proposals and submit decisions from the `rfactory` CLI for a specific project (`--project <id-or-slug>` or `RFACTORY_PROJECT`). Add `--json` to any command for machine-readable output.
+
+1. Sign in and find your project:
+   - `rfactory login`
+   - `rfactory projects`
+2. List pending proposals and running work to get the proposal `id` and 64-character SHA-256 `hash`:
+   - `rfactory actions --project <id-or-slug>`
+   - `rfactory shares --project <id-or-slug>`
+   - `rfactory investigations --project <id-or-slug>`
+3. Submit a decision against the reviewed target:
+   - `rfactory approve <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>` (`approver` role)
+   - `rfactory reject <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>` (`approver` role)
+   - `rfactory stop <share|investigation> <id> --project <id-or-slug>` (`member` role; `stop action` is refused)
+
+`approve` and `reject` require the exact `--hash` from the reviewed proposal; the CLI never fetches a newer hash for you. `stop` returns the server's result even when termination is not confirmed yet (`Stop not confirmed yet.`).
+
+If a command is refused, check the exit code and message:
+
+- Exit `2`: invalid arguments, unsupported kind (such as `stop action`), missing or malformed `--hash`, or missing `--project` / `RFACTORY_PROJECT`.
+- Exit `3`: not signed in, expired or wrong-server session, CLI approvals disabled on the deployment, or missing required role (`approver` for `approve`/`reject`, `member` for `stop`).
+- Exit `4`: stale hash or proposal state, unknown or already-finished target, or target belongs to a different project.
 
 ## Platforms and listening modes
 

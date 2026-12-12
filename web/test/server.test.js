@@ -949,6 +949,96 @@ test('project lookups: the endpoint serves each turn its own repositories', asyn
 });
 
 const entriesOf = () => [{ id: 'x', project_id: ALPHA }, { id: 'y', project_id: BETA }, { id: 'old' }]; // an older entry has no project_id: it is the default repository's (ALPHA)
+async function deviceFixture() {
+  const { generateKeyPair, SignJWT } = require('jose');
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const claims = { iss: 'https://keycloak.freundcloud.org.uk/realms/factory', aud: 'rfactory', typ: 'Bearer',
+    azp: 'rfactory-cli', exp: Math.floor(Date.now() / 1000) + 300, email: ME };
+  const sign = (changes = {}) => new SignJWT({ ...claims, ...changes }).setProtectedHeader({ alg: 'RS256' }).sign(privateKey);
+  return { publicKey, sign };
+}
+
+test('a signed device decision without Origin reaches the bound action as cli', async (t) => {
+  const { publicKey, sign } = await deviceFixture();
+  const actions = fakeActions();
+  actions.list = () => ({ pending: entriesOf() });
+  const { get } = await projectApp(t, { roles: rolesFor(ME, ME), actions, cliApprovals: '1', cliDecisionKey: publicKey });
+  const result = await get(`/api/actions/x/approve?project=${ALPHA}`, { ...posting({ hash: 'h' }),
+    headers: { authorization: 'Bearer ' + await sign(), 'content-type': 'application/json', 'x-rfactory-action': 'cli' } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(actions.calls, [['approve', 'x', ME, 'h', 'cli']]);
+});
+
+for (const cliApprovals of ['0', '1']) {
+  test(`page decision refuses Authorization with CLI approvals ${cliApprovals}`, async (t) => {
+    const { publicKey, sign } = await deviceFixture();
+    const actions = fakeActions();
+    actions.list = () => ({ pending: entriesOf() });
+    const { get } = await projectApp(t, { roles: rolesFor(ME, ME), actions, cliApprovals, cliDecisionKey: publicKey });
+    const headers = { origin: get.base, 'x-rfactory-action': '1', 'content-type': 'application/json' };
+    const post = (extra) => get(`/api/actions/x/approve?project=${ALPHA}`, {
+      ...posting({ hash: 'h' }), headers: { ...headers, ...extra } });
+    assert.equal((await post({ authorization: 'Bearer ' + await sign() })).status, 403);
+    assert.deepEqual(actions.calls, []);
+    assert.equal((await post({})).status, 200);
+    assert.deepEqual(actions.calls, [['approve', 'x', ME, 'h', 'page']]);
+  });
+}
+
+test('CLI decision refusals never reach a manager', async (t) => {
+  const { publicKey, sign } = await deviceFixture();
+  const member = 'member@example.com', admin = 'admin@example.com';
+  const roles = rolesFor([ME, member, admin].join(','), ME, admin);
+  const actions = fakeActions(), notes = fakeNotes();
+  actions.list = () => ({ pending: entriesOf() });
+  const shares = { ...actions, stop: async (...args) => { actions.calls.push(args); return { status: 200 }; } };
+  const make = (options) => start(t, { source: projectWorld().source, scope: scope52, roles, actions, notes, shares,
+    cliApprovals: '1', cliDecisionKey: publicKey, ...options });
+  const get = await make({});
+  const token = await sign();
+  const post = ({ server = get, bearer = token, path = 'actions/x/reject', project = ALPHA, email = ME,
+    headers = {}, body = { hash: 'h' } } = {}) => server('/api/' + path + '?project=' + project, { ...posting(body),
+    headers: { authorization: 'Bearer ' + bearer, 'x-rfactory-action': 'cli', 'content-type': 'application/json', ...headers } }, email);
+  for (const changes of [{ iss: 'https://wrong.example' }, { aud: 'wrong' }, { azp: 'web' }, { typ: 'ID' },
+    { exp: 1 }, { exp: undefined }, { email: undefined }, { email: ' ' }, { email: member }]) {
+    assert.equal((await post({ bearer: await sign(changes) })).status, 403);
+  }
+  assert.equal((await post({ bearer: await (await deviceFixture()).sign() })).status, 403);
+  for (const headers of [{ cookie: '' }, { cookie: 'session=fixture', authorization: '' }, { authorization: '' },
+    { authorization: 'Bearer invalid' }, { 'x-rfactory-action': '1' }, { 'x-rfactory-action': '' },
+    { 'content-type': 'text/plain' }, { 'sec-fetch-site': 'cross-site' }, { origin: 'null' },
+    { origin: 'https://foreign.example' }, { origin: get.base }]) assert.equal((await post({ headers })).status, 403);
+  assert.equal((await post({ email: null })).status, 401);
+  for (const email of [member, admin, 'unknown@example.com']) {
+    assert.equal((await post({ email, bearer: await sign({ email }) })).status, 403);
+  }
+  for (const options of [{ scope: null }, { cliApprovals: '0' }, { cliApprovals: 'true' }]) {
+    assert.equal((await post({ server: await make(options) })).status, 403);
+  }
+  for (const project of ['', HIDDEN]) assert.equal((await post({ project })).status, 403);
+  assert.equal((await post({ project: BETA })).status, 409);
+  assert.equal((await post({ path: 'shares/stop', body: { id: 'gone' } })).status, 409);
+  for (const id of [undefined, '', ['x'], 'a/b', 'a'.repeat(65)]) {
+    assert.equal((await post({ path: 'shares/stop', body: { id } })).status, 400);
+  }
+  assert.equal((await post({ path: 'notes/s1/approve' })).status, 403);
+  // Node's parsed headers can expose just the first Authorization field.
+  const duplicateStatus = await new Promise((resolve, reject) => {
+    const req = require('node:http').request(get.base + '/api/actions/x/reject?project=' + ALPHA, { method: 'POST',
+      headers: { authorization: ['Bearer ' + token, 'Bearer ' + token], 'x-forwarded-email': ME,
+        'x-rfactory-action': 'cli', 'content-type': 'application/json' } }, (res) => {
+      res.resume(); resolve(res.statusCode);
+    });
+    req.on('error', reject); req.end(JSON.stringify({ hash: 'h' }));
+  });
+  assert.equal(duplicateStatus, 403);
+  assert.deepEqual(notes.calls, []);
+  assert.deepEqual(actions.calls, []);
+  assert.equal((await post({ path: 'shares/stop', body: { id: 'x' }, email: member,
+    bearer: await sign({ email: member.toUpperCase() }) })).status, 200);
+  assert.deepEqual(actions.calls, [[member, 'x', 'cli']]);
+});
+
 test('project approvals: approve, reject and stop act on an entry of the requested project only', async (t) => {
   const done = [];
   const act = (name) => async (...args) => { done.push([name, ...args]); return { status: 200, text: 'ok' }; };
@@ -984,7 +1074,8 @@ test('project approvals: approve, reject and stop act on an entry of the request
   for (const route of routes('x')) assert.equal((await send(`/api/${route}?project=${ALPHA}`, { hash: 'h', id: 'x' }))[0], 200, route);
   for (const route of routes('old')) assert.equal((await send(`/api/${route}?project=${ALPHA}`, { hash: 'h', id: 'old' }))[0], 200, route);
   for (const route of routes('y')) assert.equal((await send(`/api/${route}?project=${BETA}`, { hash: 'h', id: 'y' }))[0], 200, route);
-  assert.deepEqual(done.filter((d) => d[0] === 'stop').map((d) => d.slice(1)), [[ME, 'x'], [ME, 'x'], [ME, 'old'], [ME, 'old'], [ME, 'y'], [ME, 'y']]);
+  assert.ok(done.every((d) => d.at(-1) === 'page'));
+  assert.deepEqual(done.filter((d) => d[0] === 'stop').map((d) => d.slice(1, -1)), [[ME, 'x'], [ME, 'x'], [ME, 'old'], [ME, 'old'], [ME, 'y'], [ME, 'y']]);
   // a running log share, opened by BETA's investigation: stopped from BETA's page only
   assert.deepEqual(await send(`/api/shares/stop?project=${ALPHA}`, { id: 'log' }), [409, { error: 'not-this-project' }]);
   assert.equal(done.length, 24); // nothing reached the manager

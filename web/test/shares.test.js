@@ -28,7 +28,8 @@ function setup(options = {}) {
     closeView: async (...args) => { calls.push(['closeView', ...args]); return options.closeView ? options.closeView(...args) : 'closed'; },
     destroy: async (...args) => { calls.push(['destroy', ...args]); } };
   const redactor = makeRedactor([KEY]);
-  const record = { append: async (item) => { entries.push(redactor.logSafe(item)); }, unfinishedShares: () => options.unfinishedShares || [] };
+  const record = { append: async (item) => { if (options.append) await options.append(item); entries.push(redactor.logSafe(item)); },
+    unfinishedShares: () => options.unfinishedShares || [] };
   const board = options.board || (async () => ({ project: 'Factory', at: new Date(clock.now()).toISOString(), cards: [{ title: BOARD_MARKER }] }));
   const manager = createShareManager({ board, record, redactor, clock, scope: { shares_enabled: true, name: 'Factory' },
     approvers: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,member@example.com', RFACTORY_APPROVERS: 'owner@example.com' }), enabled: true });
@@ -47,8 +48,11 @@ test('owner and hash gate approval; allowlisted member can Stop; consent text is
   assert.equal((await f.manager.reject(p.id, 'member@example.com', p.hash)).status, 403);
   assert.equal((await approve(f, p)).status, 200);
   await until(() => f.entries.some((x) => x.state === 'running'));
-  assert.equal((await f.manager.stop('member@example.com')).status, 200);
+  assert.equal((await f.manager.stop(' MEMBER@example.com ', p.id, 'cli')).status, 200);
   assert.equal(f.entries.at(-1).state, 'stopped');
+  const row = f.entries.at(-1);
+  assert.deepEqual([row.stopped_by, row.source, row.decision, row.id, row.hash],
+    ['member@example.com', 'cli', 'stop', p.id, p.hash]);
   assert.equal((await f.manager.stop('outsider@example.com')).status, 403);
   assert.equal(f.calls.filter((c) => c[0] === 'openView').length, 1);
   assert.ok(!JSON.stringify(f.entries).includes(KEY));
@@ -67,6 +71,112 @@ test('proposal expires at ten minutes; a running share stops at thirty minutes',
   f.clock.advance(30 * 60 * 1000);
   await until(() => f.entries.at(-1).state === 'stopped');
   assert.equal(f.entries.at(-1).reason, 'lifetime');
+  assert.equal(f.entries.at(-1).decision, undefined);
+});
+
+test('legacy stop closes the live share while pending stop audit is blocked', async () => {
+  const gate = deferred();
+  const f = setup({ append: async (row) => {
+    if (row.state === 'expired') { await gate.promise; throw new Error('disk full'); }
+  } });
+  const p = await ready(f);
+  await f.manager.approve(p.id, ' OWNER@example.com ', p.hash, 'cli');
+  const approval = f.entries.find((row) => row.state === 'approved');
+  assert.deepEqual([approval.decision, approval.source, approval.approved_by], ['approve', 'cli', 'owner@example.com']);
+  await until(() => f.entries.at(-1).state === 'running');
+  await proposed(f);
+  const stopping = f.manager.stop('member@example.com', undefined, 'page');
+  await until(() => f.calls.some(([effect]) => effect === 'closeView'));
+  gate.resolve();
+  assert.deepEqual(await stopping, { status: 500, text: 'Stopped sharing. The stop could not be recorded.' });
+  assert.equal(f.calls.filter(([effect]) => effect === 'stopShare').length, 1);
+});
+
+test('legacy page stop expires the replacement while the active viewer is already closing', async () => {
+  const gate = deferred();
+  const f = setup({ closeView: () => gate.promise });
+  const active = await ready(f);
+  await approve(f, active);
+  await until(() => f.entries.at(-1).state === 'running');
+  const replacement = await proposed(f);
+  const closing = f.manager.close(active.id);
+  await until(() => f.calls.some(([effect]) => effect === 'closeView'));
+  const stopping = f.manager.stop('member@example.com');
+  gate.resolve('closed');
+  await closing;
+  assert.equal((await stopping).status, 200);
+  assert.deepEqual(f.manager.list(true).pending, []);
+  const row = f.entries.find((r) => r.id === replacement.id && r.state === 'expired');
+  assert.deepEqual([row.decision, row.source, row.stopped_by], ['stop', 'page', 'member@example.com']);
+  assert.equal(f.calls.filter(([effect]) => effect === 'closeView').length, 1);
+});
+
+test('share rejection checks the deadline while the proposal append is delayed', async () => {
+  const gate = deferred();
+  const f = setup({ append: (row) => row.state === 'proposed' && gate.promise });
+  await f.manager.recover();
+  await f.manager.startCall(1, { desktop: f.desktop });
+  const request = f.manager.request('show board', 'Caller');
+  await until(() => f.manager.list().pending.length === 1);
+  const [proposal] = f.manager.list().pending;
+  f.clock.advance(Date.parse(proposal.expires_at) - f.clock.now());
+  const rejection = f.manager.reject(proposal.id, 'owner@example.com', proposal.hash, 'cli');
+  gate.resolve();
+  await request;
+  assert.equal((await rejection).status, 409);
+  assert.ok(f.entries.some((row) => row.id === proposal.id && row.state === 'expired'));
+  assert.ok(!f.entries.some((row) => row.state === 'rejected'));
+});
+
+test('share rejection records the source and claims the proposal during append', async () => {
+  const gate = deferred();
+  const f = setup({ append: (row) => row.state === 'rejected' && gate.promise });
+  const p = await ready(f);
+  const rejection = f.manager.reject(p.id, ' OWNER@example.com ', p.hash, 'cli');
+  assert.equal((await approve(f, p)).status, 409);
+  gate.resolve();
+  assert.equal((await rejection).status, 200);
+  const row = f.entries.at(-1);
+  assert.deepEqual([row.decision, row.source, row.rejected_by], ['reject', 'cli', 'owner@example.com']);
+  assert.equal(f.calls.length, 0);
+});
+
+test('blocked replacement approval keeps both targets visible and the original share stoppable', async () => {
+  const gate = deferred();
+  let replacement;
+  const f = setup({ append: async (row) => {
+    if (row.id === replacement?.id && row.state === 'approved') { await gate.promise; throw new Error('disk full'); }
+  } });
+  await f.manager.recover(); await f.manager.startCall(1, { desktop: f.desktop, projectId: 'project-a' });
+  const old = await proposed(f); await approve(f, old);
+  await until(() => f.entries.at(-1).state === 'running');
+  replacement = await proposed(f);
+  const approving = f.manager.approve(replacement.id, 'owner@example.com', replacement.hash, 'cli');
+  assert.equal(f.manager.list(true).pending[0].project_id, 'project-a');
+  assert.equal(f.manager.list(true).running.id, old.id);
+  assert.equal((await f.manager.stop('member@example.com', old.id, 'cli')).status, 200);
+  gate.resolve();
+  assert.equal((await approving).status, 500);
+  assert.equal(f.calls.filter(([effect]) => effect === 'openView').length, 1);
+  assert.equal(f.calls.filter(([effect]) => effect === 'stopShare').length, 1);
+});
+
+test('a failed running share stop append reports the physical close outcome', async () => {
+  const gate = deferred();
+  const f = setup({ append: async (row) => {
+    if (row.decision === 'stop') { await gate.promise; throw new Error('disk full'); }
+  } });
+  const p = await ready(f); await approve(f, p);
+  await until(() => f.entries.at(-1).state === 'running');
+  const stopping = f.manager.stop('member@example.com', p.id, 'cli');
+  assert.equal((await f.manager.stop('owner@example.com', p.id, 'page')).status, 409);
+  await until(() => f.manager.list().running === null);
+  await f.manager.endCall();
+  gate.resolve();
+  assert.deepEqual(await stopping,
+    { status: 500, text: 'Stopped sharing. The stop could not be recorded.' });
+  assert.equal(f.calls.filter(([effect]) => effect === 'closeView').length, 1);
+  assert.equal(f.manager.list().running, null);
 });
 
 test('expired pending shares remain available for project ownership checks', async () => {
@@ -310,6 +420,8 @@ test('a Stop naming an entry ends only that entry and refuses any other id', asy
   assert.equal((await f.manager.stop('member@example.com', '')).status, 409);
   assert.equal(f.manager.list().pending.length, 1);
   assert.equal((await f.manager.stop('member@example.com', p.id)).status, 200);
+  const row = f.entries.at(-1);
+  assert.deepEqual([row.state, row.source, row.decision, row.stopped_by], ['expired', 'page', 'stop', 'member@example.com']);
   assert.equal(f.manager.list().pending.length, 0);
 });
 

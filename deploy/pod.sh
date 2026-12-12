@@ -9,6 +9,7 @@
 # Desktop VMs (#3) only when RFACTORY_DESKTOP=1: also RFACTORY_RUNNER_URL and the runner's mTLS client files in
 # $RFACTORY_CONFIG/desktop-runner/ (client.crt, client.key, ca.crt; mode 600, mounted read-only, never printed);
 # RFACTORY_ZOOM_CALLS=1 enables Zoom with a desktop runner after its verified probes and matching policy are deployed.
+# RFACTORY_CLI_APPROVALS=1 enables signed-in CLI decisions (#26) when set; off by default.
 # RFACTORY_BRAIN_RECORD is passed on only when set. With RFACTORY_DESKTOP unset the pod is as before.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -117,6 +118,8 @@ up() {
     [ -z "${RFACTORY_BRAIN_RECORD:-}" ] || desktop+=(-e RFACTORY_BRAIN_RECORD="$RFACTORY_BRAIN_RECORD"
       -v "$(dirname "$RFACTORY_BRAIN_RECORD"):$(dirname "$RFACTORY_BRAIN_RECORD"):U,Z")
   fi
+  cli_approvals=()
+  [ "${RFACTORY_CLI_APPROVALS:-}" != 1 ] || cli_approvals=(-e RFACTORY_CLI_APPROVALS=1)
   # #16 (deviation 6): RFACTORY_STT=on runs rfactory-stt inside this pod, on the pod's loopback only (port 8081, never
   # published). $cfg/stt-path holds the 32-hex request path; the image comes from this checkout's flake (.#image-stt).
   stt=()
@@ -140,7 +143,7 @@ up() {
     call_storage=(-v rfactory-actions:/var/lib/rfactory/actions:U)
   fi
   podman run -d --pod "$pod" --name rfactory-web --init --shm-size=1g \
-    "${write[@]}" "${share[@]}" "${investigate[@]}" "${note[@]}" "${roles[@]}" "${desktop[@]}" "${stt[@]}" "${call_storage[@]}" \
+    "${write[@]}" "${share[@]}" "${investigate[@]}" "${note[@]}" "${roles[@]}" "${desktop[@]}" "${cli_approvals[@]}" "${stt[@]}" "${call_storage[@]}" \
     -e RFACTORY_CALLS=1 \
     -e RFACTORY_SCOPE_FILE=/etc/rfactory/scope.json \
     -e RFACTORY_ALLOWED_EMAILS="$allowed" \

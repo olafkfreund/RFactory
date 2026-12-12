@@ -148,9 +148,12 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   // a lease, a poll or the slot. The record appends in call order.
   function note(entry, state, extra) {
     const item = row(entry, state, extra);
-    new Promise((resolve) => resolve(record.append(item)))
-      .catch((error) => log(`investigation record failed (${item.id} ${state}): ${safe(String(error?.message))}`));
+    const recorded = new Promise((resolve) => resolve(record.append(item))).then(() => true, (error) => {
+      log(`investigation record failed (${item.id} ${state}): ${safe(String(error?.message))}`);
+      return false;
+    });
     show(entry, item);
+    return recorded;
   }
   const valid = (entry, token) => slots.has(entry) && !entry.finished && entry.token === token && entry.generation === generation;
   function clearLiveTimers(entry) {
@@ -257,14 +260,14 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       finish(entry, 'failed', 'start not confirmed; freed after the run limit');
     } else if (stale) emit(entry);
   }
-  async function sendStop(entry) {
+  async function sendStop(entry, recordTransition = true) {
     entry.stopAt = now();
     delete entry.reason;
-    note(entry, 'stopping', { reason: entry.stopReason });
+    if (recordTransition) note(entry, 'stopping', { reason: entry.stopReason });
     try { await writer.stopInvestigation(entry.card_key, entry.run_id); }
     catch { /* A failed Stop is retried at recovery; confirmation comes from the state read. */ }
   }
-  function stopEntry(entry, reason) {
+  function stopEntry(entry, reason, decision) {
     if (entry.finished || entry.stopping) return entry.stopPromise;
     entry.stopping = true;
     entry.stopReason = reason;
@@ -274,23 +277,24 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (pending === entry) pending = undefined;
     closeLog(entry);
     entry.stopPromise = (async () => {
+      entry.stopRecorded = entry.unconfirmed
+        ? note(entry, 'uncertain', { reason: entry.reason, ...decision })
+        : note(entry, 'stopping', { reason, ...decision });
       if (entry.unconfirmed) { // still "start not confirmed": there is no run id to stop yet
         schedulePoll(entry);
-        note(entry, 'uncertain', { reason: entry.reason });
-      } else if (entry.run_id) { await sendStop(entry); await poll(entry); }
+      } else if (entry.run_id) { await sendStop(entry, false); await poll(entry); }
       else {
-        note(entry, 'stopping', { reason });
         if (!entry.dispatching) finish(entry, 'stopped', reason);
       }
     })();
     return entry.stopPromise;
   }
-  function expire(entry) {
+  function expire(entry, decision) {
     if (entry.state !== 'proposed') return;
     clear(entry.proposalTimer);
     if (pending === entry) pending = undefined;
     entry.finished = true;
-    note(entry, 'expired');
+    return note(entry, 'expired', decision);
   }
   async function request(text, speaker, show_log = false, { captionsMode = false } = {}) {
     if (!enabled || !scope.investigations_enabled) return reply(403, OFF);
@@ -414,9 +418,9 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       if (!valid(entry, token)) closeLog(entry);
     } catch (error) { log(`investigation log view failed: ${safe(String(error?.message))}`); }
   }
-  async function approve(id, email, hash) {
+  async function approve(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Investigations are recovering.');
-    if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This investigation is no longer pending.');
     if (slots.size) return reply(409, 'An investigation is already in progress.');
@@ -424,35 +428,47 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     pending = undefined;
     slots.add(entry); // the slot is claimed before the first await.
     clear(entry.proposalTimer);
-    entry.approved_by = String(email).toLowerCase();
+    entry.approved_by = email.trim().toLowerCase();
     entry.lifeTimer = timer(() => { void stopEntry(entry, 'lifetime'); }, RUN_MS);
     entry.lifeTimer.unref?.();
     const token = ++entry.token;
-    try { await write(entry, 'approved'); }
+    try { await write(entry, 'approved', { decision: 'approve', source }); }
     catch { finish(entry, 'failed', 'record failed'); return reply(500, 'The investigation could not be recorded.'); }
     if (!valid(entry, token)) return reply(409, 'The investigation was stopped.');
     void start(entry, token);
     return reply(200, 'Investigation approved.');
   }
-  async function reject(id, email, hash) {
+  async function reject(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Investigations are recovering.');
-    if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This investigation is no longer pending.');
+    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation) {
+      await expire(entry);
+      return reply(409, 'This investigation has expired.');
+    }
     pending = undefined; clear(entry.proposalTimer);
     entry.finished = true;
-    note(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
+    try { await write(entry, 'rejected', { rejected_by: email.trim().toLowerCase(), decision: 'reject', source }); }
+    catch { return reply(500, 'The rejection could not be recorded.'); }
     return reply(200, 'Investigation rejected.');
   }
   // Stop names the investigation the member saw, so a late click cannot stop a different one
-  async function stop(email, id) {
-    if (!roles.has(email, 'member')) return reply(403, 'Forbidden.');
-    if (pending && pending.payload.id === id) { expire(pending); return reply(200, 'Investigation stopped.'); }
+  async function stop(email, id, source = 'page') {
+    if (!roles.has(email, 'member') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
+    const decision = { decision: 'stop', source, stopped_by: email.trim().toLowerCase() };
+    if (pending && pending.payload.id === id) {
+      if (!await expire(pending, decision)) return reply(500, 'Investigation stopped. The stop could not be recorded.');
+      return reply(200, 'Investigation stopped.');
+    }
     const entry = [...slots].find((item) => item.payload.id === id);
     if (!entry) return reply(409, 'This investigation is no longer active.');
-    await stopEntry(entry, 'manual');
+    if (entry.stopping) return reply(409, 'The investigation is already stopping.');
+    await stopEntry(entry, 'manual', decision);
+    const recorded = await entry.stopRecorded;
     const outcome = !slots.has(entry) && { completed: 'Investigation completed.', stopped: 'Investigation stopped.', failed: 'Investigation ended: it failed.', expired: 'Investigation ended: it reached its time limit.' }[entry.state];
-    return reply(200, outcome || 'Stop not confirmed yet.');
+    const text = outcome || 'Stop not confirmed yet.';
+    return recorded ? reply(200, text) : reply(500, text + ' The stop could not be recorded.');
   }
   // `active`: every unresolved investigation (several only after a restart); `running` is the first of them
   function list() { const active = [...slots].map(publicEntry); return { pending: pending ? [publicEntry(pending)] : [],

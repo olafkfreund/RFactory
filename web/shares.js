@@ -38,7 +38,7 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
       ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
     await record.append(item);
     history.push(item);
-    emit('share-updated', entry, extra);
+    if (entry.state === state) emit('share-updated', entry, extra);
   }
 
   function valid(entry, token) {
@@ -64,11 +64,11 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     return data;
   }
 
-  async function expire(entry) {
-    if (entry.state !== 'proposed') return;
+  async function expire(entry, decision) {
+    if (!['proposed', 'approved'].includes(entry.state)) return;
     clearTimer(entry.proposalTimer);
     if (pending === entry) pending = undefined;
-    await write(entry, 'expired');
+    await write(entry, 'expired', decision);
   }
 
   async function cleanup(entry) {
@@ -86,7 +86,7 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     return true;
   }
 
-  function stopEntry(entry, reason = 'stopped', failed = false) {
+  function stopEntry(entry, reason = 'stopped', failed = false, decision) {
     if (entry.stopPromise) return entry.stopPromise;
     entry.token++;
     clearTimer(entry.proposalTimer);
@@ -98,7 +98,9 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     entry.stopPromise = (async () => {
       try {
         const closed = await cleanup(entry);
-        await write(entry, closed && !failed ? 'stopped' : 'failed', { reason, ...(closed ? {} : { close: 'timeout' }) });
+        const recording = write(entry, closed && !failed ? 'stopped' : 'failed', { reason, ...(closed ? {} : { close: 'timeout' }), ...decision });
+        if (decision) entry.stopRecorded = recording.then(() => true, () => false);
+        else await recording;
         return closed;
       } finally {
         closing.delete(entry.stopPromise);
@@ -186,7 +188,7 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     catch { if (pending === entry) pending = undefined; return reply(500, 'The share could not be recorded.'); }
     if (pending !== entry || generation !== entry.generation) return reply(409, 'The call has ended.');
     entry.proposalTimer = setTimer(() => {
-      if (entry.state === 'proposed') expire(entry).catch(() => {});
+      if (pending === entry) expire(entry).catch(() => {});
       else if (['approved', 'starting'].includes(entry.state)) stopEntry(entry, 'expired').catch(() => {});
     }, PROPOSAL_MS);
     entry.proposalTimer.unref?.();
@@ -194,9 +196,9 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     return reply(202, "I'd like to share the CFactory board. Approve it on the RFactory page.", safe({ ...payload, hash: entry.hash }));
   }
 
-  async function approve(id, email, hash) {
+  async function approve(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Shares are recovering.');
-    if (!approvers.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!approvers.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This share is no longer pending.');
     if (active?.payload.view === 'log') return reply(409, 'Stop the log share first.');
@@ -204,15 +206,18 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
       await expire(entry); return reply(409, 'This share has expired.');
     }
     // Claim synchronously so concurrent approvals cannot start twice.
+    entry.approved_by = email.trim().toLowerCase();
+    const token = ++entry.token;
+    try { await write(entry, 'approved', { approved_by: entry.approved_by, decision: 'approve', source }); }
+    catch {
+      if (pending === entry) pending = undefined;
+      clearTimer(entry.proposalTimer);
+      return reply(500, 'The share could not be recorded.');
+    }
+    if (pending !== entry) return reply(409, 'The share was stopped.');
     pending = undefined;
-    entry.state = 'starting';
-    entry.approved_by = String(email).toLowerCase();
     const old = active;
     active = entry;
-    const token = ++entry.token;
-    try { await write(entry, 'approved', { approved_by: entry.approved_by }); }
-    catch { await stopEntry(entry, 'record-failed'); return reply(500, 'The share could not be recorded.'); }
-    if (!valid(entry, token)) return reply(409, 'The share was stopped.');
     if (old && !await stopEntry(old, 'replacement')) {
       await stopEntry(entry, 'close-timeout');
       return reply(409, "I can't share the board right now: the previous viewer did not close.");
@@ -225,14 +230,19 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     return reply(200, 'Sharing the board.');
   }
 
-  async function reject(id, email, hash) {
+  async function reject(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Shares are recovering.');
-    if (!approvers.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!approvers.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This share is no longer pending.');
+    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation) {
+      await expire(entry);
+      return reply(409, 'This share has expired.');
+    }
     pending = undefined;
     clearTimer(entry.proposalTimer);
-    await write(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
+    try { await write(entry, 'rejected', { rejected_by: email.trim().toLowerCase(), decision: 'reject', source }); }
+    catch { return reply(500, 'The rejection could not be recorded.'); }
     return reply(200, 'Share rejected.');
   }
 
@@ -242,6 +252,7 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     if (wanted !== undefined && wanted !== generation) return reply(409, 'That call has ended.');
     if (!approvers.has(owner, 'approver')) return reply(403, 'Forbidden.');
     if (active) return reply(409, `Stop the ${active.payload.view} share first.`);
+    if (pending?.state === 'approved') return reply(409, 'A board share is starting.');
     const entry = { payload: Object.freeze({ id: randomUUID(), view, title: safe(String(title || 'Investigation log')),
       proposed_by: safe(String(owner)),
       ...(target ? { project_id: target.project_id, repository_id: target.repository_id } : {}), proposed_at: new Date(now()).toISOString() }),
@@ -260,17 +271,28 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
   async function close(id) { if (active?.payload.id === id) await stopEntry(active, 'investigation-ended'); }
 
   // id (project deployments): Stop ends only the entry its page showed
-  async function stop(email, id) {
-    if (!approvers.has(email, 'member')) return reply(403, 'Forbidden.');
+  async function stop(email, id, source = 'page') {
+    if (!approvers.has(email, 'member') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const named = (entry) => entry && (id === undefined || entry.payload.id === id);
     if (id !== undefined && !named(pending) && !named(active)) return reply(409, 'This share is no longer active.');
-    if (named(pending)) await expire(pending);
-    if (named(active) && !await stopEntry(active, 'manual')) return reply(500, 'The share viewer did not close.');
+    const target = named(active) ? active : undefined;
+    const alreadyStopping = target?.stopPromise || target?.state === 'stopping';
+    if (alreadyStopping && !named(pending)) return reply(409, 'The share is already stopping.');
+    const decision = { decision: 'stop', source, stopped_by: email.trim().toLowerCase() };
+    const expiry = named(pending) ? expire(pending, decision).then(() => true, () => false) : true;
+    if (alreadyStopping && !target.stopPromise) {
+      if (!await expiry) return reply(500, 'The stop could not be recorded.');
+      return reply(409, 'The share is already stopping.');
+    }
+    const closed = target ? await stopEntry(target, 'manual', false, decision) : true;
+    const outcome = closed ? 'Stopped sharing.' : 'The share viewer did not close.';
+    if (!await expiry || (target && !alreadyStopping && !await target.stopRecorded)) return reply(500, outcome + ' The stop could not be recorded.');
+    if (!closed) return reply(500, outcome);
     return reply(200, 'Stopped sharing.');
   }
 
   function list(includeExpired = false) {
-    return { pending: pending && pending.state === 'proposed' && (includeExpired || now() < Date.parse(pending.payload.expires_at))
+    return { pending: pending && (includeExpired || (pending.state === 'proposed' && now() < Date.parse(pending.payload.expires_at)))
       ? [safe({ ...pending.payload, hash: pending.hash, state: pending.state,
         approval_text: `Share the live CFactory board of ${pending.payload.project}, refreshed every 30 seconds.`,
         ...(pending.project_id ? { project_id: pending.project_id } : {}) })] : [],
@@ -286,9 +308,9 @@ function createShareManager({ board, record, redactor, clock = Date, scope, appr
     desktop = undefined;
     callTarget = undefined;
     offEvent?.(); offEvent = undefined;
-    if (oldPending) await expire(oldPending);
+    const expiry = oldPending && expire(oldPending);
     if (active) stopEntry(active, 'call-ended');
-    await Promise.all([...closing]);
+    await Promise.all([expiry, ...closing]);
   }
 
   async function startCall(nextGeneration, options = {}) {

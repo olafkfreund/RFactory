@@ -7,12 +7,17 @@ const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { createRequire } = require('node:module');
 const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const { createApp } = require('../../web/server.js');
+const { createActionManager } = require('../../web/actions.js');
+const { createShareManager } = require('../../web/shares.js');
+const { createInvestigationManager } = require('../../web/investigations.js');
 const { loadRoles } = require('../src/roles.js');
 const { makeRedactor } = require('../src/redact.js');
 const { sanitize, targetUrl } = require('../src/rfactory-client.js');
+const { generateKeyPair, SignJWT } = createRequire(require.resolve('../../web/package.json'))('jose');
 
 const BIN = join(__dirname, '../bin/rfactory.js');
 const TOKEN = 'test-access-token-do-not-print';
@@ -75,6 +80,98 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
 }
+
+test('decision commands submit the reviewed target once', async (t) => {
+  const posts = [];
+  const hash = 'ab'.repeat(32);
+  const id = 'Review_1-a';
+  const url = await listen(t, http.createServer(async (req, res) => {
+    const marker = req.headers['x-rfactory-action'];
+    assert.equal(req.headers.authorization === 'Bearer ' + TOKEN, true);
+    if (req.method === 'GET') {
+      assert.equal(marker, undefined);
+      if (req.url === '/api/config') return json(res, 200, { projects: true });
+      if (req.url === '/api/projects') return json(res, 200, []);
+      if (req.url === '/api/projects/resolve?slug=alpha') return json(res, 200, { id: PROJECT });
+      return json(res, 404, {});
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    posts.push({ method: req.method, url: req.url, marker, type: req.headers['content-type'],
+      origin: req.headers.origin, cookie: req.headers.cookie, body: JSON.parse(Buffer.concat(chunks)) });
+    const text = req.url.startsWith('/api/investigations/stop?') ? 'Stop not confirmed yet.' : 'Decision recorded.';
+    json(res, 200, { text, detail: TOKEN });
+  }));
+  const { run, signedIn } = await cli(t, url);
+  await signedIn();
+  for (const verb of ['approve', 'reject', 'stop']) {
+    for (const kind of verb === 'stop' ? ['share', 'investigation'] : ['action', 'share', 'investigation']) {
+      const stop = verb === 'stop';
+      const args = [verb, kind, id, ...(stop ? [] : ['--hash', hash]), '--json'];
+      const { stdout } = await run(args, 0, { RFACTORY_PROJECT: 'alpha' });
+      const text = stop && kind === 'investigation' ? 'Stop not confirmed yet.' : 'Decision recorded.';
+      assert.deepEqual(JSON.parse(stdout), { text, detail: '[redacted]' });
+      assert.deepEqual(posts.splice(0), [{ method: 'POST',
+        url: '/api/' + kind + 's/' + (stop ? 'stop' : id + '/' + verb) + '?project=' + PROJECT,
+        marker: 'cli', type: 'application/json', origin: undefined, cookie: undefined,
+        body: stop ? { id } : { hash } }]);
+    }
+  }
+});
+
+test('malformed decisions fail locally before sign-in', async (t) => {
+  const { run } = await cli(t, 'http://127.0.0.1:1');
+  const hash = 'ab'.repeat(32);
+  for (const args of [
+    ['stop', 'action', 'id'], ['stop', 'shares', 'id'], ['stop', 'share'],
+    ['stop', 'share', ''], ['stop', 'share', '../id'], ['stop', 'share', 'x'.repeat(65)],
+    ['stop', 'investigation', 'id', 'other'], ['stop', 'share', 'id', '--hash', hash],
+    ['approve', 'action', 'id'], ['approve', 'action', '--hash', hash],
+    ['reject', 'project', 'id', '--hash', hash], ['reject', 'action', 'id', '--hash', hash.toUpperCase()],
+    ['approve', 'action', 'id', '--hash', hash.slice(1)], ['approve', 'action', 'id', '--hash', hash + '0'],
+    ['approve', 'action', 'id', '--hash', hash, '--hash', hash], ['actions', '--hash', hash],
+  ]) await run(args, 2, { RFACTORY_PROJECT: PROJECT });
+  await run(['stop', 'share', 'id'], 2);
+});
+
+test('decision failures preserve auth and refusal exits without retrying or following redirects', async (t) => {
+  const hash = 'ab'.repeat(32);
+  const approve = ['approve', 'action', 'one', '--hash', hash, '--project', PROJECT];
+  const stop = ['stop', 'investigation', 'one', '--project', PROJECT];
+  let redirected = 0;
+  const other = await listen(t, http.createServer((req, res) => { redirected++; json(res, 200, {}); }));
+  let status = 200;
+  let attempts = 0;
+  const url = await listen(t, http.createServer((req, res) => {
+    if (req.url === '/api/config') return json(res, 200, { projects: true });
+    if (req.url === '/api/projects') return json(res, 200, [{ id: PROJECT }, { id: OTHER }]);
+    attempts++;
+    if (status === 302 || status === 307) res.setHeader('Location', other);
+    if (req.url.endsWith('?project=' + OTHER)) return json(res, 409, { error: 'not-this-project' });
+    if (status === 202) return json(res, status, {});
+    json(res, status, { text: 'Stop not confirmed yet.\x1b[31m ' + TOKEN });
+  }));
+  const { run, signedIn } = await cli(t, url);
+  await run(approve, 3);
+  await signedIn(Date.now() - 1);
+  assert.match((await run(stop, 3)).stderr, /rfactory login/);
+  await signedIn();
+  await run([...approve, '--url', other], 3);
+  assert.equal(attempts, 0);
+  const wrongProject = ['stop', 'share', 'one', '--project', OTHER];
+  await run(wrongProject, 4);
+  let expectedAttempts = 1;
+  for (const [httpStatus, code] of [[409, 4], [404, 4], [403, 3], [401, 3], [302, 3], [307, 1], [500, 1], [202, 1], [200, 0]]) {
+    status = httpStatus;
+    const { stdout, stderr } = await run(status === 409 ? approve : stop, code);
+    if ([200, 500].includes(status)) {
+      assert.match(stdout + stderr, /Stop not confirmed yet\. \[redacted\]/);
+      assert.doesNotMatch(stdout + stderr, /\x1b/);
+    }
+    assert.equal(attempts, ++expectedAttempts);
+  }
+  assert.equal(redirected, 0);
+});
 
 async function app(t, { scoped = true, calls = true } = {}) {
   const alpha = { id: PROJECT, name: 'Alpha', slug: 'alpha', repository_ids: [1] };
@@ -510,4 +607,223 @@ test('clean web consumer install links the rfactory executable', async (t) => {
   await exec('npm', ['ci', '--omit=dev', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd });
   const { stdout } = await exec(join(cwd, 'node_modules/.bin/rfactory'), ['--help']);
   assert.match(stdout, /^Usage: rfactory <command>/);
+});
+
+test('integration: CLI and page decisions through mock proxy and real managers', async (t) => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const memberEmail = 'member-only@example.org';
+  const sign = (email) => new SignJWT({
+    iss: 'https://keycloak.freundcloud.org.uk/realms/factory', aud: 'rfactory', typ: 'Bearer',
+    azp: 'rfactory-cli', exp: Math.floor(Date.now() / 1000) + 300, email,
+  }).setProtectedHeader({ alg: 'RS256' }).sign(privateKey);
+  const approverToken = await sign(EMAIL);
+  const memberToken = await sign(memberEmail);
+
+  async function setupStack({ cliApprovals } = {}) {
+    const alpha = { id: PROJECT, name: 'Alpha', slug: 'alpha', repository_ids: [1] };
+    const beta = { id: OTHER, name: 'Beta', slug: 'beta', repository_ids: [2] };
+    const binding = { projectId: PROJECT, name: 'Alpha', repositories: [{ id: 1, path: 'owner/alpha' }] };
+    const card = { card_key: 'RF-26', title: 'Fix login', tier: 'low', status: 'backlog',
+      updated_at: '2026-12-12T00:00:00Z', repository_id: 1, stage_runs: {} };
+    const redactor = makeRedactor([]);
+    const roles = loadRoles({ RFACTORY_ALLOWED_EMAILS: `${EMAIL},${memberEmail}`, RFACTORY_APPROVERS: EMAIL });
+    const scope = { writes_enabled: true, shares_enabled: true, investigations_enabled: true,
+      projects: { allow: [alpha, beta] }, source: { kind: 'cfactory', repository_id: 1 } };
+    const entries = [];
+    const effects = [];
+    const record = {
+      append: async (item) => { entries.push(structuredClone(item)); },
+      unfinished: () => [],
+      unfinishedShares: () => [],
+      unfinishedInvestigations: () => [],
+    };
+    const readSource = {
+      listProjects: async () => [alpha, beta],
+      listRepositories: async () => [{ id: 1, project: 'owner/alpha' }, { id: 2, project: 'owner/beta' }],
+      resolveProject: async (slug) => ({ project: [alpha, beta].find((p) => p.slug === slug) }),
+      forRepositories: () => readSource,
+      standupData: async () => ({ cards: [card], conflicting: 0, freshness: { state: 'current' } }),
+      reviewData: async () => ({ found: true, card, freshness: { state: 'current' }, discussion: { available: false } }),
+      snapshot: async () => ({ items: [{ id: 'RF-26' }] }),
+      getCard: async () => ({ card, repositoryId: 1, inRepository: true }),
+      investigateAvailable: async () => true,
+      investigationContext: async () => ({ repository_id: 1, repo: 'owner/alpha', default_branch: 'main', sha: 'a'.repeat(40), test_command: 'npm test' }),
+      investigationState: async () => ({ state: 'running', pods_gone: false, tests: [] }),
+      investigationLogs: async () => ({ entries: [], cursor: 0 }),
+      investigationRecord: async () => ({}),
+    };
+    const writer = {
+      apply: async (...args) => { effects.push(['action-apply', ...args]); return { outcome: 'done (started)', detail: 'Applied.', card }; },
+      createInvestigationCard: async (...args) => { effects.push(['inv-card', ...args]); return { card_key: 'RF-27' }; },
+      investigate: async (...args) => { effects.push(['inv-start', ...args]); return { run_id: 'run-1' }; },
+      renewLease: async () => ({}),
+      stopInvestigation: async (...args) => { effects.push(['inv-stop', ...args]); return { confirmed: true }; },
+    };
+    const brain = {
+      propose: async () => ({ action: 'move_card', args: { card_key: 'RF-26', status: 'ready' } }),
+      summarize: async () => ({ text: 'Summary.' }),
+    };
+    const desktop = {
+      onEvent: () => () => {},
+      openView: async (...args) => { effects.push(['share-open', ...args]); },
+      startShare: async (...args) => { effects.push(['share-start', ...args]); },
+      updateView: async () => {},
+      stopShare: async (...args) => { effects.push(['share-stop', ...args]); },
+      closeView: async (...args) => { effects.push(['share-close', ...args]); return 'closed'; },
+      destroy: async () => {},
+    };
+    const rebind = async () => binding;
+    const shares = createShareManager({ board: async () => ({ project: 'Alpha', at: new Date().toISOString(), cards: [] }),
+      record, redactor, scope, approvers: roles, enabled: true });
+    const actions = createActionManager({ readSource, writer, brain, record, redactor, scope, roles, enabled: true, rebind });
+    const investigations = createInvestigationManager({ readSource, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
+    await Promise.all([shares.recover(), actions.recover(), investigations.recover()]);
+    await shares.startCall(1, { projectId: PROJECT, desktop });
+    await actions.startCall(1, { projectId: PROJECT, binding });
+    await investigations.startCall(1, { projectId: PROJECT, binding });
+
+    const backend = await listen(t, createApp({
+      source: readSource, roles, redactor, actions, shares, investigations, scope, commit: 'abc123',
+      cliApprovals, cliDecisionKey: publicKey,
+    }));
+    const url = await listen(t, http.createServer((req, res) => {
+      const auth = req.headers.authorization;
+      let email;
+      if (auth === 'Bearer ' + approverToken) email = EMAIL;
+      else if (auth === 'Bearer ' + memberToken) email = memberEmail;
+      else if (req.headers['x-test-page-user']) email = req.headers['x-test-page-user'];
+      else return json(res, 401, {});
+      const headers = { ...req.headers, 'x-forwarded-email': email };
+      delete headers['x-test-page-user'];
+      const upstream = http.request(backend + req.url, { method: req.method, headers }, (reply) => {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      });
+      res.on('close', () => upstream.destroy());
+      upstream.on('error', () => res.destroy());
+      req.pipe(upstream);
+    }));
+    const client = await cli(t, url);
+    const useToken = async (token) => {
+      await fs.mkdir(client.config, { mode: 0o700, recursive: true });
+      await fs.writeFile(client.session, JSON.stringify({ url, expires_at: Date.now() + 120000, access_token: token }), { mode: 0o600 });
+    };
+    return { ...client, url, useToken, actions, shares, investigations, entries, effects };
+  }
+
+  const until = async (fn) => {
+    for (let i = 0; i < 40 && !fn(); i++) await delay(10);
+    assert.ok(fn(), 'condition was not reached');
+  };
+
+  // Enabled stack: exercise all 8 CLI decisions, stale hash, cross-project, member/approver, and page parity
+  const s = await setupStack({ cliApprovals: '1' });
+  await s.useToken(approverToken);
+  const proposeAction = async () => {
+    const r = await s.actions.request('move RF-26 to ready', 'Caller');
+    assert.equal(r.status, 202, r.text);
+    return r.action;
+  };
+  const proposeShare = async () => {
+    const r = await s.shares.request('show board', 'Caller');
+    assert.equal(r.status, 202, r.text);
+    return r.share;
+  };
+  const proposeInv = async () => {
+    const r = await s.investigations.request('why tests fail', 'Caller');
+    assert.equal(r.status, 202, r.text);
+    return r.investigation;
+  };
+
+  const a1 = await proposeAction();
+  const listActions = JSON.parse((await s.run(['actions', '--project', 'alpha', '--json'])).stdout);
+  assert.equal(listActions.pending[0].id, a1.id);
+  assert.equal(listActions.pending[0].hash, a1.hash);
+
+  // Stale hash and cross-project refusal before any dispatch
+  const effectCount = s.effects.length;
+  await s.run(['approve', 'action', a1.id, '--hash', '0'.repeat(64), '--project', 'alpha'], 4);
+  await s.run(['approve', 'action', a1.id, '--hash', a1.hash, '--project', OTHER], 4);
+  assert.equal(s.effects.length, effectCount);
+
+  // Member cannot approve or reject
+  await s.useToken(memberToken);
+  await s.run(['approve', 'action', a1.id, '--hash', a1.hash, '--project', 'alpha'], 3);
+  await s.run(['reject', 'action', a1.id, '--hash', a1.hash, '--project', 'alpha'], 3);
+  assert.equal(s.effects.length, effectCount);
+
+  // Approver approves action 1, rejects action 2
+  await s.useToken(approverToken);
+  await s.run(['approve', 'action', a1.id, '--hash', a1.hash, '--project', 'alpha'], 0);
+  assert.ok(s.effects.some(([kind]) => kind === 'action-apply'));
+  assert.ok(s.entries.some((e) => e.id === a1.id && e.decision === 'approve' && e.source === 'cli' && e.approved_by === EMAIL && e.project_id === PROJECT));
+
+  const a2 = await proposeAction();
+  await s.run(['reject', 'action', a2.id, '--hash', a2.hash, '--project', 'alpha'], 0);
+  assert.ok(s.entries.some((e) => e.id === a2.id && e.decision === 'reject' && e.source === 'cli' && e.rejected_by === EMAIL && e.project_id === PROJECT));
+
+  // Share: approve, stop (by member), reject, cross-project stop refusal
+  const sh1 = await proposeShare();
+  const listShares = JSON.parse((await s.run(['shares', '--project', 'alpha', '--json'])).stdout);
+  assert.equal(listShares.pending[0].id, sh1.id);
+  await s.run(['approve', 'share', sh1.id, '--hash', sh1.hash, '--project', 'alpha'], 0);
+  await until(() => s.shares.list().running?.id === sh1.id);
+  assert.ok(s.entries.some((e) => e.id === sh1.id && e.decision === 'approve' && e.source === 'cli' && e.approved_by === EMAIL));
+  await s.run(['stop', 'share', sh1.id, '--project', OTHER], 4);
+  await s.useToken(memberToken);
+  await s.run(['stop', 'share', sh1.id, '--project', 'alpha'], 0);
+  assert.ok(s.effects.some(([kind]) => kind === 'share-stop'));
+  assert.ok(s.entries.some((e) => e.id === sh1.id && e.decision === 'stop' && e.source === 'cli' && e.stopped_by === memberEmail && e.project_id === PROJECT));
+
+  const sh2 = await proposeShare();
+  await s.run(['reject', 'share', sh2.id, '--hash', sh2.hash, '--project', 'alpha'], 3);
+  await s.useToken(approverToken);
+  await s.run(['reject', 'share', sh2.id, '--hash', sh2.hash, '--project', 'alpha'], 0);
+  assert.ok(s.entries.some((e) => e.id === sh2.id && e.decision === 'reject' && e.source === 'cli' && e.rejected_by === EMAIL));
+
+  // Investigation: reject, approve, stop (by member)
+  const inv2 = await proposeInv();
+  await s.useToken(memberToken);
+  await s.run(['reject', 'investigation', inv2.id, '--hash', inv2.hash, '--project', 'alpha'], 3);
+  await s.useToken(approverToken);
+  await s.run(['reject', 'investigation', inv2.id, '--hash', inv2.hash, '--project', 'alpha'], 0);
+  assert.ok(s.entries.some((e) => e.id === inv2.id && e.decision === 'reject' && e.source === 'cli' && e.rejected_by === EMAIL));
+
+  const inv1 = await proposeInv();
+  const listInvs = JSON.parse((await s.run(['investigations', '--project', 'alpha', '--json'])).stdout);
+  assert.equal(listInvs.pending[0].id, inv1.id);
+  await s.run(['approve', 'investigation', inv1.id, '--hash', inv1.hash, '--project', 'alpha'], 0);
+  await until(() => s.investigations.list().running?.id === inv1.id);
+  assert.ok(s.entries.some((e) => e.id === inv1.id && e.decision === 'approve' && e.source === 'cli' && e.approved_by === EMAIL));
+  await s.useToken(memberToken);
+  await s.run(['stop', 'investigation', inv1.id, '--project', 'alpha'], 0);
+  assert.ok(s.effects.some(([kind]) => kind === 'inv-stop'));
+  assert.ok(s.entries.some((e) => e.id === inv1.id && e.decision === 'stop' && e.source === 'cli' && e.stopped_by === memberEmail && e.project_id === PROJECT));
+
+  // Authenticated page parity on the same stack
+  const a3 = await proposeAction();
+  const pageRes = await fetch(`${s.url}/api/actions/${a3.id}/approve?project=${PROJECT}`, {
+    method: 'POST',
+    headers: { Origin: s.url, 'X-RFactory-Action': '1', 'Content-Type': 'application/json', 'x-test-page-user': EMAIL },
+    body: JSON.stringify({ hash: a3.hash }),
+  });
+  assert.equal(pageRes.status, 200);
+  assert.ok(s.entries.some((e) => e.id === a3.id && e.decision === 'approve' && e.source === 'page' && e.approved_by === EMAIL));
+
+  // Disabled CLI switch: CLI decisions are refused while page decisions still work
+  const off = await setupStack({ cliApprovals: undefined });
+  await off.useToken(approverToken);
+  const aOff = await (await off.actions.request('move RF-26 to ready', 'Caller')).action;
+  const shOff = await (await off.shares.request('show board', 'Caller')).share;
+  const offEffects = off.effects.length;
+  await off.run(['approve', 'action', aOff.id, '--hash', aOff.hash, '--project', 'alpha'], 3);
+  await off.run(['stop', 'share', shOff.id, '--project', 'alpha'], 3);
+  assert.equal(off.effects.length, offEffects);
+  const offPageRes = await fetch(`${off.url}/api/actions/${aOff.id}/approve?project=${PROJECT}`, {
+    method: 'POST',
+    headers: { Origin: off.url, 'X-RFactory-Action': '1', 'Content-Type': 'application/json', 'x-test-page-user': EMAIL },
+    body: JSON.stringify({ hash: aOff.hash }),
+  });
+  assert.equal(offPageRes.status, 200);
+  assert.ok(off.entries.some((e) => e.id === aOff.id && e.decision === 'approve' && e.source === 'page'));
 });
