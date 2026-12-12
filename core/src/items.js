@@ -3,6 +3,8 @@
 const STATES = ['done', 'in_progress', 'blocked', 'left', 'unknown'];
 const FAIL = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
 const CLOSES = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)/gi;
+const GITLAB_FAIL = new Set(['failed', 'canceled']);
+const GITLAB_ITEM_URL = /^https:\/\/gitlab\.com\/((?:[\w.-]+\/){1,19}[\w.-]+)\/-\/(?:issues|merge_requests)\/\d+$/;
 
 const labelNames = (x) => (x.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
 const logins = (x) => (x.assignees || []).map((a) => (typeof a === 'string' ? a : a.login));
@@ -99,10 +101,87 @@ function mapJira(issues, scope) {
   });
 }
 
+function mapGitlab({ project, issues = [], mergeRequests = [] }, scope) {
+  const mapping = scope?.mapping?.labels ?? {};
+  const prefix = scope?.source?.status_label_prefix;
+  const projectPath = project.toLowerCase();
+  const links = new Map();
+  for (const mr of mergeRequests) {
+    if (typeof mr.description !== 'string') continue;
+    for (const match of mr.description.matchAll(CLOSES)) {
+      const iid = Number(match[1]);
+      const issueLinks = links.get(iid) || [];
+      issueLinks.push({ mr, match: match[0] });
+      links.set(iid, issueLinks);
+    }
+  }
+
+  function mapItem(item, kind) {
+    const isMr = kind === 'merge_request';
+    const issueLinks = isMr ? [] : links.get(item.iid) || [];
+    const evidence = issueLinks.map(({ mr, match }) => `linked MR !${mr.iid} via description "${match}"`);
+    const relatedMrs = isMr ? [item] : new Set(issueLinks.map(({ mr }) => mr));
+    let openMr = false;
+    let failingOpenMr = false;
+    for (const mr of relatedMrs) {
+      const opened = mr.state === 'opened';
+      if (opened) openMr = true;
+      const status = mr.head_pipeline?.status;
+      if (GITLAB_FAIL.has(status)) {
+        evidence.push(`pipeline ${status} on !${mr.iid}`);
+        if (opened) failingOpenMr = true;
+      }
+    }
+
+    const labels = Array.isArray(item.labels) ? item.labels.filter((label) => typeof label === 'string') : [];
+    const unmapped = prefix ? labels.filter((label) => label.startsWith(prefix) && !Object.hasOwn(mapping, label)) : [];
+    const mapped = labels.filter((label) => Object.hasOwn(mapping, label) && STATES.includes(mapping[label]));
+    const mappedStates = new Set(mapped.map((label) => mapping[label]));
+    let state = 'unknown', rule = 'unknown-state', basis = 'observed';
+    let sourceState = typeof item.state === 'string' ? item.state : '';
+    if (unmapped.length) {
+      rule = '1-unmapped';
+      sourceState = unmapped.join(', ');
+    } else if (mappedStates.size > 1) {
+      rule = '1-conflict';
+      sourceState = mapped.join(', ');
+    } else if (mapped.length) {
+      [state, rule] = [mapping[mapped[0]], '1'];
+      sourceState = mapped.join(', ');
+    } else if (isMr && item.state === 'closed') {
+      rule = 'closed-unmerged';
+    } else if (item.state === (isMr ? 'merged' : 'closed')) {
+      [state, rule] = ['done', '2'];
+    } else if (labels.includes('blocked')) {
+      [state, rule] = ['blocked', '3a'];
+    } else if (failingOpenMr) {
+      [state, rule, basis] = ['blocked', '3b', 'inferred'];
+    } else if (openMr) {
+      [state, rule, basis] = ['in_progress', '4', 'inferred'];
+    } else if (!isMr && item.state === 'opened') {
+      [state, rule] = ['left', '5'];
+    }
+
+    const urlProject = typeof item.web_url === 'string' ? GITLAB_ITEM_URL.exec(item.web_url)?.[1] : undefined;
+    const assignees = Array.isArray(item.assignees)
+      ? item.assignees.map((assignee) => assignee?.username).filter((username) => typeof username === 'string')
+      : [];
+    const updated = typeof item.updated_at === 'string' ? Date.parse(item.updated_at) : NaN;
+    return {
+      id: `${project}${isMr ? '!' : '#'}${item.iid}`, kind, title: item.title,
+      url: urlProject?.toLowerCase() === projectPath ? item.web_url : '',
+      state, source_state: sourceState, rule, basis, assignees,
+      updated_at: Number.isNaN(updated) ? null : new Date(updated).toISOString(), evidence,
+    };
+  }
+
+  return [...issues.map((item) => mapItem(item, 'issue')), ...mergeRequests.map((item) => mapItem(item, 'merge_request'))];
+}
+
 function summarise(items) {
   const c = Object.fromEntries(STATES.map((s) => [s, 0]));
   for (const i of items) c[i.state]++;
   return c;
 }
 
-module.exports = { mapGithub, mapJira, summarise, STATES };
+module.exports = { mapGithub, mapJira, mapGitlab, summarise, STATES };
