@@ -1,5 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const { containsPreviewCredential } = require('../redact.js');
 
 const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card']);
 const FIELDS = {
@@ -24,10 +25,7 @@ const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
 function previewableText(value, redactor) {
   return typeof value === 'string' && value.isWellFormed() &&
     !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
-    redactor.toModel(value) === value && redactor.logSafe(value) === value &&
-    redactor.logSafeWindow(value) === value && !redactor.containsNormalisedSecret(value) &&
-    (!value.includes('\n') || [value.replaceAll('\n', ''), value.replace(/\n[ \t]*/g, '')]
-      .every(joined => redactor.toModel(joined) === joined));
+    !containsPreviewCredential(value, redactor);
 }
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {

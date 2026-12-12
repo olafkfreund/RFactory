@@ -459,3 +459,9 @@ test('GitLab tokens are redacted in model text, logs and wrapped log windows', (
   assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 15), token.slice(15) + ' end']),
     [lead + '[redacted]', '[redacted] end']);
 });
+
+test('credential views: every redaction output masks a temporary AWS key id', () => {
+  const redactor = makeRedactor([]);
+  for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow])
+    assert.equal(redact('example ASIA1234567890123456 here'), 'example [redacted] here');
+});

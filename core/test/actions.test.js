@@ -240,3 +240,47 @@ test('preview regression: short compact secrets match only exact and word-separa
   assert.equal(previewableText('Implement database caching', redactor), true);
   assert.equal(previewableText('abcdefgh', makeRedactor(['abcd efgh'])), false);
 });
+
+test('credential views: a bearer separator and a wrapped body are both recognised', () => {
+  assert.equal(previewableText('Bearer\nabcdefgh\nijklmnop', makeRedactor([])), false);
+});
+
+test('credential views: a split temporary AWS key prefix is refused', () => {
+  assert.equal(previewableText('AS\nIA1234567890123456', makeRedactor([])), false);
+});
+
+const namedCredentials = [
+  ...['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_'].map(prefix => [prefix, 'G'.repeat(36)]),
+  ['github_pat_', 'g'.repeat(22)], ['glpat-', 'y'.repeat(20)],
+  ...['sk-', 'sk-proj-', 'sk-ant-'].map(prefix => [prefix, 'k'.repeat(20)]),
+  ...['xoxa-', 'xoxb-', 'xoxp-', 'xoxr-', 'xoxs-'].map(prefix => [prefix, 's'.repeat(10)]),
+  ...['AKIA', 'ASIA'].map(prefix => [prefix, '1234567890123456']),
+  ...['acw_', 'cfk_', 'rfk_'].map(prefix => [prefix, 'x'.repeat(16)]),
+  ['Bearer ', 'abcdefghijklmnop'],
+  ...['authorization:', 'x-api-key:', 'apikey:', 'api_key:', 'api-key:', 'token=', 'password=']
+    .map(prefix => [prefix, 'fixture']),
+  ['?pwd=', 'fixture'], ['%3fpwd%3d', 'fixture'],
+  ['-----BEGIN ', 'CERTIFICATE-----'], ['-----END ', 'PRIVATE KEY-----'],
+  ['jwtHeader.', 'partTwoFixtureLongEnough.partThreeFixture'],
+  ['0123456789abcdef', '0123456789abcdef01234567'],
+  ['configured~', 'fixture'],
+];
+
+for (const [prefix, body] of namedCredentials) {
+  test('credential views: ' + prefix + ' at each wrap position', () => {
+    const redactor = makeRedactor(['configured~fixture']);
+    const sample = prefix + body;
+    for (const at of [1, prefix.length, prefix.length + Math.floor(body.length / 2)]) {
+      const wrapped = sample.slice(0, at) + '\n' + sample.slice(at);
+      assert.equal(previewableText(wrapped, redactor), false, 'wrap at offset ' + at);
+    }
+  });
+}
+
+test('credential views: generic Base64 is checked only on the original text', () => {
+  const redactor = makeRedactor(['a      b']);
+  assert.equal(previewableText('Q'.repeat(40), redactor), false);
+  for (const text of ['Subsystems\nAuthentication\nConfiguration\nMonitoring', 'Implement database caching',
+    'long context before the list: ' + 'Q'.repeat(24) + '\n' + 'R'.repeat(20)])
+    assert.equal(previewableText(text, redactor), true);
+});

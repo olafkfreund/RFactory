@@ -7,6 +7,7 @@ const PATTERNS = [
   /sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /AKIA[0-9A-Z]{16}/g,
+  /\bASIA[0-9A-Z]{16}\b/g,
   /\b(acw|cfk|rfk)_[A-Za-z0-9]{16,}/g,
 ];
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
@@ -34,7 +35,7 @@ const JOINED_RULES = [
   { re: /\b(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g, join: /(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/y },
   { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}/g, join: /(?:AKIA|ASIA)[0-9A-Z]{16}/y, inside: word },
   { re: /\b[A-Fa-f0-9]{40,}/g, join: /[A-Fa-f0-9]{40,}/y, inside: word, min: 40 },
-  { re: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}/g, join: /[A-Za-z0-9+/]{40,}={0,2}/y, inside: base64, min: 40 },
+  { genericBase64: true, re: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}/g, join: /[A-Za-z0-9+/]{40,}={0,2}/y, inside: base64, min: 40 },
 ];
 function base64(code) { return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 43 || code === 47 || code === 61; }
 const tokenChar = (code) => base64(code) || code === 45 || code === 46 || code === 95 || code === 126; // BEARER's [A-Za-z0-9._~+/=-]
@@ -278,6 +279,7 @@ function makeRedactor(secrets) {
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
     for (const pattern of [...PATTERNS, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+      if (options.namedOnly && pattern === BASE64_WINDOW) continue;
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;
@@ -296,7 +298,9 @@ function makeRedactor(secrets) {
     for (const span of jwtSpans(value)) add(...span);
     const content = (i) => lines[i].replace(/\r$/, '');
     const indentOf = (text) => /^[ \t]*/.exec(text)[0].length;
-    const joins = (i) => i + 1 < lines.length && content(i).length >= WRAP_MIN && content(i + 1).trim() !== '';
+    // Dictated credentials can wrap at any column. Keep join points so a break can separate Bearer from its token.
+    const joins = (i) => i + 1 < lines.length &&
+      (options.namedOnly || (content(i).length >= WRAP_MIN && content(i + 1).trim() !== ''));
 
     // every rule also runs on the window with each join closed (other breaks kept as \n), so a match can span any number of joined lines
     let joined = '';
@@ -347,6 +351,7 @@ function makeRedactor(secrets) {
         return rule.min && point > start && point - start >= rule.min ? point : null;
       };
       for (const rule of JOINED_RULES) {
+        if (options.namedOnly && rule.genericBase64) continue;
         rule.re.lastIndex = 0;
         const matched = []; // this rule's matches, in order: a join inside one needs no second try
         let found;
@@ -445,4 +450,15 @@ function makeRedactor(secrets) {
   return { toModel, logSafe: toModel, logSafeWindow, pemSpans, containsNormalisedSecret };
 }
 
-module.exports = { makeRedactor };
+function containsPreviewCredential(text, redactor) {
+  // Joining ordinary words can produce a Base64-shaped string.
+  if (text.search(BASE64_WINDOW) !== -1) return true;
+  const views = new Set([text, text.replaceAll('\n', ' '), text.replaceAll('\n', '')]);
+  for (const view of views) {
+    if (redactor.containsNormalisedSecret(view) || redactor.toModel(view) !== view ||
+        redactor.logSafe(view) !== view || redactor.logSafeWindow(view, { namedOnly: true }) !== view) return true;
+  }
+  return false;
+}
+
+module.exports = { makeRedactor, containsPreviewCredential };

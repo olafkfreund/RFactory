@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1797083802.783075,
-    "seen": 1797083846.4956357,
-    "ast_hash": "f34557115d01a475d89ca64cad7e8ad4",
+    "mtime": 1797084560.3276927,
+    "seen": 1797084713.8968506,
+    "ast_hash": "f936b326294fd9d171c34c71f26b5ebb",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797083802.7834027,
-    "seen": 1797083846.495687,
-    "ast_hash": "6a6be49c52ae847e7691bb357d7ab528",
+    "mtime": 1797084664.0804412,
+    "seen": 1797084713.8968968,
+    "ast_hash": "97c667bb20604627d75c3b4ab10513ed",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1797083787.3451197,
-    "seen": 1797083846.4957325,
-    "ast_hash": "decf0d9e37d5f32eb02eb56e1cabdd60",
+    "mtime": 1797084535.3481226,
+    "seen": 1797084713.8969405,
+    "ast_hash": "f39b9992c49d39b81cf0e36e349cec6f",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -294,9 +294,9 @@
     "semantic_hash": "d61efa4fa37775eea9d2ca89128dfbdd"
   },
   "core/test/redact.test.js": {
-    "mtime": 1797077075.9464667,
-    "seen": 1797078910.1362655,
-    "ast_hash": "d8d922dad7389cbb7d19e5c63d295b58",
+    "mtime": 1797084535.3501227,
+    "seen": 1797084713.8970199,
+    "ast_hash": "7a51671db93db69bb7ca51e858d568fc",
     "semantic_hash": ""
   },
   "core/test/roles.test.js": {
@@ -3768,9 +3768,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-28-card-descriptions.md": {
-    "mtime": 1797083833.379186,
-    "seen": 1797083846.497041,
-    "ast_hash": "70674938f5125eaddc6e980a5b266c0a",
+    "mtime": 1797084701.2353706,
+    "seen": 1797084713.8980777,
+    "ast_hash": "abd18a7b5cd837d083dfe99208e4e6d2",
     "semantic_hash": ""
   },
   "spec/2026-12-12-28-card-descriptions.md": {
