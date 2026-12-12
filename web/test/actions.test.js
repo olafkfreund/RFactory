@@ -41,6 +41,17 @@ async function proposal(f) {
 }
 const approve = (f, action, email = 'owner@example.com', hash = action.hash) => f.manager.approve(action.id, email, hash);
 
+for (const source of ['page', 'cli']) {
+  test(`action approval records the ${source} decision`, async () => {
+    const f = setup(); await f.manager.recover(); await f.manager.startCall(1, { projectId: 'project-a' });
+    const p = await proposal(f);
+    assert.equal((await f.manager.approve(p.id, ' OWNER@example.com ', p.hash, source)).status, 200);
+    const row = f.entries.find((e) => e.state === 'approved');
+    assert.deepEqual([row.source, row.decision, row.approved_by, row.id, row.hash, row.project_id],
+      [source, 'approve', 'owner@example.com', p.id, p.hash, 'project-a']);
+  });
+}
+
 test('project create asks for a repository, then hashes and writes the named target', async () => {
   let selected;
   const f = setup({ propose: async (_snapshot, options) => {
@@ -257,8 +268,24 @@ test('fresh read timeout at re-check expires the action without a write and rele
 test('reject records a final state without a write', async () => {
   const f = setup(); await f.manager.recover(); f.manager.startCall(1);
   const action = await proposal(f);
-  assert.equal((await f.manager.reject(action.id, 'owner@example.com', action.hash)).status, 200);
+  assert.equal((await f.manager.reject(action.id, ' OWNER@example.com ', action.hash, 'cli')).status, 200);
   assert.equal(f.entries.at(-1).state, 'rejected');
+  const row = f.entries.at(-1);
+  assert.deepEqual([row.rejected_by, row.source, row.decision], ['owner@example.com', 'cli', 'reject']);
+  assert.equal(f.calls.length, 0);
+});
+
+test('a failed rejection append refuses the decision and blocks a racing approval', async () => {
+  const gate = deferred();
+  const f = setup({ append: async (row) => {
+    if (row.state === 'rejected') { await gate.promise; throw new Error('disk full'); }
+  } });
+  await f.manager.recover(); await f.manager.startCall(1);
+  const p = await proposal(f);
+  const rejection = f.manager.reject(p.id, 'owner@example.com', p.hash, 'cli');
+  assert.equal((await approve(f, p)).status, 409);
+  gate.resolve();
+  assert.equal((await rejection).status, 500);
   assert.equal(f.calls.length, 0);
 });
 

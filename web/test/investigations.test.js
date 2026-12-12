@@ -31,7 +31,7 @@ function setup(options = {}) {
     renewLease: async (...args) => { calls.push(['lease', ...args]); return options.lease ? options.lease(...args) : {}; },
     stopInvestigation: async (...args) => { calls.push(['stop', ...args]); return options.stop ? options.stop(...args) : {}; } };
   const redactor = makeRedactor([]);
-  const record = options.record || { append: async (entry) => { options.append?.(entry); entries.push(entry); }, unfinishedInvestigations: () => options.unfinished || [] };
+  const record = options.record || { append: async (entry) => { if (options.append) await options.append(entry); entries.push(entry); }, unfinishedInvestigations: () => options.unfinished || [] };
   const shares = { list: () => ({ running: options.running || null }), openFor: async (...args) => { calls.push(['share', ...args]); if (options.openFor) return options.openFor(...args); return { status: 200, share: { id: 'share-1' } }; },
     close: async (...args) => { calls.push(['close-share', ...args]); } };
   const brain = { summarize: async (...args) => { calls.push(['brain', ...args]); return options.brain ? options.brain(...args) : { text: 'A summary.' }; } };
@@ -45,6 +45,36 @@ function setup(options = {}) {
 async function ready(f) { await f.manager.recover(); await f.manager.startCall(1); const result = await f.manager.request('why tests fail', 'Caller'); assert.equal(result.status, 202); return result.investigation; }
 const approve = (f, p) => f.manager.approve(p.id, 'owner@example.com', p.hash);
 const stop = (f, p) => f.manager.stop('member@example.com', p.id);
+
+test('targeted pending investigation stop records the member and interface', async () => {
+  const f = setup(); const p = await ready(f);
+  assert.equal((await f.manager.stop(' MEMBER@example.com ', p.id, 'cli')).status, 200);
+  const row = f.entries.at(-1);
+  assert.deepEqual([row.stopped_by, row.source, row.decision, row.state, row.id, row.hash],
+    ['member@example.com', 'cli', 'stop', 'expired', p.id, p.hash]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('a rejected investigation waits for the decision append and reports a failed write', async () => {
+  const gate = deferred(); let row;
+  const f = setup({ append: (item) => { if (item.state === 'rejected') { row = item; return gate.promise; } } });
+  const p = await ready(f);
+  const rejection = f.manager.reject(p.id, ' OWNER@example.com ', p.hash, 'cli');
+  assert.equal((await approve(f, p)).status, 409);
+  assert.deepEqual([row.decision, row.source, row.rejected_by], ['reject', 'cli', 'owner@example.com']);
+  gate.reject(new Error('disk full'));
+  assert.equal((await rejection).status, 500);
+  assert.equal(f.calls.length, 0);
+});
+
+test('investigation approval audit failure dispatches nothing', async () => {
+  const f = setup({ append: (row) => { if (row.decision === 'approve') throw new Error('disk full'); } });
+  const p = await ready(f);
+  assert.equal((await f.manager.approve(p.id, 'owner@example.com', p.hash, 'cli')).status, 500);
+  assert.equal((await approve(f, p)).status, 409);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.manager.list().running, null);
+});
 
 const binding = { projectId: 'project-a', name: 'Project A', repositories: [
   { id: 1, path: 'owner/aifactory-demo' }, { id: 2, path: 'owner/demo' },
@@ -187,9 +217,11 @@ test('approval is hashed, role gated and claims the only dispatch slot synchrono
   assert.match(p.approval_text, /30 minutes, 2 M tokens and 200 turns/);
   assert.equal((await f.manager.approve(p.id, 'member@example.com', p.hash)).status, 403);
   assert.equal((await f.manager.approve(p.id, 'owner@example.com', 'wrong')).status, 409);
-  const first = approve(f, p), second = approve(f, p);
+  const first = f.manager.approve(p.id, ' OWNER@example.com ', p.hash, 'cli'), second = approve(f, p);
   assert.equal((await second).status, 409);
   assert.equal((await first).status, 200);
+  const row = f.entries.find((e) => e.state === 'approved');
+  assert.deepEqual([row.source, row.decision, row.approved_by], ['cli', 'approve', 'owner@example.com']);
   await until(() => f.calls.some((c) => c[0] === 'investigate'));
   assert.equal((await f.manager.request('another', 'Caller')).status, 409);
   assert.equal(f.calls.filter((c) => c[0] === 'investigate').length, 1);
@@ -605,18 +637,22 @@ test('the 60 s run from the send, not from before the record append that precede
   assert.ok(f.entries.some((e) => e.dispatched_at === '2026-11-17T12:02:00.000Z'));
 });
 
-test('after dispatch a record append that never settles delays no Stop, lease, poll or slot release', async () => {
+test('after dispatch a hung append delays no Stop, lease, poll or slot release', async () => {
   let state = { state: 'running', pods_gone: false, tests: [] };
-  const record = { append: (e) => (e.dispatched_at ? new Promise(() => {}) : Promise.resolve()), unfinishedInvestigations: () => [] };
+  const gate = deferred();
+  const record = { append: (e) => (e.dispatched_at ? gate.promise : Promise.resolve()), unfinishedInvestigations: () => [] };
   const f = setup({ record, state: () => state });
   const p = await ready(f); await approve(f, p); await running(f);
   await poll(f, 10000);
   assert.ok(f.calls.some((c) => c[0] === 'lease'));
-  assert.equal((await stop(f, p)).text, 'Stop not confirmed yet.');
+  const stopping = stop(f, p);
+  assert.equal((await f.manager.stop('owner@example.com', p.id, 'cli')).status, 409);
   assert.ok(f.calls.some((c) => c[0] === 'stop'));
   state = { state: 'stopped', pods_gone: true, tests: [] };
   await poll(f);
   assert.equal(f.manager.list().running, null);
+  gate.reject(new Error('disk full'));
+  assert.deepEqual(await stopping, { status: 500, text: 'Investigation stopped. The stop could not be recorded.' });
 });
 
 test('failed state reads during the grace window stay "stopping"', async () => {
@@ -666,7 +702,11 @@ test('Stop reports what was observed', async () => {
   for (const [state, text] of [['completed', 'Investigation completed.'], ['stopped', 'Investigation stopped.']]) {
     const f = setup({ state: () => ({ state, pods_gone: true, tests: [], report: { findings: 'x' } }) });
     const p = await ready(f); await approve(f, p); await running(f);
-    assert.equal((await stop(f, p)).text, text);
+    assert.equal((await f.manager.stop(' MEMBER@example.com ', p.id, 'cli')).text, text);
+    const rows = f.entries.filter((row) => row.decision === 'stop');
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0].source, rows[0].stopped_by, rows[0].state, rows[0].id, rows[0].hash],
+      ['cli', 'member@example.com', 'stopping', p.id, p.hash]);
   }
 });
 

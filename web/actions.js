@@ -123,9 +123,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return reply(202, safe(description(payload, effects, entry.binding)), safe({ ...payload, hash }));
   }
 
-  async function approve(id, email, hash) {
+  async function approve(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Actions are recovering.');
-    if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending.get(id);
     if (!entry || entry.hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
@@ -135,10 +135,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     entry.state = 'executing';
     pending.delete(id);
     entry.budget.used += reserved;
-    const base = { ...entry.payload, hash, approved_by: String(email).toLowerCase(),
+    const base = { ...entry.payload, hash: entry.hash, approved_by: email.trim().toLowerCase(),
       ...(entry.project_id ? { project_id: entry.project_id } : {}) };
     try {
-      await record.append({ ...base, state: 'approved' });
+      await record.append({ ...base, state: 'approved', decision: 'approve', source });
       await record.append({ ...base, state: 'executing' });
     } catch {
       entry.budget.used -= reserved;
@@ -209,13 +209,14 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     }
   }
 
-  async function reject(id, email, hash) {
+  async function reject(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Actions are recovering.');
-    if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const entry = pending.get(id);
     if (!entry || entry.hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
-    await finish(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
+    try { await finish(entry, 'rejected', { rejected_by: email.trim().toLowerCase(), decision: 'reject', source }); }
+    catch { return reply(500, 'The rejection could not be recorded.'); }
     return reply(200, 'Action rejected.');
   }
 
