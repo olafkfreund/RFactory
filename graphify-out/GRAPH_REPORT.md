@@ -1,7 +1,7 @@
 # Graph Report - 22-dispatch-elevation  (2026-12-12)
 
 ## Corpus Check
-- 456 files · ~776,496 words
+- 456 files · ~776,773 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 21 file(s) not represented in the graph (top: (none) 10, .nix 6, .css 4)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ab6f7e13`
+- Built from commit: `a234eb89`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1657,7 +1657,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.07080200501253132 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `items.test.js`, `cfactory-write.js`, `rfactory-standup.js`, `core/test/notes.test.js`, `server.js`, `claude-cli.test.js`, `lookups.test.js`, `cfactory-write.test.js`, `rfactory.test.js`, `cfactory.js`, `e2e-inventory.js`, `core/test/actions.test.js`, `refuseKeyEnv`, `e2e-remove.js`, `test cfactory.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `Design`, `openai-responses.test.js`, `run.js`, `Steps`, `bot run()`, `desktop.test.js`, `standup.test.js`, `gateway.test.js`, `failed`, `standup`, `loadScope`?**
-  _High betweenness centrality (0.047) - this node is a cross-community bridge._
+  _High betweenness centrality (0.049) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08870967741935484 - nodes in this community are weakly interconnected._
 - **Why does `Display` connect `Display` to `rfb.js`, `createInvestigationManager`?**

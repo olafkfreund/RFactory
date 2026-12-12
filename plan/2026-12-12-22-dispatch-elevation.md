@@ -68,7 +68,12 @@ Revert the slice to restore the prior behavior in which only explicit build and 
 
 The backlog tier regression checks refusal at proposal and zero writer calls. It does not replay the post-read promotion and simulated build on the old code.
 
+The diff review broadened the failed-plan case to every plan that intake can dispatch with code queued. The previous plan status is superseded by the new attempt. A stopping, stopped or failed test stage blocks advancement, so the preview lists only planning and approval reserves one work slot. This follows `dispatch_card` and `_advance` in [CFactory at ebf1471](https://github.com/olafkfreund/CFactory/blob/ebf1471/apps/backend/cfactory/card_intake.py#L1229-L1255).
+
 ## Evidence
+
+- 1 red: `node --test --test-name-pattern='hard-tier queued code' web/test/actions.test.js` → all 5 new tests failed on the committed implementation.
+- 1: `node --test core/test/actions.test.js web/test/actions.test.js core/test/cfactory-write.test.js` → all 102 tests passed after the diff-review fixes.
 
 - 1 red: `node --test --test-name-pattern='build-dispatching card edit' web/test/actions.test.js` → 11 failed, 1 passed before the fix. Ungated proposals returned 202 and grant loss allowed the fake SDK handoff.
 - 1: `node --test core/test/actions.test.js web/test/actions.test.js core/test/cfactory-write.test.js` → 97 passed, 0 failed.

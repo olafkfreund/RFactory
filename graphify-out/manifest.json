@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
-    "mtime": 1797078716.4846227,
-    "seen": 1797078744.8659503,
-    "ast_hash": "dfccb0b011b7f850bc1163d87b8255d3",
+    "mtime": 1797078974.4235227,
+    "seen": 1797078995.9880848,
+    "ast_hash": "eed70bf2440ead076dcc73cd979061ce",
     "semantic_hash": ""
   },
   "core/src/brains/claude-cli.js": {
@@ -792,8 +792,8 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797078716.4848907,
-    "seen": 1797078744.866339,
+    "mtime": 1797078800.0551162,
+    "seen": 1797078995.9885097,
     "ast_hash": "b536830c2ef5d45cdd356623d457a04c",
     "semantic_hash": ""
   },
@@ -870,9 +870,9 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1797078726.5945158,
-    "seen": 1797078744.8665228,
-    "ast_hash": "51bf9a6382d8649db082de611f342800",
+    "mtime": 1797078966.428966,
+    "seen": 1797078995.9886994,
+    "ast_hash": "557c71fa51ed96dccb6cc958ea7f7163",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
@@ -3768,9 +3768,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-22-dispatch-elevation.md": {
-    "mtime": 1797078726.594794,
-    "seen": 1797078744.8671753,
-    "ast_hash": "0f777b296655b009ac6329c6ddde4486",
+    "mtime": 1797078983.183821,
+    "seen": 1797078995.9893532,
+    "ast_hash": "d70e0ef17d38e1d5ac9911f0904395dc",
     "semantic_hash": ""
   },
   "spec/2026-12-12-22-dispatch-elevation.md": {

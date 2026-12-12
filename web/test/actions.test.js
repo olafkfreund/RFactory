@@ -687,6 +687,34 @@ for (const [action, args, status] of [['move_card', { status: 'ready' }, 'blocke
   });
 }
 
+for (const [plan, action, args] of [
+  [{ status: 'stopped', stop_relay_at: '2020-01-01T00:00:00Z' }, 'update_card', { title: 'Edit' }],
+  [{ status: 'queued' }, 'reprioritise_card', { priority: 1 }],
+]) {
+  test('hard-tier queued code requires elevation when the plan is ' + plan.status, async () => {
+    const f = await editFixture(action, args);
+    Object.assign(f.card, { tier: 'hard', status: 'ready', stage_runs: { plan, code: { status: 'queued' } } });
+    assertElevationDenial(f, await f.request());
+  });
+}
+
+for (const status of ['stopping', 'stopped', 'failed']) {
+  test('hard-tier queued code leaves one planning slot when the test stage is ' + status, async () => {
+    const f = await editFixture('update_card', { title: 'Edit' }, { elevated: false });
+    Object.assign(f.card, { tier: 'hard', status: 'ready', stage_runs: {
+      plan: { status: 'failed' }, code: { status: 'queued' }, test: { status },
+    } });
+    for (let slot = 0; slot < 10; slot++) {
+      const item = await proposal(f);
+      assert.deepEqual(item.effects.stages, ['plan']);
+      assert.doesNotMatch(item.effects.text, /build/i);
+      assert.equal((await approve(f, item)).status, 200);
+    }
+    assert.match((await approve(f, await proposal(f))).text, /work limit/);
+    assert.equal(f.calls.length, 10);
+  });
+}
+
 for (const phase of ['proposal', 'approval', 'connection']) {
   const modes = phase === 'connection' ? ['revoked', 'expired', 'replacement', 'active'] : ['revoked', 'expired'];
   for (const mode of modes) {

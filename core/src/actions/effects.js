@@ -22,8 +22,9 @@ function deriveEffects(action, args, cardBefore) {
     : !!stage && stateOf(cardBefore, stage) !== 'done';
   const stages = action === 'run_card' ? ['plan', 'code', 'test'].filter((name) => stateOf(cardBefore, name) !== 'done') : startsWork ? [stage] : [];
   const github = WRITES.has(action);
-  const resumesBuild = github && startsWork && stage === 'plan' && stateOf(cardBefore, 'plan') === 'failed' &&
-    stateOf(cardBefore, 'code') === 'queued';
+  // After the new plan succeeds, only the test stage can still block queued code.
+  const resumesBuild = github && startsWork && stage === 'plan' && stateOf(cardBefore, 'code') === 'queued' &&
+    !['stopping', 'stopped', 'failed'].includes(stateOf(cardBefore, 'test'));
   if (resumesBuild) stages.push('code');
   const key = args.card_key || '';
   const title = args.title || cardBefore?.title || '';
