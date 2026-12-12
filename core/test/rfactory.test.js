@@ -76,6 +76,98 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+test('decision commands submit the reviewed target once', async (t) => {
+  const posts = [];
+  const hash = 'ab'.repeat(32);
+  const id = 'Review_1-a';
+  const url = await listen(t, http.createServer(async (req, res) => {
+    const marker = req.headers['x-rfactory-action'];
+    assert.equal(req.headers.authorization === 'Bearer ' + TOKEN, true);
+    if (req.method === 'GET') {
+      assert.equal(marker, undefined);
+      if (req.url === '/api/config') return json(res, 200, { projects: true });
+      if (req.url === '/api/projects') return json(res, 200, []);
+      if (req.url === '/api/projects/resolve?slug=alpha') return json(res, 200, { id: PROJECT });
+      return json(res, 404, {});
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    posts.push({ method: req.method, url: req.url, marker, type: req.headers['content-type'],
+      origin: req.headers.origin, cookie: req.headers.cookie, body: JSON.parse(Buffer.concat(chunks)) });
+    const text = req.url.startsWith('/api/investigations/stop?') ? 'Stop not confirmed yet.' : 'Decision recorded.';
+    json(res, 200, { text, detail: TOKEN });
+  }));
+  const { run, signedIn } = await cli(t, url);
+  await signedIn();
+  for (const verb of ['approve', 'reject', 'stop']) {
+    for (const kind of verb === 'stop' ? ['share', 'investigation'] : ['action', 'share', 'investigation']) {
+      const stop = verb === 'stop';
+      const args = [verb, kind, id, ...(stop ? [] : ['--hash', hash]), '--json'];
+      const { stdout } = await run(args, 0, { RFACTORY_PROJECT: 'alpha' });
+      const text = stop && kind === 'investigation' ? 'Stop not confirmed yet.' : 'Decision recorded.';
+      assert.deepEqual(JSON.parse(stdout), { text, detail: '[redacted]' });
+      assert.deepEqual(posts.splice(0), [{ method: 'POST',
+        url: '/api/' + kind + 's/' + (stop ? 'stop' : id + '/' + verb) + '?project=' + PROJECT,
+        marker: 'cli', type: 'application/json', origin: undefined, cookie: undefined,
+        body: stop ? { id } : { hash } }]);
+    }
+  }
+});
+
+test('malformed decisions fail locally before sign-in', async (t) => {
+  const { run } = await cli(t, 'http://127.0.0.1:1');
+  const hash = 'ab'.repeat(32);
+  for (const args of [
+    ['stop', 'action', 'id'], ['stop', 'shares', 'id'], ['stop', 'share'],
+    ['stop', 'share', ''], ['stop', 'share', '../id'], ['stop', 'share', 'x'.repeat(65)],
+    ['stop', 'investigation', 'id', 'other'], ['stop', 'share', 'id', '--hash', hash],
+    ['approve', 'action', 'id'], ['approve', 'action', '--hash', hash],
+    ['reject', 'project', 'id', '--hash', hash], ['reject', 'action', 'id', '--hash', hash.toUpperCase()],
+    ['approve', 'action', 'id', '--hash', hash.slice(1)], ['approve', 'action', 'id', '--hash', hash + '0'],
+    ['approve', 'action', 'id', '--hash', hash, '--hash', hash], ['actions', '--hash', hash],
+  ]) await run(args, 2, { RFACTORY_PROJECT: PROJECT });
+  await run(['stop', 'share', 'id'], 2);
+});
+
+test('decision failures preserve auth and refusal exits without retrying or following redirects', async (t) => {
+  const hash = 'ab'.repeat(32);
+  const approve = ['approve', 'action', 'one', '--hash', hash, '--project', PROJECT];
+  const stop = ['stop', 'investigation', 'one', '--project', PROJECT];
+  let redirected = 0;
+  const other = await listen(t, http.createServer((req, res) => { redirected++; json(res, 200, {}); }));
+  let status = 200;
+  let attempts = 0;
+  const url = await listen(t, http.createServer((req, res) => {
+    if (req.url === '/api/config') return json(res, 200, { projects: true });
+    if (req.url === '/api/projects') return json(res, 200, [{ id: PROJECT }, { id: OTHER }]);
+    attempts++;
+    if (status === 302 || status === 307) res.setHeader('Location', other);
+    if (req.url.endsWith('?project=' + OTHER)) return json(res, 409, { error: 'not-this-project' });
+    if (status === 202) return json(res, status, {});
+    json(res, status, { text: 'Stop not confirmed yet.\x1b[31m ' + TOKEN });
+  }));
+  const { run, signedIn } = await cli(t, url);
+  await run(approve, 3);
+  await signedIn(Date.now() - 1);
+  assert.match((await run(stop, 3)).stderr, /rfactory login/);
+  await signedIn();
+  await run([...approve, '--url', other], 3);
+  assert.equal(attempts, 0);
+  const wrongProject = ['stop', 'share', 'one', '--project', OTHER];
+  await run(wrongProject, 4);
+  let expectedAttempts = 1;
+  for (const [httpStatus, code] of [[409, 4], [404, 4], [403, 3], [401, 3], [302, 3], [307, 1], [500, 1], [202, 1], [200, 0]]) {
+    status = httpStatus;
+    const { stdout, stderr } = await run(status === 409 ? approve : stop, code);
+    if ([200, 500].includes(status)) {
+      assert.match(stdout + stderr, /Stop not confirmed yet\. \[redacted\]/);
+      assert.doesNotMatch(stdout + stderr, /\x1b/);
+    }
+    assert.equal(attempts, ++expectedAttempts);
+  }
+  assert.equal(redirected, 0);
+});
+
 async function app(t, { scoped = true, calls = true } = {}) {
   const alpha = { id: PROJECT, name: 'Alpha', slug: 'alpha', repository_ids: [1] };
   const beta = { id: OTHER, name: 'Beta', slug: 'beta', repository_ids: [2] };
