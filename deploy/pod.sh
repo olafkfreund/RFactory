@@ -36,6 +36,13 @@ up() {
   done
   case $(stat -c %s "$cfg/oauth2-cookie-secret") in 16|24|32) ;; *) echo "oauth2-cookie-secret must be 16, 24 or 32 bytes" >&2; exit 2;; esac
   [ -d "$claude_home" ] || { echo "missing $claude_home" >&2; exit 2; }
+  # #22: elevated builds only with RFACTORY_ELEVATED_BUILDS=on (and the scope's elevated_builds_enabled and writes_enabled,
+  # which the web app checks)
+  elevated=()
+  if [ -n "${RFACTORY_ELEVATED_BUILDS:-}" ]; then
+    case $RFACTORY_ELEVATED_BUILDS in on | off) ;; *) echo "RFACTORY_ELEVATED_BUILDS must be on or off" >&2; exit 2 ;; esac
+    elevated=(-e RFACTORY_ELEVATED_BUILDS="$RFACTORY_ELEVATED_BUILDS")
+  fi
   # AGPL §13 (#13): the image carries the clean, pushed commit it was built from
   commit=$("$here/deploy/source-guard.sh" "$here")
   "$here/deploy/source-guard.sh" --check-public "$commit"
@@ -140,7 +147,7 @@ up() {
     call_storage=(-v rfactory-actions:/var/lib/rfactory/actions:U)
   fi
   podman run -d --pod "$pod" --name rfactory-web --init --shm-size=1g \
-    "${write[@]}" "${share[@]}" "${investigate[@]}" "${note[@]}" "${roles[@]}" "${desktop[@]}" "${stt[@]}" "${call_storage[@]}" \
+    "${write[@]}" "${share[@]}" "${investigate[@]}" "${elevated[@]}" "${note[@]}" "${roles[@]}" "${desktop[@]}" "${stt[@]}" "${call_storage[@]}" \
     -e RFACTORY_CALLS=1 \
     -e RFACTORY_SCOPE_FILE=/etc/rfactory/scope.json \
     -e RFACTORY_ALLOWED_EMAILS="$allowed" \

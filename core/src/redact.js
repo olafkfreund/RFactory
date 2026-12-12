@@ -2,12 +2,16 @@
 
 const PATTERNS = [
   /gh[pousr]_[A-Za-z0-9]{36,}/g,
+  /glpat-[A-Za-z0-9._-]{20,}/g,
   /github_pat_[A-Za-z0-9_]{22,}/g,
   /sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /\b(acw|cfk|rfk)_[A-Za-z0-9]{16,}/g,
 ];
+// A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
+const wrap = String.raw`(?:\r?\n[ \t]*)?`;
+const GITLAB_MODEL = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20,}', 'g');
 const KEY_VALUE = /(authorization|x-api-key|api[_-]?key|token|password)(\s*[:=]\s*)("[^"]+"|'[^']+'|\S+)/gi;
 const PWD_QUERIES = [
   /([?&]pwd=)[^&#\s"<>]+/gi, // the Zoom web client can leave apostrophes literal
@@ -199,6 +203,9 @@ function makeRedactor(secrets) {
   function redactString(input) {
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
+    if (input.includes('\n')) {
+      for (const match of input.matchAll(GITLAB_MODEL)) spans.push([match.index, match.index + match[0].length]);
+    }
     for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
       spans.push([match.index, match.index + match[0].length]);
     }

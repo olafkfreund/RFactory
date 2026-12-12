@@ -30,7 +30,7 @@ const usd = (n) => Math.round(n * 1e6) / 1e6;
 const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
-const firstSentences = (text, count) => text.split(/(?<=[.!?])\s+/).slice(0, count).join(' ');
+const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
 function spoken(text, jiraBound) {
@@ -905,7 +905,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // startCall sets its generation synchronously; the returned promise only expires old pending items
       const generation = ++callCount;
       bound = !!binding;
-      if (actions) Promise.resolve(actions.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `actions start failed: ${error.message}`));
+      if (actions) Promise.resolve(actions.startCall(generation, { ...target,
+        grantCtx: { sessionId: c.sessionId, linkHash: c.linkHash, projectId: c.projectId, isLive: () => isLive(c) } })).catch((error) => logFor(c, `actions start failed: ${error.message}`));
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop
