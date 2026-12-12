@@ -319,7 +319,7 @@ test('MCP proposal rejects invisible format controls', async t => {
   const f = await proposals(t);
   const logs = [];
   t.mock.method(console, 'error', line => logs.push(line));
-  for (const marker of ['before\u202eafter', 'before\u200bafter', KEY]) {
+  for (const marker of [KEY, ...['\u202e', '\u200b', '\r', '\x1b', '\u0085', '\u2028', '\u2029'].map(c => 'before' + c + 'after')]) {
     for (const args of [{ title: marker }, { title: 'Clean', acceptance_criteria: [marker] }]) {
       assert.deepEqual(await f.propose({ action: 'create_card', args }), { error: 'bad-request' });
       assert.equal(logs.at(-1), 'rfactory-agents: writer propose_action ' + ALPHA + ' bad-request');
@@ -327,6 +327,38 @@ test('MCP proposal rejects invisible format controls', async t => {
       assert.deepEqual(f.events, []);
     }
   }
+});
+
+test('MCP proposal refuses unsafe display text derived from a card', async t => {
+  const view = { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
+    getCard: async () => ({ card: { ...cards.cards[0], title: 'before\u202eafter' }, inRepository: true, repositoryId: 2 }) };
+  const f = await proposals(t, { view });
+  assert.deepEqual(await f.propose({ action: 'plan_card', args: { card_key: 'AF-1' } }), { error: 'bad-request' });
+  assert.deepEqual(f.rows, []);
+  assert.deepEqual(f.events, []);
+});
+
+test('MCP proposal rejects unknown actions and fields before snapshot', async t => {
+  let snapshots = 0;
+  const f = await proposals(t, { view: { snapshot() { snapshots++; return { items: [] }; } } });
+  for (const input of [{ action: 'unknown', args: { card_key: 'AF-1' } },
+    { action: 'plan_card', args: { card_key: 'AF-1', project: BETA } }]) {
+    assert.deepEqual(await f.propose(input), { error: 'bad-request' });
+  }
+  assert.equal(snapshots, 0);
+  assert.deepEqual(f.rows, []);
+  assert.deepEqual(f.events, []);
+});
+
+test('MCP proposal records authenticated origin independently of speaker name', async t => {
+  const f = await proposals(t);
+  assert.equal((await f.propose()).state, 'pending');
+  assert.equal((await f.actions.request('create', 'MCP: writer')).status, 202);
+  const [agent, spoken] = await f.queue();
+  assert.equal(spoken.proposed_by, agent.proposed_by);
+  assert.equal(Object.hasOwn(spoken, 'origin'), false);
+  for (const item of [agent, f.rows[0], f.events[0].action])
+    assert.deepEqual(item.origin, { kind: 'mcp', key_name: 'writer' });
 });
 
 test('MCP proposal cap reserves room for human actions', async t => {
@@ -405,7 +437,7 @@ test('MCP proposal requires both project allowlists even when the calls share a 
 
 test('MCP proposal rejects caller selectors and identity fields', async t => {
   const f = await proposals(t);
-  for (const key of ['project', 'generation', 'proposed_by', 'grant_id', 'approved_by', 'hash']) {
+  for (const key of ['project', 'generation', 'proposed_by', 'origin', 'grant_id', 'approved_by', 'hash']) {
     for (const input of [{ ...create, [key]: 'forged' }, { ...create, args: { ...create.args, [key]: 'forged' } }]) {
       assert.deepEqual(await f.propose(input), { error: 'bad-request' });
     }

@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1797079619.828833,
-    "seen": 1797082660.759556,
-    "ast_hash": "5a8610766975de989d3aad9e4d914f99",
+    "mtime": 1797083844.4215307,
+    "seen": 1797083894.481348,
+    "ast_hash": "173f7a334f92953331537d16407b3542",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
@@ -156,8 +156,8 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1797082334.5551772,
-    "seen": 1797082660.7596273,
+    "mtime": 1797082334.0,
+    "seen": 1797083894.481411,
     "ast_hash": "c4f21cdce4e1c94255956f15c6cfdcf9",
     "semantic_hash": ""
   },
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1797082552.5236092,
-    "seen": 1797082660.7599974,
-    "ast_hash": "7d18b69c2a7b449985532bc52e5090f6",
+    "mtime": 1797083844.4219413,
+    "seen": 1797083894.4818087,
+    "ast_hash": "0737a7960a38d819a529459bfda85f59",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -828,9 +828,9 @@
     "semantic_hash": ""
   },
   "web/public/app.js": {
-    "mtime": 1797079619.8624184,
-    "seen": 1797082660.7600265,
-    "ast_hash": "55d760307f2cf8fc7c5258322ad3a79c",
+    "mtime": 1797083844.4246957,
+    "seen": 1797083894.4818413,
+    "ast_hash": "904e3c5eb180b0906b6cde353b3a8151",
     "semantic_hash": ""
   },
   "web/public/desktop.js": {
@@ -846,8 +846,8 @@
     "semantic_hash": "36944221dfef764c977a20fac5d25214"
   },
   "web/server.js": {
-    "mtime": 1797082448.8321764,
-    "seen": 1797082660.760166,
+    "mtime": 1797082448.0,
+    "seen": 1797083894.4820042,
     "ast_hash": "479a82f19f6ed724d0c3ecc24279ae03",
     "semantic_hash": ""
   },
@@ -876,9 +876,9 @@
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
-    "mtime": 1797079619.8684185,
-    "seen": 1797082660.7601845,
-    "ast_hash": "63bf653f1cbf46e86950cf65ca5bc3a4",
+    "mtime": 1797083816.2524772,
+    "seen": 1797083894.4820256,
+    "ast_hash": "bcd9b07d48404e7d242a16d7ec82c2ca",
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
@@ -1476,14 +1476,14 @@
     "semantic_hash": ""
   },
   "deploy/k8s/bootstrap-secrets.sh": {
-    "mtime": 1797082334.5591435,
-    "seen": 1797082660.759794,
+    "mtime": 1797082334.0,
+    "seen": 1797083894.4815736,
     "ast_hash": "0e5ee1db7efc991ec08efc632aae10ea",
     "semantic_hash": ""
   },
   "deploy/k8s/bootstrap-secrets.test.sh": {
-    "mtime": 1797082306.000243,
-    "seen": 1797082660.7597964,
+    "mtime": 1797082306.0,
+    "seen": 1797083894.4815762,
     "ast_hash": "d7f9b14327d70966dcb0fc4873b4c649",
     "semantic_hash": ""
   },
@@ -3012,8 +3012,8 @@
     "semantic_hash": ""
   },
   "core/src/agent-endpoint.js": {
-    "mtime": 1797082448.8318093,
-    "seen": 1797082660.7595737,
+    "mtime": 1797082448.0,
+    "seen": 1797083894.481355,
     "ast_hash": "3570276e0a4d8bec5ef1ca91e5860225",
     "semantic_hash": ""
   },
@@ -3024,8 +3024,8 @@
     "semantic_hash": ""
   },
   "web/agent-tools.js": {
-    "mtime": 1797082571.3485487,
-    "seen": 1797082660.7599995,
+    "mtime": 1797082571.0,
+    "seen": 1797083894.4818113,
     "ast_hash": "0cb5fec4b7fb40c7aa237c905b8150a0",
     "semantic_hash": ""
   },
@@ -3042,9 +3042,9 @@
     "semantic_hash": ""
   },
   "web/test/agents.test.js": {
-    "mtime": 1797082593.5774724,
-    "seen": 1797082660.7601824,
-    "ast_hash": "6ed34699dfb148cfc5efaa2e3ace0cd0",
+    "mtime": 1797083816.2519503,
+    "seen": 1797083894.4820235,
+    "ast_hash": "2fa8c03b37d293af2b7f9d206a3b8a77",
     "semantic_hash": ""
   },
   "intent/2026-11-27-27-mcp-server.md": {
@@ -3834,9 +3834,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-27-propose-action.md": {
-    "mtime": 1797082635.9799924,
-    "seen": 1797082660.760821,
-    "ast_hash": "914bf8b1f92536d16890dd9d93706e24",
+    "mtime": 1797083862.1444137,
+    "seen": 1797083894.4827473,
+    "ast_hash": "c11e061621e0c0c9247fbbecc360f483",
     "semantic_hash": ""
   },
   "spec/2026-12-12-27-propose-action.md": {

@@ -96,6 +96,16 @@ test('call events: hostile caption and answer are text; answer re-renders the bo
   assert.equal(byId.summary.textContent, 'AF-1 is done');
 });
 
+test('action panel attributes an agent key and a matching spoken display name separately', () => {
+  const { doc, byId } = shim();
+  for (const id of ['actions', 'actions-count', 'actions-pending', 'actions-history', 'history']) byId[id] = new Node('div');
+  const action = { id: 'spoken', state: 'pending', action: 'create_card', proposed_by: 'MCP: writer' };
+  handleCall(doc, { type: 'action-pending', action });
+  handleCall(doc, { type: 'action-pending', action: { ...action, id: 'agent', origin: { kind: 'mcp', key_name: 'writer' } } });
+  const labels = byId['actions-pending'].all().filter(n => n.text.startsWith('Proposed by')).map(n => n.text);
+  assert.deepEqual(labels, ['Proposed by MCP: writer (display name, not verified)', 'Proposed by agent key writer']);
+});
+
 test('action events render as text only, deduplicated by id, with the hash in the buttons', () => {
   const { doc, byId } = shim();
   for (const id of ['actions-pending', 'actions-history']) byId[id] = new Node('ul');

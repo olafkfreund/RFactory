@@ -1,12 +1,13 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
+const { hasAllowedFields, validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
 const { deriveEffects, describe } = require('@rfactory/core/src/actions/effects.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
 
 const LIMIT = 10;
+const UNSAFE_DISPLAY = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
 const PENDING_LIMIT = 5;
 const LIFETIME = 10 * 60 * 1000;
 const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
@@ -122,8 +123,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const agentLive = () => callGeneration !== undefined && generation === callGeneration &&
       target?.binding?.projectId === project && target.grantCtx?.isLive() === true;
     if (!agentLive()) return reply(409, 'The call has ended.');
-    if (Object.values(proposal.args).flat().some(value => typeof value === 'string' && /\p{Cf}/u.test(value)))
-      return reply(400, 'Invalid format character.');
+    if (!hasAllowedFields(proposal, target.binding.repositories)) return reply(400, "I can't do that.");
+    if (Object.values(proposal.args).flat().some(value => typeof value === 'string' && UNSAFE_DISPLAY.test(value)))
+      return reply(400, 'Invalid display character.');
     const view = viewOf(target.binding);
     let snapshotKeys;
     if (proposal.action !== 'create_card') {
@@ -133,11 +135,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       if (!agentLive()) return reply(409, 'The call has ended.');
       snapshotKeys = new Set(snapshot.items.map(item => item.id));
     }
-    return submit(proposal, 'MCP: ' + name, { generation: callGeneration, snapshotKeys, view, agentLive, defaultRepositoryOnly: false });
+    return submit(proposal, 'MCP: ' + name, { generation: callGeneration, snapshotKeys, view, agentLive,
+      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), defaultRepositoryOnly: false });
   }
 
   async function submit(proposal, speaker, {
-    generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true, view, agentLive,
+    generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true, view, agentLive, origin,
   } = {}) {
     if (!enabled || !scope.writes_enabled) return reply(403, 'Changes are turned off here.');
     if (generation === undefined) return reply(409, 'There is no call right now.');
@@ -156,7 +159,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       const projectId = target?.binding?.projectId ?? target?.projectId;
       const item = safe({ id: randomUUID(), action, args, card_key,
         effects: { startsWork: false, stages: [], github: false, text: 'Refused: needs branch-write elevation.' },
-        proposed_by: String(speaker || 'Unknown'), proposed_at: new Date(now()).toISOString(),
+        ...(origin && { origin }), proposed_by: String(speaker || 'Unknown'), proposed_at: new Date(now()).toISOString(),
         state: 'refused', reason, detail: NEEDS_ELEVATION, ...(projectId ? { project_id: projectId } : {}) });
       await publishDenial(item, callGeneration);
       return reply(403, NEEDS_ELEVATION, item);
@@ -188,6 +191,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
     const effects = deriveEffects(action, args, before);
+    if (agentLive && UNSAFE_DISPLAY.test(effects.text)) return reply(400, 'Invalid display character.');
     const proposed_at = new Date(now()).toISOString();
     const safeArgs = structuredClone(args);
     if (safeArgs.acceptance_criteria) Object.freeze(safeArgs.acceptance_criteria);
@@ -195,7 +199,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       effects: Object.freeze(structuredClone(effects)), card_key, card_updated_at: before?.updated_at || null,
       ...(repositories ? { project_id: target.binding.projectId, repository_id: repositoryId,
         repository_path: repositories.find((repo) => repo.id === repositoryId).path } : {}),
-      proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
+      ...(origin && { origin }), proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
       ...(proof ? { evidence: Object.freeze({ ...proof, stages: Object.freeze(proof.stages.map((stage) => Object.freeze(stage))) }) } : {}),
       expires_at: new Date(now() + LIFETIME).toISOString() });
     return enqueue(payload, callGeneration, { ...(requiresElevation ? { requiresElevation, grantCtx } : {}),
