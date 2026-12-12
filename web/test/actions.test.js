@@ -749,6 +749,13 @@ test('only the newest 100 approved-note results survive recovery and call rotati
   const { action } = await f.manager.submitAgreedCard({ id: 'fresh', kind: 'action', text: 'Fresh title' }, 'owner@example.com', {
     projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
   });
-  await f.manager.reject(action.id, 'owner@example.com', action.hash);
+  assert.equal((await f.manager.reject(action.id, 'owner@example.com', action.hash)).status, 200);
+  assert.deepEqual(f.manager.list().pending, []);
+  const rejected = f.entries.at(-1);
+  assert.deepEqual([rejected.id, rejected.origin, rejected.state, rejected.rejected_by],
+    [action.id, 'approved_note', 'rejected', 'owner@example.com']);
+  assert.equal(f.manager.list().history.at(-1).state, 'rejected');
+  assert.equal((await approve(f, action)).status, 409);
+  assert.deepEqual(f.calls, []);
   assert.deepEqual(f.manager.list().history.map(item => item.id), [...expected.slice(1), action.id]);
 });

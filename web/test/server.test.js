@@ -2311,7 +2311,8 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
 
 test('only a retained page approval stages its exact redacted title for a separate scoped action decision', async t => {
   const marker = 'synthetic-private-marker';
-  const redactor = makeRedactor([marker]), roles = rolesFor(ME, ME);
+  const reader = 'reader@example.com';
+  const redactor = makeRedactor([marker]), roles = rolesFor(ME + ',' + reader, ME);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-journal-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const writes = [];
@@ -2336,7 +2337,7 @@ test('only a retained page approval stages its exact redacted title for a separa
   assert.equal((await resolved('beta')).agreed_items_enabled, undefined);
   const list = () => notes.list(ME, ALPHA).sets[0];
   const set = list(), [first, second] = set.notes;
-  const post = (tail, body, project = ALPHA) => get('/api/notes/' + set.id + '/' + tail + '?project=' + project, { body });
+  const post = (tail, body, project = ALPHA, email = ME) => get('/api/notes/' + set.id + '/' + tail + '?project=' + project, { body, email });
   const stage = (note = first, project) => post(note.id + '/propose', { what: 'agreed_card' }, project);
   const page = hash => post('approve', { hash });
   assert.equal((await post(first.id + '/edit', { kind: 'action', text: 'Check  logs' })).status, 200);
@@ -2352,6 +2353,9 @@ test('only a retained page approval stages its exact redacted title for a separa
   assert.equal((await page(hash)).status, 200);
   const download = () => get('/api/notes/' + set.id + '/download?project=' + ALPHA, { method: 'GET' }).then(r => r.text());
   const bytes = await download();
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card' }, ALPHA, reader)).status, 403);
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card', title: 'Override' })).status, 400);
+  assert.deepEqual(actions.list(false, ME).pending, []);
   assert.notEqual((await stage(first, BETA)).status, 202);
   assert.deepEqual((await Promise.all([stage(), stage()])).map(r => r.status).sort(), [202, 409]);
   assert.equal((await stage(second)).status, 202);
@@ -2363,7 +2367,12 @@ test('only a retained page approval stages its exact redacted title for a separa
   }
   assert.deepEqual(pending.map(a => a.args.title), ['Check  logs', 'Check [redacted]']);
   for (const a of pending) {
-    const approve = project => get('/api/actions/' + a.id + '/approve?project=' + project, { body: { hash: a.hash } });
+    const approve = (project, email = ME, body = { hash: a.hash }) =>
+      get('/api/actions/' + a.id + '/approve?project=' + project, { body, email });
+    const before = writes.length;
+    assert.equal((await approve(ALPHA, reader)).status, 403);
+    assert.equal((await approve(ALPHA, ME, { hash: a.hash, title: 'Override' })).status, 400);
+    assert.equal(writes.length, before);
     member = false;
     assert.deepEqual(actions.list(false, ME).pending, []);
     assert.equal((await approve(BETA)).status, 409);

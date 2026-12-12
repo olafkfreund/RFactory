@@ -1649,3 +1649,23 @@ test('actions timer refreshes remotely only on an agreed-items page and renders 
     assert.equal(page.byId['actions-count'].textContent, '0');
   }
 });
+
+test('post-call action refresh removes stale approved-note rows and preserves live call updates', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history']) byId[id] = new Node('div');
+  const stale = { id: 'stale', origin: 'approved_note', state: 'pending', args: { title: 'Stale approved note' } };
+  let pending = [stale], history = [{ ...stale, id: 'old-result', state: 'done', args: { title: 'Old approved result' } }];
+  t.mock.method(global, 'fetch', async () => ({ ok: true, json: async () => ({ pending, history }) }));
+  await loadActions(doc);
+  const live = { id: 'live', state: 'pending', args: { title: 'Live call update' } };
+  handleCall(doc, { type: 'action-pending', action: live });
+  assert.match(byId['actions-pending'].textContent, /Stale approved note/);
+  assert.match(byId['actions-history'].textContent, /Old approved result/);
+  pending = [{ ...live, args: { title: 'Older call snapshot' } }];
+  history = [{ ...stale, state: 'done', args: { title: 'Fresh approved result' } }];
+  await loadActions(doc, true);
+  assert.match(byId['actions-pending'].textContent, /Live call update/);
+  assert.doesNotMatch(byId['actions-pending'].textContent, /Stale approved note|Older call snapshot/);
+  assert.match(byId['actions-history'].textContent, /Fresh approved result/);
+  assert.doesNotMatch(byId['actions-history'].textContent, /Old approved result/);
+});
