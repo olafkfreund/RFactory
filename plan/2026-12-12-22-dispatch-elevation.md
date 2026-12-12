@@ -72,20 +72,17 @@ The diff review broadened the failed-plan case to every plan that intake can dis
 
 ## Evidence
 
-- 1 red: `node --test --test-name-pattern='hard-tier queued code' web/test/actions.test.js` → all 5 new tests failed on the committed implementation.
-- 1: `node --test core/test/actions.test.js web/test/actions.test.js core/test/cfactory-write.test.js` → all 102 tests passed after the diff-review fixes.
+Lead-run, 2026-12-12.
 
-- 1 red: `node --test --test-name-pattern='build-dispatching card edit' web/test/actions.test.js` → 11 failed, 1 passed before the fix. Ungated proposals returned 202 and grant loss allowed the fake SDK handoff.
-- 1: `node --test core/test/actions.test.js web/test/actions.test.js core/test/cfactory-write.test.js` → 97 passed, 0 failed.
-- O1: web/test/actions.test.js
-- O2: web/test/actions.test.js
-- O3: core/test/actions.test.js
-- O3: web/test/actions.test.js
+- 1 red: with `core/src/actions/effects.js` and `web/actions.js` from `origin/main`, `node --test web/test/actions.test.js core/test/actions.test.js` → 71 passed, 13 failed.
+- 1: same command with the fix → 84 passed, 0 failed.
+- Review fix red: with `effects.js` from the step 1 commit, `node --test core/test/actions.test.js web/test/actions.test.js` → 84 passed, 5 failed; with the fix → all pass.
+- Full: `node --test web/test/*.test.js core/test/*.test.js` → 1097 passed, 0 failed.
+- Not checked: a live elevated edit against production; elevated builds are off there.
 
 ## Review triage
 
-- codex r1: 4 findings
-- codex r1 F1 [blocker] P1 Tier update can race with promotion after the approval read => fixed (conservative create, tier and column grant rule with an ordered race regression in step 1)
-- codex r1 F2 [blocker] P1 Hard-tier plan retry can advance to queued code => fixed (build effect classification and missing-grant red tests in step 1)
-- codex r1 F3 P2 The transport awaits headers after the grant check => fixed (O2 limits the guarantee to MCP SDK handoff)
-- codex r1 F4 P2 A stopping code stage is misclassified as new work => fixed (stopping exclusion and ordinary approval regression in step 1)
+- Codex plan review: 2 P1 + 2 P2, all taken into the plan before approval (no card-version precondition in CFactory, so the conservative create/tier/column rule; resumed builds; SDK-handoff boundary; stopping stage).
+- Codex diff review, round 1: P1 a re-dispatchable plan with queued code was not classified as a build; P2 a stopped downstream stage was over-classified. Both fixed in commit 59e4c28 and recorded in Deviations.
+- Codex diff review, round 2: no P1. Two P2 over-gating cases (a plan stopped within the 15 s stop-relay window; queued code whose authorised project no longer matches). Won't fix: both ask for a grant that isn't strictly needed, the safe direction, consistent with the approved over-approximation.
+- agy diff review (plan mode): READY, no findings.
