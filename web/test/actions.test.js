@@ -14,7 +14,7 @@ function setup(options = {}) {
   const card = { card_key: 'FCT-9', title: 'Card', tier: 'low', status: 'backlog',
     updated_at: '2026-11-17T11:00:00Z', repository_id: 1, stage_runs: {} };
   const entries = [], events = [], calls = [];
-  const redactor = makeRedactor([KEY]);
+  const redactor = makeRedactor([KEY, ...(options.secrets || [])]);
   const record = { append: async (entry) => { if (options.append) await options.append(entry);
     entries.push(redactor.logSafe(entry)); }, unfinished: () => options.unfinished || [] };
   const readSource = { snapshot: async () => ({ items: [{ id: 'FCT-9' }] }),
@@ -779,6 +779,245 @@ test('ordinary approval covers planning-only metadata, stopping code and writes 
   }
 });
 
+const newDescription = '  Proposed\n\treplacement  ';
+async function descriptionFixture(options = {}) {
+  const f = setup({ propose: async () => ({ action: 'update_card',
+    args: { card_key: 'FCT-9', description: newDescription } }), ...options });
+  Object.assign(f.card, { description: ' Prior\ntext ', issue_ref: 'owner/repo#9' });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  return f;
+}
+
+test('description update rejects a changed preview', async () => {
+  const f = await descriptionFixture();
+  const action = await proposal(f);
+  const [pending] = f.manager.list().pending;
+  assert.equal(pending.args.description, newDescription);
+  assert.equal(pending.prior_description, f.card.description);
+  f.card.description += ' ';
+  assert.equal((await approve(f, action)).status, 409);
+  assert.equal(f.calls.length, 0);
+});
+
+test('description previews refuse missing, unsafe and wrong-card reads', async () => {
+  for (const change of [{ card_key: 'FCT-8' }, { updated_at: '' }, { description: undefined },
+    { description: 'copied [redacted]' }, { description: KEY }, { issue_ref: undefined }, { issue_ref: 4 }]) {
+    const f = await descriptionFixture();
+    Object.assign(f.card, change);
+    assert.equal((await f.manager.request('update description', 'Caller')).status, 409);
+    assert.deepEqual(f.manager.list().pending, []);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('a model proposal with a pre-redacted description is refused before enqueue', async () => {
+  const f = await descriptionFixture({ propose: async () => ({ action: 'create_card',
+    args: { title: 'New', description: 'Use [redacted] here.' } }) });
+  assert.equal((await f.manager.request('Use [redacted] here.', 'Caller')).status, 400);
+  assert.deepEqual(f.manager.list().pending, []);
+  assert.deepEqual(f.entries, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('description approval binds timestamp, issue reference and requested card independently', async () => {
+  for (const change of [{ issue_ref: 'org/new#9' }, { card_key: 'FCT-8' }, { updated_at: '2026-11-18T00:00:00Z' }]) {
+    const f = await descriptionFixture();
+    const action = await proposal(f);
+    Object.assign(f.card, change);
+    const result = await approve(f, action);
+    assert.equal(result.status, 409);
+    assert.match(result.text, /fresh proposal/);
+    assert.equal(f.entries.at(-1).state, 'expired');
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('preview hash binds both exact texts and the issue reference', async () => {
+  const f = await descriptionFixture();
+  const action = await proposal(f);
+  const { hash, ...payload } = action;
+  assert.equal(hashPayload(payload), hash);
+  for (const changes of [{ args: { ...payload.args, description: newDescription.trimEnd() } },
+    { prior_description: payload.prior_description.trimEnd() }, { issue_ref: 'org/new#9' }]) {
+    const result = await approve(f, action, 'owner@example.com', hashPayload({ ...payload, ...changes }));
+    assert.equal(result.status, 409);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('description proposals share the page and spoken summary and send only approved arguments', async () => {
+  for (const [action, args] of [['update_card', { card_key: 'FCT-9', description: newDescription }],
+    ['create_card', { title: 'New card', description: newDescription }]]) {
+    const f = await descriptionFixture({ propose: async () => ({ action, args }) });
+    const response = await f.manager.request('Describe it', 'Caller');
+    assert.equal(response.status, 202);
+    assert.equal(response.text, f.manager.list().pending[0].description);
+    assert.ok(response.text.includes(response.action.effects.text));
+    assert.match(response.text, /description is included/);
+    assert.ok(!response.text.includes(newDescription) && !response.text.includes(f.card.description));
+    assert.equal(f.calls.length, 0);
+    const result = await approve(f, response.action);
+    assert.equal(result.status, 200);
+    assert.ok(!result.text.includes(newDescription));
+    assert.deepEqual(f.calls[0][1], action === 'create_card' ? { ...args, repository_id: 1 } : args);
+    assert.equal(f.entries.at(-1).args.description, newDescription);
+  }
+});
+
+test('conflict and unconfirmed results use fixed copy in history, response and speech', async () => {
+  for (const [outcome, reason, status, expected] of [
+    ['refused', 'description_conflict', 409, /card and any linked issue.*fresh proposal/],
+    ['uncertain', undefined, 200, /description save is unconfirmed.*card and any linked issue/],
+  ]) {
+    const f = await descriptionFixture({ result: { outcome, reason, detail: newDescription } });
+    const result = await approve(f, await proposal(f));
+    assert.equal(result.status, status);
+    assert.match(result.text, expected);
+    assert.equal(f.entries.at(-1).detail, result.text);
+    assert.equal(f.events.at(-1).action.text, result.text);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+function descriptionWriter(t, client) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'description-writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
+  return createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]), client });
+}
+
+for (const cause of ['ended', 'expired']) {
+  test('review: description discovery finishes after the call ' + cause, async t => {
+    const entered = deferred(), discovery = deferred();
+    const calls = [];
+    const writer = descriptionWriter(t, {
+      listTools() { entered.resolve(); return discovery.promise; },
+      callTool(req) { calls.push(req); return { isError: true }; },
+    });
+    const f = await descriptionFixture({ writer });
+    const action = await proposal(f);
+    const approving = approve(f, action);
+    await entered.promise;
+    if (cause === 'ended') await f.manager.endCall();
+    else f.clock.t = Date.parse(action.expires_at);
+    discovery.resolve({ tools: [{ name: 'cfactory_update_card', inputSchema: { properties: { description: { type: 'string' } } } }] });
+    const result = await approving;
+    assert.equal(calls.length, 0);
+    assert.equal(result.status, 409);
+    assert.equal(f.entries.at(-1).state, 'expired');
+  });
+}
+
+for (const field of ['prior', 'proposed']) {
+  test('review: wrapped configured secret in ' + field + ' description prevents enqueue', async () => {
+    const secret = 'synthetic~credential~fixture';
+    for (const lead of ['', 'A synthetic fixture for this test only: ']) {
+      const wrapped = lead + secret.slice(0, 9) + '\n  ' + secret.slice(9);
+      const f = await descriptionFixture({ secrets: [secret], propose: async () => ({ action: 'update_card', args: {
+        card_key: 'FCT-9', description: field === 'proposed' ? wrapped : newDescription } }) });
+      if (field === 'prior') f.card.description = wrapped;
+      assert.ok((await f.manager.request('update description', 'Caller')).status >= 400);
+      assert.deepEqual(f.entries, []);
+      assert.deepEqual(f.calls, []);
+    }
+  });
+}
+
+test('review: conflicting nested GitLab issue path cannot be proposed in a bound project', async () => {
+  const f = await descriptionFixture({ rebind: async () => binding });
+  await f.manager.startCall(2, { binding, view: projectView(f) });
+  f.card.issue_ref = 'owner/subgroup/first#9';
+  const response = await f.manager.request('update description', 'Caller');
+  assert.equal(response.status, 409);
+  assert.deepEqual(f.entries, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('review: padded criteria with a description are refused before preview', async () => {
+  const f = await descriptionFixture({ propose: async () => ({ action: 'create_card', args: {
+    title: 'New', status: 'ready', description: newDescription, acceptance_criteria: ['  verify it\t'] } }) });
+  assert.equal((await f.manager.request('create card', 'Caller')).status, 400);
+  assert.deepEqual(f.entries, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('review: spoken description sync warning includes the work outcome', async () => {
+  for (const [outcome, work] of [['done (started)', /work started/], ['done, start failed', /work did not start/]]) {
+    const f = await descriptionFixture({ result: { outcome, card: { github_sync_error: 'provider error' },
+      detail: 'The card description was saved. Issue sync reported an error. Check the linked issue.' } });
+    f.card.status = 'ready';
+    const result = await approve(f, await proposal(f));
+    assert.match(result.text, work);
+    assert.match(result.text, /card description was saved.*sync reported an error/);
+    assert.equal(f.events.at(-1).action.text, result.text);
+  }
+});
+
+test('re-review: approval rejects a renamed repository with the same numeric id', async () => {
+  const f = setup({ rebind: async () => ({ ...binding, repositories: [{ id: 1, path: 'owner/renamed' }] }) });
+  await f.manager.recover();
+  await f.manager.startCall(1, { binding, view: projectView(f) });
+  const result = await approve(f, await proposal(f));
+  assert.equal(result.status, 409);
+  assert.match(result.text, /fresh proposal/);
+  assert.equal(f.calls.length, 0);
+});
+
+for (const action of ['create_card', 'update_card']) {
+  test('re-review: ' + action + ' previews and binds the verified issue creation target', async t => {
+    const args = action === 'create_card' ? { title: 'New', status: 'ready', repository_id: 1 } : { card_key: 'FCT-9' };
+    const sent = [];
+    const writer = descriptionWriter(t, {
+      listTools: async () => ({ tools: [{ name: 'cfactory_' + action, inputSchema: { properties: { description: { type: 'string' } } } }] }),
+      callTool: async request => {
+        sent.push(request.arguments);
+        return { content: [{ text: JSON.stringify({ card_key: 'FCT-9', issue_ref: 'owner/first#5',
+          description: '_Planned on the CFactory board as `FCT-9`._\n\n' + newDescription }) }] };
+      },
+    });
+    const f = await descriptionFixture({ writer, rebind: async () => binding,
+      propose: async () => ({ action, args: { ...args, description: newDescription } }) });
+    Object.assign(f.card, { issue_ref: null, status: 'backlog' }); // absent attempt is unknown
+    const target = { project: 'owner/first', connection_id: 9, provider: 'gitlab', base_url: 'https://gitlab.example' };
+    let current = { ...target, project: 'other/repo' };
+    const view = { ...projectView(f), issueCreationTarget: async () => current };
+    await f.manager.startCall(2, { binding, view });
+    assert.equal((await f.manager.request('propose it', 'Caller')).status, 409);
+    current = target;
+    const proposed = await proposal(f);
+    assert.deepEqual(proposed.issue_creation_target, target);
+    assert.match(proposed.effects.text, /gitlab\.example.*owner\/first/);
+    const { hash, ...payload } = proposed;
+    assert.equal(hashPayload(payload), hash);
+    assert.notEqual(hashPayload({ ...payload, issue_creation_target: { ...target, connection_id: 8 } }), hash);
+    assert.equal(sent.length, 0);
+    current = { ...target, connection_id: 8 };
+    const result = await approve(f, proposed);
+    assert.equal(result.status, 409);
+    assert.match(result.text, /fresh proposal/);
+    assert.equal(sent.length, 0);
+    current = target;
+    const confirmed = await approve(f, await proposal(f));
+    assert.equal(confirmed.action.state, 'done');
+    assert.deepEqual(sent, [proposed.args]);
+  });
+}
+
+test('preview regression: existing card descriptions with short headings can be updated', async () => {
+  const f = await descriptionFixture();
+  f.card.description = 'Subsystems\nAuthentication\nConfiguration\nMonitoring';
+  const action = await proposal(f);
+  assert.equal(action.prior_description, f.card.description);
+  assert.equal((await approve(f, action)).status, 200);
+  assert.equal(f.calls.length, 1);
+});
+
+
 test('approved note rebinds after writer connection and checks access again after the read', async t => {
   const fs = require('node:fs');
   const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'agreed-'));
@@ -961,3 +1200,34 @@ for (const phase of ['snapshot', 'getCard', 'append']) {
     assert.deepEqual(f.calls, []);
   });
 }
+
+test('merge: an elevated description write keeps the elevation, lifetime and conflict outcomes apart', async () => {
+  for (const [name, status, text] of [
+    ['grant lost', 403, /Needs elevation/],
+    ['lifetime over', 409, /card and any linked issue.*fresh proposal/],
+    ['conflict', 409, /card and any linked issue.*fresh proposal/],
+    ['sent', 200, /FCT-9/],
+  ]) {
+    let f;
+    const writer = { apply: async (action, args, before, check, checkBinding, creation) => {
+      assert.equal(typeof check, 'function');
+      assert.ok(!checkBinding && !creation);
+      if (name === 'grant lost') f.expire();
+      if (name === 'lifetime over') f.clock.t += 11 * 60 * 1000;
+      const grant = check();
+      if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
+      return name === 'conflict' ? { outcome: 'refused', reason: 'description_conflict' } : { outcome: 'done', card: f.card };
+    } };
+    f = await elevationFixture('update_card', { writer,
+      propose: async () => ({ action: 'update_card', args: { card_key: 'FCT-9', tier: 'medium', description: newDescription } }) });
+    Object.assign(f.card, { description: 'Prior text', issue_ref: 'owner/repo#9' });
+    await f.grant();
+    const response = await f.request();
+    assert.equal(response.status, 202, name);
+    assert.ok(response.action.grant_id, name);
+    const result = await approve(f, response.action);
+    assert.equal(result.status, status, name + ' ' + result.text);
+    assert.match(result.text, text, name);
+    assert.equal(f.entries.at(-1).state, { 'grant lost': 'refused', 'lifetime over': 'expired', conflict: 'refused', sent: 'done' }[name], name);
+  }
+});

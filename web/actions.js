@@ -1,8 +1,9 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { hasAllowedFields, validate, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
-const { deriveEffects, describe, cardWriteNeedsElevation } = require('@rfactory/core/src/actions/effects.js');
+const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
+const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
+const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
 
@@ -14,12 +15,13 @@ const LIFETIME = 10 * 60 * 1000;
 const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
 const ELEVATED_SCOPE = 'branch-write';
 const NEEDS_ELEVATION = 'Needs elevation: active branch-write grant required.';
+const DESTINATION_CHANGED = 'The issue or repository destination could not be verified. Make a fresh proposal.';
 const FINAL = new Set(['done', 'done (started)', 'done, start failed', 'already done', 'failed', 'uncertain']);
 const reply = (status, text, action) => ({ status, text, ...(action ? { action } : {}) });
 
 async function recoverActions(record, onRecovered) {
   for (const entry of record.unfinished()) {
-    const item = { ...entry, state: 'uncertain', detail: 'The result could not be confirmed.' };
+    const item = { ...entry, state: 'uncertain', detail: entry.args?.description ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.' };
     await record.append(item);
     onRecovered?.(item);
   }
@@ -182,13 +184,29 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     let before = null;
     let repositoryId = args.repository_id;
     if (card_key) {
-      const found = await source.getCard(card_key);
+      let found;
+      try { found = await source.getCard(card_key); }
+      catch (error) {
+        if (args.description) return reply(409, DESCRIPTION_CONFLICT);
+        throw error;
+      }
       if (agentLive && !agentLive()) return reply(409, 'The call has ended.');
       if (requiresElevation) {
         const result = checkElevation(grantCtx, grantId);
         if (!result.ok) return refuseElevation(result.reason);
       }
       if (callGeneration !== generation) return reply(409, 'The call has ended.');
+      if (args.description) {
+        const card = found?.card;
+        const issue = parseIssueRef(card?.issue_ref);
+        const repository = repositories?.find(repo => repo.id === found?.repositoryId);
+        if (found?.error || !found?.inRepository || card?.card_key !== card_key ||
+            typeof card.updated_at !== 'string' || !Number.isFinite(Date.parse(card.updated_at)) ||
+            !(card.description === null || previewableText(card.description, redactor)) ||
+            !(card.issue_ref === null || (issue && previewableText(card.issue_ref, redactor) &&
+              (!repositories || issue.project === repository?.path))))
+          return reply(409, DESCRIPTION_CONFLICT);
+      }
       if (found.error || !found.inRepository) return reply(400, "I can't do that.");
       before = found.card;
       if (repositories && !repositories.some((repo) => repo.id === found.repositoryId)) return reply(400, "I can't do that.");
@@ -199,7 +217,17 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       return { ...reply(409, 'The stage results contradict this.'), contradicted: true,
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
-    const effects = deriveEffects(action, args, before);
+    let creationTarget;
+    if (mayCreateDescriptionIssue(args, before)) {
+      const id = repositoryId ?? scope.source.repository_id;
+      try { creationTarget = await source.issueCreationTarget(id, before); } catch { /* unavailable destination */ }
+      if (agentLive && !agentLive()) return reply(409, 'The call has ended.');
+      if (!creationTarget || !previewableText(creationTarget.project, redactor) ||
+          !previewableText(creationTarget.base_url, redactor) ||
+          (repositories && creationTarget.project !== repositories.find(repo => repo.id === id)?.path))
+        return reply(409, DESTINATION_CHANGED);
+    }
+    const effects = deriveEffects(action, args, before, creationTarget);
     const repositoryPath = repositories?.find((repo) => repo.id === repositoryId).path;
     if (agentLive && (UNSAFE_DISPLAY.test(effects.text) || UNSAFE_DISPLAY.test(repositoryPath)))
       return reply(400, 'Invalid display character.');
@@ -214,6 +242,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (safeArgs.acceptance_criteria) Object.freeze(safeArgs.acceptance_criteria);
     const payload = Object.freeze({ id: randomUUID(), action, ...(requiresElevation ? { grant_id: grantId } : {}), args: Object.freeze(safeArgs),
       effects: Object.freeze(structuredClone(effects)), card_key, card_updated_at: before?.updated_at || null,
+      ...(creationTarget ? { issue_creation_target: Object.freeze({ ...creationTarget }),
+        repository_id: repositoryId ?? scope.source.repository_id } : {}),
+      ...(before && args.description ? { prior_description: before.description, issue_ref: before.issue_ref } : {}),
       ...(repositories ? { project_id: target.binding.projectId, repository_id: repositoryId,
         repository_path: repositoryPath } : {}),
       ...(origin && { origin }), proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
@@ -404,13 +435,17 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         if (!item.meeting_id) emit('action-result', { generation: entry.generation, text }, entry.generation);
         return reply(outcome === 'refused' ? 409 : 200, text, item);
       }
-      let repository;
+      let repository, refusalDetail;
       if (!state && entry.authorized) repository = { id: entry.payload.repository_id };
       else if (!state && entry.binding) {
         try {
           const fresh = await rebind(entry.payload.project_id);
           repository = fresh.repositories.find((repo) => repo.id === entry.payload.repository_id);
           if (fresh.projectId !== entry.payload.project_id || !repository) state = 'refused';
+          else if (repository.path !== entry.payload.repository_path) {
+            state = 'expired';
+            refusalDetail = DESTINATION_CHANGED;
+          }
         } catch { state = 'refused'; }
       }
       let before = null;
@@ -418,7 +453,11 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         try {
           const found = await entry.view.getCard(entry.payload.card_key);
           if (found.error || !found.inRepository || found.card.updated_at !== entry.payload.card_updated_at ||
+              (entry.payload.args.description && (found.card.card_key !== entry.payload.card_key ||
+                found.card.description !== entry.payload.prior_description || found.card.issue_ref !== entry.payload.issue_ref)) ||
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
+              (entry.payload.args.description && found.card.issue_ref && entry.binding &&
+                parseIssueRef(found.card.issue_ref)?.project !== repository.path) ||
               (entry.payload.evidence && canonical(safe(closeEvidence(found.card))) !== canonical(entry.payload.evidence))) state = 'expired';
           else before = found.card;
         } catch { state = 'expired'; } // re-check could not read the card: nothing was sent, so not uncertain
@@ -430,13 +469,14 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const checked = validate(proposal, { scope, snapshotKeys, redactor,
           repositories: entry.binding ? [repository] : undefined });
         if (!checked.ok || canonical(checked.payload.args) !== canonical(entry.payload.args) ||
-            canonical(deriveEffects(entry.payload.action, entry.payload.args, before)) !== canonical(entry.payload.effects)) state = 'refused';
+            canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects)) state = entry.payload.args.description ? 'expired' : 'refused';
       }
       const dispatchGrant = checkBeforeSend?.();
       if (dispatchGrant?.reason === 'action-expired') state = 'expired';
       else if (dispatchGrant && !dispatchGrant.ok) return await refuseElevation(dispatchGrant.reason);
       if (!state && !withinLifetime(entry)) state = 'expired';
       let result;
+      const describing = !!entry.payload.args.description;
       if (!state) {
         const checkBinding = entry.authorized && (async () => {
           const { project_id, repository_id, repository_path } = entry.payload;
@@ -444,11 +484,31 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           return fresh?.projectId === project_id && fresh.writable === true &&
             fresh.repositories.some(repo => repo.id === repository_id && repo.path === repository_path);
         });
-        try { result = entry.authorized
-          ? await writer.apply(entry.payload.action, entry.payload.args, before,
-            () => ({ ok: entry.authorized(email) && visible(entry.payload, email) }), checkBinding)
-          : await writer.apply(entry.payload.action, entry.payload.args, before, checkBeforeSend); }
+        const sendCheck = entry.authorized
+          ? () => ({ ok: entry.authorized(email) && visible(entry.payload, email) })
+          : checkBeforeSend;
+        // A description write also re-checks its lifetime at the send; the elevation, agent and approved-note checks still run.
+        const dispatchCheck = describing
+          ? () => withinLifetime(entry) ? sendCheck ? sendCheck() : { ok: true } : { ok: false, reason: 'proposal-expired' }
+          : sendCheck;
+        const targetApproval = entry.payload.issue_creation_target;
+        const creation = targetApproval && { target: targetApproval, verify: async () => {
+          const fresh = await entry.view.issueCreationTarget(entry.payload.repository_id, before);
+          return canonical(fresh) === canonical(targetApproval);
+        } };
+        try { result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation); }
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
+        if (describing && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
+          entry.budget.used -= reserved;
+          const detail = result.reason === 'destination-changed' ? DESTINATION_CHANGED : DESCRIPTION_CONFLICT;
+          const item = await finish(entry, 'expired', { approved_by: base.approved_by, detail });
+          if (!entry.authorized) emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
+          return reply(409, item.detail, item);
+        }
+      }
+      // CFactory answered the sent write with a conflict: not a local refusal.
+      const conflict = describing && result?.reason === 'description_conflict';
+      if (!state && !conflict) {
         if (checkBeforeSend && result?.outcome === 'refused') {
           if (result.reason !== 'action-expired') return await refuseElevation(result.reason);
           state = 'expired';
@@ -460,15 +520,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       }
       if (state) {
         entry.budget.used -= reserved;
-        await finish(entry, state, { approved_by: base.approved_by });
-        const result = reply(state === 'uncertain' ? 200 : 409, state === 'expired' ? 'This action has expired.'
-          : state === 'uncertain' ? "I'm not sure that went through; check the board." : "I can't do that.");
+        const detail = refusalDetail || (state === 'expired' && describing ? DESCRIPTION_CONFLICT : null);
+        await finish(entry, state, { approved_by: base.approved_by, ...(detail ? { detail } : {}) });
+        const result = reply(state === 'uncertain' ? 200 : 409, detail || (state === 'expired' ? 'This action has expired.'
+          : state === 'uncertain' ? "I'm not sure that went through; check the board." : "I can't do that."));
         if (!entry.authorized) emit('action-result', { generation: entry.generation, text: result.text }, entry.generation);
         return result;
       }
-      state = FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
+      state = conflict ? 'refused' : FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
+      const detail = conflict ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
+        ? DESCRIPTION_UNCONFIRMED : safe(result?.detail || '');
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
-      const item = await finish(entry, state, { approved_by: base.approved_by, detail: safe(result?.detail || ''), card: safe(result?.card || null) });
+      const item = await finish(entry, state, { approved_by: base.approved_by, detail, card: safe(result?.card || null) });
       const target = entry.payload.card_key || (entry.quiet ? 'the new card' : `'${entry.payload.args.title}'`);
       const work = { plan_card: 'planning', code_card: 'build', test_card: 'test', run_card: 'work' }[entry.payload.action] || 'work';
       let sentence = state === 'uncertain' ? `I'm not sure ${target} went through; check the board.`
@@ -478,9 +541,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             : `${target} changed and work started.`
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
               : state === 'done' ? `${target} changed.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
+      if (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed'))
+        sentence = detail;
+      else if (entry.payload.args.description && result?.card?.github_sync_error)
+        sentence = state === 'done' ? detail : `${sentence} ${detail}`;
       if (entry.quiet && !entry.payload.card_key) sentence = sentence[0].toUpperCase() + sentence.slice(1);
       if (!entry.authorized) emit('action-result', { generation: entry.generation, text: safe(sentence) }, entry.generation);
-      return reply(200, safe(sentence), item);
+      return reply(conflict ? 409 : 200, safe(sentence), item);
     } catch {
       // After dispatch or an unconfirmed record write, do not retry the action.
       if (entry.authorized) await publishDenial(safe({ ...base, state: 'uncertain', detail: 'The result could not be recorded.' }), entry.generation);

@@ -7,6 +7,7 @@ const PATTERNS = [
   /sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}/g,
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /AKIA[0-9A-Z]{16}/g,
+  /\bASIA[0-9A-Z]{16}\b/g,
   /\b(acw|cfk|rfk)_[A-Za-z0-9]{16,}/g,
 ];
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
@@ -40,7 +41,7 @@ const JOINED_RULES = [
   { re: /\b(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g, join: /(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/y },
   { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}/g, join: /(?:AKIA|ASIA)[0-9A-Z]{16}/y, inside: word },
   { re: /\b[A-Fa-f0-9]{40,}/g, join: /[A-Fa-f0-9]{40,}/y, inside: word, min: 40 },
-  { re: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}/g, join: /[A-Za-z0-9+/]{40,}={0,2}/y, inside: base64, min: 40 },
+  { genericBase64: true, re: /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}/g, join: /[A-Za-z0-9+/]{40,}={0,2}/y, inside: base64, min: 40 },
 ];
 function base64(code) { return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 43 || code === 47 || code === 61; }
 const tokenChar = (code) => base64(code) || code === 45 || code === 46 || code === 95 || code === 126; // BEARER's [A-Za-z0-9._~+/=-]
@@ -71,26 +72,56 @@ function occurrences(text, pattern) {
   }
   return spans;
 }
-const PEM_MARKER = /-----(BEGIN|END) ([A-Z0-9 ]+)-----/g;
+// One bounded label for both views: past PEM_LABEL_MAX a candidate is no marker in the window or in the eviction carry,
+// so the two cannot disagree and the carried partial marker stays bounded. Real PEM labels are under 30 characters.
+const PEM_LABEL_MAX = 64;
+const PEM_LABEL = String.raw`[A-Z0-9\s]{0,${PEM_LABEL_MAX}}`;
+const PEM_MARKER = new RegExp(String.raw`-----(BEGIN|END)(?=${PEM_LABEL}-----)\s*([A-Z0-9][A-Z0-9\s]*)-----`, 'g');
+// Only an unfinished marker at the end of the evicted text can continue in the retained window.
+const PEM_SUFFIX = new RegExp(String.raw`-{1,5}$|-----(?:B|BE|BEG|BEGI|E|EN)$|-----(?:BEGIN|END)${PEM_LABEL}-{0,4}$`);
+const INDENTED_BREAK = /\r?\n[^\S\r\n]*/g;
 
-function pemSpans(text, openLabel = null) {
+function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = false) {
+  const breaks = [];
+  let removed = 0;
+  const prefix = partialMarker ? partialMarker + '\n' : '';
+  const joined = (prefix + text).replace(INDENTED_BREAK, (gap, offset) => {
+    const at = offset - removed;
+    removed += gap.length;
+    breaks.push({ at, removed });
+    return '';
+  });
+  // Marker offsets are visited in order, so mapping back is linear.
+  let next = 0;
+  let shift = 0;
+  function originalOffset(at) {
+    while (next < breaks.length && breaks[next].at <= at) shift = breaks[next++].removed;
+    return Math.max(0, at + shift - prefix.length);
+  }
+
   const spans = [];
   let start = openLabel === null ? -1 : 0;
-  for (const match of text.matchAll(PEM_MARKER)) {
+  let consumed = 0;
+  for (const match of joined.matchAll(PEM_MARKER)) {
+    consumed = match.index + match[0].length;
+    const markerStart = originalOffset(match.index);
+    const markerEnd = originalOffset(match.index + match[0].length - 1) + 1;
     if (match[1] === 'BEGIN') {
       if (start < 0) {
-        start = match.index;
+        start = markerStart;
         openLabel = match[2];
       }
     } else if (start < 0) {
-      spans.push([0, match.index + match[0].length]);
-    } else if (match[2] === openLabel) {
-      spans.push([start, match.index + match[0].length]);
+      spans.push([0, markerEnd]);
+    } else if (match[2].replace(/\s/g, '') === openLabel.replace(/\s/g, '')) {
+      spans.push([start, markerEnd]);
       start = -1;
       openLabel = null;
     }
   }
+  const tail = joined.slice(consumed).replace(/\r$/, ''); // the last line of a CRLF log keeps its \r: no \n follows it
   if (start >= 0) spans.push([start, text.length]);
+  if (carryPartial) return { spans, openLabel, partialMarker: PEM_SUFFIX.exec(tail)?.[0] ?? '' };
   return { spans, openLabel };
 }
 
@@ -198,9 +229,22 @@ function keyValueAt(text, at, limit) {
   return match ? keyValueMatch(text, match, limit) : null;
 }
 
+const MIN_SECRET_LENGTH = 8;
+
 function makeRedactor(secrets) {
-  if (secrets.some((secret) => secret.length < 8)) throw new Error('secret-too-short');
+  if (secrets.some((secret) => secret.length < MIN_SECRET_LENGTH)) throw new Error('secret-too-short');
   const values = [...secrets].sort((a, b) => b.length - a.length);
+
+  const collapseWhitespace = text => text.replace(/[\s\u0085]+/gu, ' ');
+  const phrases = values.map(collapseWhitespace);
+  const compactSecrets = phrases.map(phrase => phrase.replaceAll(' ', '')).filter(secret => secret.length >= MIN_SECRET_LENGTH);
+
+  function containsNormalisedSecret(text) {
+    const spaced = collapseWhitespace(text);
+    const compact = spaced.replaceAll(' ', '');
+    return phrases.some(phrase => spaced.includes(phrase)) ||
+      compactSecrets.some(secret => compact.includes(secret));
+  }
 
   const linearKeys = values.filter(key => key.startsWith('lin_api_'));
   function* linearSpans(input) {
@@ -306,12 +350,13 @@ function makeRedactor(secrets) {
       at += lines[i].length + 1;
     }
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
-    const pem = pemSpans(value, options.pemOpen ?? null).spans;
+    const pem = pemSpans(value, options.pemOpen ?? null, options.partialMarker).spans;
     const linear = mergeSpans([...linearSpans(value)]);
     const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
     for (const pattern of [...PATTERNS, SPLIT_GITLAB, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+      if (options.namedOnly && pattern === BASE64_WINDOW) continue;
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;
@@ -330,8 +375,9 @@ function makeRedactor(secrets) {
     for (const span of jwtSpans(value)) add(...span);
     const content = (i) => lines[i].replace(/\r$/, '');
     const indentOf = (text) => /^[ \t]*/.exec(text)[0].length;
-    // a break joins only after a wrap-length line and before a non-blank one
-    const joins = (i) => i + 1 < lines.length && content(i).length >= WRAP_MIN && content(i + 1).trim() !== '';
+    // Dictated credentials can wrap at any column. Keep join points so a break can separate Bearer from its token.
+    const joins = (i) => i + 1 < lines.length &&
+      (options.namedOnly || (content(i).length >= WRAP_MIN && content(i + 1).trim() !== ''));
 
     // every rule also runs on the window with each join closed (other breaks kept as \n), so a match can span any number of joined lines
     let joined = '';
@@ -382,6 +428,7 @@ function makeRedactor(secrets) {
         return rule.min && point > start && point - start >= rule.min ? point : null;
       };
       for (const rule of JOINED_RULES) {
+        if (options.namedOnly && rule.genericBase64) continue;
         const view = joined; // as on main: a Linear key never shortens a joined scan
         rule.re.lastIndex = 0;
         const matched = []; // this rule's matches, in order: a join inside one needs no second try
@@ -494,7 +541,19 @@ function makeRedactor(secrets) {
     }).join('\n');
   }
 
-  return { toModel, logSafe: toModel, logSafeWindow, pemSpans };
+  return { toModel, logSafe: toModel, logSafeWindow, pemSpans, containsNormalisedSecret };
 }
 
-module.exports = { makeRedactor };
+function containsPreviewCredential(text, redactor) {
+  // Joining ordinary words can produce a Base64-shaped string.
+  if (text.search(BASE64_WINDOW) !== -1) return true;
+  const views = new Set([text, text.replaceAll('\n', ' '), text.replaceAll('\n', ''),
+    text.replace(INDENTED_BREAK, '')]);
+  for (const view of views) {
+    if (redactor.containsNormalisedSecret(view) || redactor.toModel(view) !== view ||
+        redactor.logSafe(view) !== view || redactor.logSafeWindow(view, { namedOnly: true }) !== view) return true;
+  }
+  return false;
+}
+
+module.exports = { makeRedactor, containsPreviewCredential };

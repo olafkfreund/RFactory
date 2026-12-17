@@ -5,9 +5,9 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { deriveEffects } = require('../actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
 const { makeRedactor } = require('../redact.js');
-const { boundedFetch } = require('../sources/cfactory.js');
+const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
 
 const TOOLS = Object.freeze({
   create_card: 'cfactory_create_card',
@@ -29,6 +29,8 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
     const previous = redactor[method];
     redactor[method] = (value) => keyRedactor.toModel(previous(value));
   }
+  const previousSecretCheck = redactor.containsNormalisedSecret;
+  redactor.containsNormalisedSecret = value => previousSecretCheck(value) || keyRedactor.containsNormalisedSecret(value);
   const safe = (value) => redactor.logSafe(value);
   let connected;
   async function getClient() {
@@ -78,6 +80,20 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
   return { getClient, invoke, safe, reset: () => { connected = undefined; } };
 }
 
+function confirmsDescription(action, args, before, card, target) {
+  if (action === 'update_card' && card.card_key !== args.card_key) return false;
+  if (action === 'create_card' && !(typeof card.card_key === 'string' && /^FCT-[1-9]\d*$/.test(card.card_key))) return false;
+  if (before?.issue_ref) return card.issue_ref === before.issue_ref && card.description === args.description;
+  if (card.issue_ref === null) return card.description === args.description;
+  if (!target || parseIssueRef(card.issue_ref)?.project !== target.project) return false;
+  if (!mayCreateDescriptionIssue(args, before)) return false;
+  const criteria = args.acceptance_criteria ?? before?.acceptance_criteria ?? [];
+  if (!Array.isArray(criteria) || !criteria.every(item => typeof item === 'string')) return false;
+  const lines = [`_Planned on the CFactory board as \`${card.card_key}\`._`, '', args.description];
+  if (criteria.length) lines.push('', '## Acceptance Criteria', '', ...criteria.map(item => `- [ ] ${item}`));
+  return card.description === lines.join('\n');
+}
+
 function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectClient, timeoutMs = 10000 }) {
   const key = fs.readFileSync(writeKeyFile, 'utf8').trim();
   if (!validKey(key)) throw new Error('invalid-write-key');
@@ -88,17 +104,33 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
-    async apply(action, args, before, checkBeforeSend, checkBinding) {
+    async apply(action, args, before, checkBeforeSend, checkBinding, creation) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
+      const descriptionWrite = Object.hasOwn(args, 'description');
+      const deadline = Date.now() + timeoutMs;
+      const uncertain = { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null };
       let timer;
       let expired = false;
-      const deadline = Date.now() + timeoutMs;
       let sent = false;
       let reply;
       try {
         reply = await Promise.race([
           getClient().then(async (c) => {
-            if (expired) return undefined;
+            if (expired) throw new Error('write-timeout');
+            if (descriptionWrite) {
+              const { tools } = await c.listTools();
+              const type = tools.find(tool => tool.name === TOOLS[action])?.inputSchema?.properties?.description?.type;
+              if (!(type === 'string' || (Array.isArray(type) && type.includes('string'))))
+                return { outcome: 'failed', detail: 'The tool does not support card descriptions. Nothing was sent.', card: null };
+              if (mayCreateDescriptionIssue(args, before)) {
+                if (expired || Date.now() >= deadline) throw new Error('write-timeout');
+                let verified = false;
+                try { verified = !!creation?.target && await creation.verify() === true; } catch { /* fail closed */ }
+                if (!verified) return { outcome: 'refused', reason: 'destination-changed' };
+              }
+              if (expired || Date.now() >= deadline) throw new Error('write-timeout');
+            }
+            // The binding check runs after the slower description checks, so nothing awaits between it and the send.
             if (checkBinding && (!await checkBinding() || Date.now() >= deadline)) return { outcome: 'refused' };
             if (checkBeforeSend) {
               const grant = checkBeforeSend();
@@ -112,23 +144,29 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         ]);
       } catch {
         reset();
-        return { outcome: sent ? 'uncertain' : checkBinding ? 'refused' : 'failed', detail: sent ? 'The result could not be confirmed.' : 'Nothing was sent.', card: null };
+        return sent ? uncertain : { outcome: checkBinding ? 'refused' : 'failed', detail: 'Nothing was sent.', card: null };
       } finally {
         clearTimeout(timer);
       }
       if (!sent) return reply; // Local refusal before callTool.
-      if (reply?.isError) return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
+      if (reply?.isError) return uncertain;
       let result;
       try {
         result = JSON.parse(reply.content.map((part) => part.text || '').join(''));
       } catch {
-        return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
+        return uncertain;
       }
       if (!result || typeof result !== 'object' || Array.isArray(result))
-        return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
+        return uncertain;
+      if (descriptionWrite && typeof result.error === 'string') {
+        if (result.reason === 'description_conflict') return { outcome: 'refused', reason: result.reason, detail: DESCRIPTION_CONFLICT, card: null };
+        if (result.reason === 'description_not_saved') return { outcome: 'failed', reason: result.reason, detail: 'The issue description could not be saved. Check the card and any linked issue.', card: null };
+        return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: 'CFactory refused the description write.', card: null };
+      }
+      if (descriptionWrite && !confirmsDescription(action, args, before, result, creation?.target)) return uncertain;
       if (typeof result.error === 'string')
         return result.error === 'Internal error'
-          ? { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null }
+          ? uncertain
           : { outcome: 'failed', detail: safe(result.error), card: null };
       if (STAGES.has(action)) {
         if (!result.stage || typeof result.stage.ok !== 'boolean' || typeof result.stage.dispatched !== 'boolean')
@@ -147,7 +185,9 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       const dispatched = result.stage_runs?.[stage]?.status === 'dispatched';
       return {
         outcome: startsWork ? (dispatched && result.status !== 'blocked' ? 'done (started)' : 'done, start failed') : 'done',
-        detail: startsWork ? (dispatched && result.status !== 'blocked' ? 'Work started.' : 'The card changed, but work did not start.') : 'Card updated.',
+        detail: descriptionWrite && result.github_sync_error
+          ? 'The card description was saved. Issue sync reported an error. Check the linked issue.'
+          : startsWork ? (dispatched && result.status !== 'blocked' ? 'Work started.' : 'The card changed, but work did not start.') : 'Card updated.',
         card: safe(result),
       };
     },

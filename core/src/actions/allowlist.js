@@ -1,10 +1,11 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const { containsPreviewCredential } = require('../redact.js');
 
 const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card']);
 const FIELDS = {
-  create_card: ['title', 'acceptance_criteria', 'tier', 'status'],
-  update_card: ['card_key', 'title', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
+  create_card: ['title', 'description', 'acceptance_criteria', 'tier', 'status'],
+  update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
   move_card: ['card_key', 'status'],
   reprioritise_card: ['card_key', 'priority'],
   run_card: ['card_key'], plan_card: ['card_key'], code_card: ['card_key'], test_card: ['card_key'],
@@ -19,6 +20,13 @@ const plain = (value) => value !== null && typeof value === 'object' && !Array.i
 const bounded = (value, min, max) => typeof value === 'string' && value.length >= min && value.length <= max;
 const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
   value.every((item) => bounded(item, 1, 500) && item.trim().length > 0);
+
+// Existing descriptions may be empty or longer than the write limit.
+function previewableText(value, redactor) {
+  return typeof value === 'string' && value.isWellFormed() &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
+    !containsPreviewCredential(value, redactor);
+}
 
 function hasAllowedFields(proposal, repositories) {
   if (!plain(proposal) || Object.keys(proposal).some(key => !['action', 'args'].includes(key)) ||
@@ -45,8 +53,12 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
       (action === 'move_card' && !Object.hasOwn(args, 'status')) ||
       (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority'))) return refuse();
   for (const [key, value] of Object.entries(args)) {
+    if (key === 'description' && (!bounded(value, 1, 4096) || !value.trim() || !previewableText(value, redactor))) return refuse();
     if (key === 'title' && !bounded(value, 1, 200)) return refuse();
-    if (key === 'acceptance_criteria' && !criteria(value)) return refuse();
+    if (key === 'acceptance_criteria') {
+      if (!criteria(value)) return refuse();
+      if (Object.hasOwn(args, 'description') && value.some(item => /^\p{White_Space}|\p{White_Space}$/u.test(item))) return refuse();
+    }
     if (key === 'tier' && !TIERS.has(value)) return refuse();
     if (key === 'status' && !(action === 'create_card' ? CREATE_STATUSES : STATUSES).has(value)) return refuse();
     if ((key === 'assignee' || key === 'milestone') && !bounded(value, 0, 80)) return refuse();
@@ -100,4 +112,4 @@ function investigationApprovalText(payload) {
   return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}: ${payload.request.replace(/\.+$/, '')}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns${payload.show_log ? '; show the log in the call' : ''}.`;
 }
 
-module.exports = { hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText };
+module.exports = { previewableText, hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText };

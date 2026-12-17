@@ -460,6 +460,134 @@ test('GitLab tokens are redacted in model text, logs and wrapped log windows', (
     [lead + '[redacted]', '[redacted] end']);
 });
 
+test('credential views: every redaction output masks a temporary AWS key id', () => {
+  const redactor = makeRedactor([]);
+  for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow])
+    assert.equal(redact('example ASIA1234567890123456 here'), 'example [redacted] here');
+});
+
+test('log windows redact PEM markers wrapped mid-label with indentation', () => {
+  const r = makeRedactor([]);
+  const begin = ['-----BEGIN RSA PRIV', '\t  ATE KEY-----'];
+  const end = ['-----END RSA PRIV', '  ATE KEY-----'];
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]']);
+  assert.deepEqual(r.logSafeWindow(['payload', ...end, 'after']),
+    ['[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', '-----BEGIN RSA PRIVATE KEY-----', 'payload', ...end, 'after']),
+    ['before', '[redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload', ...end, 'after']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  const { openLabel } = r.pemSpans(begin.join('\r\n'));
+  assert.equal(openLabel, 'RSA PRIVATE KEY');
+  assert.equal(r.logSafeWindow(['payload', ...end, 'after'].join('\r\n'), { pemOpen: openLabel }),
+    '[redacted]\r\n[redacted]\r\n  [redacted]\r\nafter');
+});
+
+test('PEM wrap positions keep only surrounding log text visible', () => {
+  const r = makeRedactor([]);
+  for (const [left, right] of [['', 'PRIVATE KEY'], [' PRIVA', 'TE KEY'], [' PRIVATE', 'KEY'], [' PRIVATE KEY', '']]) {
+    for (const indent of ['', ' \t']) {
+      const open = ['-----BEGIN' + left, indent + right + '-----'];
+      const close = ['-----END' + left, indent + right + '-----'];
+      assert.deepEqual(r.logSafeWindow(['before', ...open, 'short payload', ...close, 'after']),
+        ['before', '[redacted]', indent + '[redacted]', '[redacted]', '[redacted]', indent + '[redacted]', 'after']);
+    }
+  }
+  assert.deepEqual(r.logSafeWindow(['-----BEGIN PRIVATE KEY-----', 'payload', '-----END PRIVATE', 'KEY-----', 'visible']),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]', 'visible']);
+});
+
+// web/shares.js: the lines beyond the last `keep` are evicted, carrying only the PEM state into the retained window
+function evicted(r, lines, keep) {
+  const state = r.pemSpans(lines.slice(0, -keep).join('\n'), null, '', true);
+  return r.logSafeWindow(lines.slice(-keep), { pemOpen: state.openLabel, partialMarker: state.partialMarker });
+}
+
+test('PEM markers split at any column across the eviction boundary, LF or CRLF', () => {
+  const r = makeRedactor([]);
+  for (const eol of ['', '\r']) {
+    for (const marker of ['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----']) {
+      for (let i = 1; i < marker.length; i++) {
+        const name = JSON.stringify([marker.slice(0, i), marker.slice(i), eol]);
+        const split = [marker.slice(0, i) + eol, marker.slice(i) + eol];
+        if (marker.includes('BEGIN')) {
+          const out = evicted(r, [...split, 'short payload' + eol, 'short payload' + eol], 3);
+          assert.ok(out.every((line) => line.trim() === '[redacted]'), name + ' ' + JSON.stringify(out));
+        } else {
+          const out = evicted(r, ['-----BEGIN PRIVATE KEY-----' + eol, 'payload' + eol, ...split, 'visible' + eol], 2);
+          assert.deepEqual([out[0].trim(), out[1]], ['[redacted]', 'visible' + eol], name);
+        }
+      }
+    }
+  }
+});
+
+test('an unfinished PEM BEGIN carries bounded state and stops being a marker past the limit', () => {
+  const r = makeRedactor([]);
+  let state = r.pemSpans('before\n-----BEGIN', null, '', true);
+  for (let refresh = 0; refresh < 50; refresh++) {
+    state = r.pemSpans(Array(10).fill('ABC 123').join('\n'), state.openLabel, state.partialMarker, true);
+    assert.ok(state.partialMarker.length <= 100, 'carry grew to ' + state.partialMarker.length);
+  }
+  const options = { pemOpen: state.openLabel, partialMarker: state.partialMarker };
+  assert.deepEqual(options, { pemOpen: null, partialMarker: '' });
+  assert.deepEqual(r.logSafeWindow(['ABC 123', '-----', 'short payload'], options), ['ABC 123', '-----', 'short payload']);
+  assert.deepEqual(r.logSafeWindow(['short payload', '-----END PRIVATE KEY-----', 'visible'], options), ['[redacted]', '[redacted]', 'visible']);
+  // blank, whitespace-only, CRLF and indented continuation lines cannot grow the carry past the marker plus the label limit
+  for (const filler of ['', '   ', '\t', '\r', '  \r', 'RSA   ', '  RSA']) {
+    let carry = r.pemSpans('x\n-----BEGIN', null, '', true);
+    for (let refresh = 0; refresh < 50; refresh++) {
+      carry = r.pemSpans(Array(7).fill(filler).join('\n'), carry.openLabel, carry.partialMarker, true);
+      assert.ok(carry.partialMarker.length <= '-----BEGIN'.length + 64, JSON.stringify(filler) + ' carry ' + carry.partialMarker.length);
+    }
+  }
+  // within the limit an unfinished label still carries
+  const short = r.pemSpans('-----BEGIN RSA\nPRIVATE', null, '', true);
+  assert.deepEqual(r.logSafeWindow([' KEY-----', 'short payload'], { pemOpen: short.openLabel, partialMarker: short.partialMarker }), [' [redacted]', '[redacted]']);
+});
+
+test('a PEM label within the limit carries across eviction like a whole window', () => {
+  const r = makeRedactor([]);
+  const label = 'A'.repeat(60);
+  // an opener completed by the first retained line accepts only its own END
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]']);
+  // a matching END completed by the first retained line closes the block
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label + '-----', 'short payload', '-----END ' + label, '-----', 'visible'], 2),
+    ['[redacted]', 'visible']);
+  // ordinary text after an unfinished candidate stays visible
+  assert.deepEqual(evicted(r, ['-----BEGIN', 'ALPHA BRAVO', 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+// Beyond the label limit a candidate is no PEM marker, so the evicted view must match the whole window.
+function agreesWithWindow(r, lines, keep) {
+  const out = evicted(r, lines, keep);
+  assert.deepEqual(out, r.logSafeWindow(lines).slice(-keep), JSON.stringify(lines));
+  return out;
+}
+const longLabel = 'A'.repeat(70);
+
+test('a long PEM BEGIN completed after eviction does not accept another END', () => {
+  const r = makeRedactor([]);
+  agreesWithWindow(r, ['-----BEGIN ' + longLabel, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4);
+});
+
+test('a long PEM BEGIN candidate does not hide ordinary text after eviction', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN', 'ALPHA BRAVO '.repeat(6), 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+test('a long PEM END split at eviction does not hide the lines after it', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + longLabel + '-----', 'short payload', '-----END ' + longLabel, '-----', 'visible'], 2),
+    ['-----', 'visible']);
+  // spaced, so the generic base64 wrap rule (which joins a run of 40+ with the next line) does not hide the window side
+  const spaced = 'KEY '.repeat(18);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN ' + spaced + '-----', 'short payload', '-----END ' + spaced, '-----', 'visible'], 2),
+    ['-----', 'visible']);
+});
+
 test('Linear PATs are redacted inline and wrapped', () => {
   const r = makeRedactor([]);
   const token = 'lin_api_' + 'a1B2'.repeat(8);
