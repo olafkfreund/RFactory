@@ -46,9 +46,9 @@ spec:
               value: '["192.168.0.0/16","100.64.0.0/10","fd7a:115c:a1e0::/48"]'
             # Guest images (k10 records the digests) and the kernel command line from
             # `nix eval .#packages.x86_64-linux.guest-kubevirt-cmdline` (k10 fills it in).
-            - {name: RF_GUEST_BOOT_IMAGE, value: "docker.io/library/rfactory-guest-boot:k2@sha256:8c3c095e474e9ceec56ca10e8dc60fe608c43acfa09ae63b2fb691082ec3d650"}
-            - {name: RF_GUEST_DISK_IMAGE, value: "docker.io/library/rfactory-guest-disk:k2@sha256:f62c11de36b5e83def913b7db7bf099a476f3cf2a5999dd3dec8d3de93d78241"}
-            - {name: RF_GUEST_CMDLINE, value: "init=/nix/store/yzxzqgg5kyamvhqqwzk324fq6x6m8yzd-nixos-system-desktop-guest-26.11.20260917.e554fab/init console=ttyS0 root=fstab loglevel=4 lsm=landlock,yama,bpf"}
+            - {name: RF_GUEST_BOOT_IMAGE, value: "docker.io/library/rfactory-guest-boot:k2@sha256:0e17d946838b5a0b70b030b57239eb792bc0e99bf36cb36210add5089f641799"}
+            - {name: RF_GUEST_DISK_IMAGE, value: "docker.io/library/rfactory-guest-disk:k2@sha256:c987ad5d821f97b8ba4c576998e52bd089176ecca88c70ae5801bc3838750046"}
+            - {name: RF_GUEST_CMDLINE, value: "init=/nix/store/2spzwkswx5v4s7g98j5si36dd7q7p3yx-nixos-system-desktop-guest-26.11.20260917.e554fab/init console=ttyS0 root=fstab loglevel=4 lsm=landlock,yama,bpf"}
             # k14 test mode only (deploy/k3d/k14-env.sh on): three named keys from the Secret rfverify-runner, never in Git;
             # without it (production) none is set. Named keys only, not envFrom: a Secret must not add any other variable
             # (NODE_OPTIONS, RF_PLATFORM_NAMES...) to the runner (Opus review).
