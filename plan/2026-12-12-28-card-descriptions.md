@@ -88,6 +88,8 @@ Preview validation now checks a fourth text view with line breaks and continuati
 
 The PEM eviction review extends step 1 to `web/shares.js` and its tests. PEM labels allow optional whitespace after BEGIN or END and compare equally across different wraps. When lines leave the 400-line log window, the share carries the unfinished marker fragment alongside the open label so a split opener still hides the payload and a split closer restores visible output.
 
+The bounded-carry review gives PEM labels one definition with a 64-character limit (whitespace included, wrap breaks and their indentation excluded). The whole-window marker and the eviction carry both use it, so a longer candidate is not a marker in either view and the carried fragment stays at most `-----BEGIN` plus 64 characters. Real PEM labels are under 30 characters. The carry also drops the trailing carriage return of a CRLF log's last evicted line.
+
 ## Evidence
 
 - 1 red: `node --test --test-name-pattern='description update rejects a changed preview' web/test/actions.test.js` → 1 failed before production edits. The proposal returned 400 instead of 202.

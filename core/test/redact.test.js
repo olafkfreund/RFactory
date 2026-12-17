@@ -523,7 +523,7 @@ test('PEM markers split at any column across the eviction boundary, LF or CRLF',
   }
 });
 
-test('an unfinished PEM BEGIN carries bounded state and keeps redacting past the limit', () => {
+test('an unfinished PEM BEGIN carries bounded state and stops being a marker past the limit', () => {
   const r = makeRedactor([]);
   let state = r.pemSpans('before\n-----BEGIN', null, '', true);
   for (let refresh = 0; refresh < 50; refresh++) {
@@ -531,9 +531,59 @@ test('an unfinished PEM BEGIN carries bounded state and keeps redacting past the
     assert.ok(state.partialMarker.length <= 100, 'carry grew to ' + state.partialMarker.length);
   }
   const options = { pemOpen: state.openLabel, partialMarker: state.partialMarker };
-  assert.deepEqual(r.logSafeWindow(['ABC 123', '-----', 'short payload'], options), ['[redacted]', '[redacted]', '[redacted]']);
+  assert.deepEqual(options, { pemOpen: null, partialMarker: '' });
+  assert.deepEqual(r.logSafeWindow(['ABC 123', '-----', 'short payload'], options), ['ABC 123', '-----', 'short payload']);
   assert.deepEqual(r.logSafeWindow(['short payload', '-----END PRIVATE KEY-----', 'visible'], options), ['[redacted]', '[redacted]', 'visible']);
+  // blank, whitespace-only, CRLF and indented continuation lines cannot grow the carry past the marker plus the label limit
+  for (const filler of ['', '   ', '\t', '\r', '  \r', 'RSA   ', '  RSA']) {
+    let carry = r.pemSpans('x\n-----BEGIN', null, '', true);
+    for (let refresh = 0; refresh < 50; refresh++) {
+      carry = r.pemSpans(Array(7).fill(filler).join('\n'), carry.openLabel, carry.partialMarker, true);
+      assert.ok(carry.partialMarker.length <= '-----BEGIN'.length + 64, JSON.stringify(filler) + ' carry ' + carry.partialMarker.length);
+    }
+  }
   // within the limit an unfinished label still carries
   const short = r.pemSpans('-----BEGIN RSA\nPRIVATE', null, '', true);
   assert.deepEqual(r.logSafeWindow([' KEY-----', 'short payload'], { pemOpen: short.openLabel, partialMarker: short.partialMarker }), [' [redacted]', '[redacted]']);
+});
+
+test('a PEM label within the limit carries across eviction like a whole window', () => {
+  const r = makeRedactor([]);
+  const label = 'A'.repeat(60);
+  // an opener completed by the first retained line accepts only its own END
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]']);
+  // a matching END completed by the first retained line closes the block
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label + '-----', 'short payload', '-----END ' + label, '-----', 'visible'], 2),
+    ['[redacted]', 'visible']);
+  // ordinary text after an unfinished candidate stays visible
+  assert.deepEqual(evicted(r, ['-----BEGIN', 'ALPHA BRAVO', 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+// Beyond the label limit a candidate is no PEM marker, so the evicted view must match the whole window.
+function agreesWithWindow(r, lines, keep) {
+  const out = evicted(r, lines, keep);
+  assert.deepEqual(out, r.logSafeWindow(lines).slice(-keep), JSON.stringify(lines));
+  return out;
+}
+const longLabel = 'A'.repeat(70);
+
+test('a long PEM BEGIN completed after eviction does not accept another END', () => {
+  const r = makeRedactor([]);
+  agreesWithWindow(r, ['-----BEGIN ' + longLabel, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4);
+});
+
+test('a long PEM BEGIN candidate does not hide ordinary text after eviction', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN', 'ALPHA BRAVO '.repeat(6), 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+test('a long PEM END split at eviction does not hide the lines after it', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + longLabel + '-----', 'short payload', '-----END ' + longLabel, '-----', 'visible'], 2),
+    ['-----', 'visible']);
+  // spaced, so the generic base64 wrap rule (which joins a run of 40+ with the next line) does not hide the window side
+  const spaced = 'KEY '.repeat(18);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN ' + spaced + '-----', 'short payload', '-----END ' + spaced, '-----', 'visible'], 2),
+    ['-----', 'visible']);
 });

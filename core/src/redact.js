@@ -66,13 +66,13 @@ function occurrences(text, pattern) {
   }
   return spans;
 }
-const PEM_MARKER = /-----(BEGIN|END)\s*([A-Z0-9][A-Z0-9\s]*)-----/g;
-// Only an unfinished marker at the end of the evicted text can continue in the retained window. The carried label is
-// bounded; a longer BEGIN candidate is treated as opened with UNKNOWN_LABEL, which any END closes.
+// One bounded label for both views: past PEM_LABEL_MAX a candidate is no marker in the window or in the eviction carry,
+// so the two cannot disagree and the carried partial marker stays bounded. Real PEM labels are under 30 characters.
 const PEM_LABEL_MAX = 64;
-const PEM_SUFFIX = new RegExp(String.raw`-{1,5}$|-----(?:B|BE|BEG|BEGI|E|EN)$|-----(?:BEGIN|END)[A-Z0-9\s]{0,${PEM_LABEL_MAX}}-{0,4}$`);
-const PEM_LONG_BEGIN = new RegExp(String.raw`-----BEGIN[A-Z0-9\s]{${PEM_LABEL_MAX + 1},}-{0,4}$`);
-const UNKNOWN_LABEL = '*';
+const PEM_LABEL = String.raw`[A-Z0-9\s]{0,${PEM_LABEL_MAX}}`;
+const PEM_MARKER = new RegExp(String.raw`-----(BEGIN|END)(?=${PEM_LABEL}-----)\s*([A-Z0-9][A-Z0-9\s]*)-----`, 'g');
+// Only an unfinished marker at the end of the evicted text can continue in the retained window.
+const PEM_SUFFIX = new RegExp(String.raw`-{1,5}$|-----(?:B|BE|BEG|BEGI|E|EN)$|-----(?:BEGIN|END)${PEM_LABEL}-{0,4}$`);
 const INDENTED_BREAK = /\r?\n[^\S\r\n]*/g;
 
 function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = false) {
@@ -107,18 +107,13 @@ function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = fal
       }
     } else if (start < 0) {
       spans.push([0, markerEnd]);
-    } else if (openLabel === UNKNOWN_LABEL || match[2].replace(/\s/g, '') === openLabel.replace(/\s/g, '')) {
+    } else if (match[2].replace(/\s/g, '') === openLabel.replace(/\s/g, '')) {
       spans.push([start, markerEnd]);
       start = -1;
       openLabel = null;
     }
   }
   const tail = joined.slice(consumed).replace(/\r$/, ''); // the last line of a CRLF log keeps its \r: no \n follows it
-  const long = carryPartial && start < 0 ? PEM_LONG_BEGIN.exec(tail) : null;
-  if (long) {
-    start = originalOffset(consumed + long.index);
-    openLabel = UNKNOWN_LABEL;
-  }
   if (start >= 0) spans.push([start, text.length]);
   if (carryPartial) return { spans, openLabel, partialMarker: PEM_SUFFIX.exec(tail)?.[0] ?? '' };
   return { spans, openLabel };
