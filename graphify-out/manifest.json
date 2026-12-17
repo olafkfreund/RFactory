@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "core/src/redact.js": {
-    "mtime": 1797512453.5374205,
-    "seen": 1797512479.9509661,
-    "ast_hash": "93c38c72246fc1785df35fd8a1b5e7f3",
+    "mtime": 1797512681.6286888,
+    "seen": 1797512769.3973918,
+    "ast_hash": "3106d9a5e4474349429a1a91b8845d91",
     "semantic_hash": ""
   },
   "core/src/roles.js": {
@@ -294,9 +294,9 @@
     "semantic_hash": "d61efa4fa37775eea9d2ca89128dfbdd"
   },
   "core/test/redact.test.js": {
-    "mtime": 1797512453.5378127,
-    "seen": 1797512479.9510994,
-    "ast_hash": "431e9194d3c90de52b78b5f34fc2dafb",
+    "mtime": 1797512720.0533319,
+    "seen": 1797512769.397526,
+    "ast_hash": "4e9ac92dfae87fa678afc4a8125af993",
     "semantic_hash": ""
   },
   "core/test/roles.test.js": {
@@ -3852,9 +3852,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-12-2-linear-source.md": {
-    "mtime": 1797512475.3968241,
-    "seen": 1797512479.9522336,
-    "ast_hash": "733aeb4ae250767ced11c2a015cf5bfb",
+    "mtime": 1797512763.743405,
+    "seen": 1797512769.3987362,
+    "ast_hash": "aacde81f04ae1852793685af5fad0c14",
     "semantic_hash": ""
   },
   "spec/2026-12-12-2-linear-source.md": {

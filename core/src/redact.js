@@ -227,38 +227,48 @@ function makeRedactor(secrets) {
     }
   }
 
-  function redactString(input) {
-    const spans = [...linearSpans(input)];
-    // In mixed Linear text, recognize the entire dotted token even if its prefix overlaps; only tokens a key touches.
-    const linear = mergeSpans(spans.map(span => [...span]));
-    let k = 0;
-    if (linear.length) for (const span of jwtSpans(input, true)) { // both in start order: one pass
-      while (k < linear.length && linear[k][1] <= span[0]) k++;
-      if (k < linear.length && linear[k][0] < span[1]) spans.push(span);
-    }
-    for (const span of legacyPemSpans(input)) spans.push(span);
-    for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
-    for (const { value } of pwdSpans(input)) spans.push(value);
-    for (const match of input.matchAll(KEY_VALUE)) {
-      const end = match.index + match[0].length;
-      spans.push([end - match[3].length, end]);
-    }
-    for (const pattern of [...PATTERNS, WRAPPED_GITLAB, /(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g]) {
-      for (const match of input.matchAll(pattern)) spans.push([match.index, match.index + match[0].length]);
-    }
-    const credentialStarts = new Set(spans.map(([start]) => start));
-    for (const match of input.matchAll(BEARER)) {
-      const end = match.index + match[0].length;
-      const body = end - match[1].length;
-      // Keep the scheme when the token itself already has a credential span.
-      spans.push([credentialStarts.has(body) ? body : match.index, end]);
-    }
+  function maskSpans(text, spans) {
     let result = '', cursor = 0;
     for (const [start, end] of mergeSpans(spans)) {
-      result += input.slice(cursor, start) + '[redacted]';
+      result += text.slice(cursor, start) + '[redacted]';
       cursor = end;
     }
-    return result + input.slice(cursor);
+    return result + text.slice(cursor);
+  }
+
+  function redactString(input) {
+    // main's chain, unchanged: its order matters (a later scan sees an earlier replacement).
+    let result = input;
+    const spans = Array.from(pwdSpans(input), ({ value }) => value);
+    if (input.includes('\n')) {
+      for (const match of input.matchAll(WRAPPED_GITLAB)) spans.push([match.index, match.index + match[0].length]);
+    }
+    for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
+      spans.push([match.index, match.index + match[0].length]);
+    }
+    if (spans.length) {
+      // Match all against the original string so an overlap cannot hide part of either credential.
+      for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
+      result = maskSpans(input, spans);
+    } else {
+      for (const secret of values) result = result.split(secret).join('[redacted]');
+    }
+    for (const pattern of PATTERNS) result = result.replace(pattern, '[redacted]');
+    result = maskSpans(result, [...legacyPemSpans(result)]);
+    // bearer first: otherwise "authorization: Bearer <tok>" redacts only the word "Bearer" (plan D7)
+    result = result.replace(BEARER, '[redacted]');
+    result = result.replace(KEY_VALUE, (_, key, separator) => `${key}${separator}[redacted]`);
+    // #2: then Linear keys left in that output, wrapped or not, and any dotted token one touches.
+    // Applied to main's output, this only ever adds masks.
+    const linear = mergeSpans([...linearSpans(result)]);
+    if (!linear.length) return result;
+    const extra = linear.map(span => [...span]);
+    let k = 0;
+    for (const span of jwtSpans(result, true)) { // both in start order: one pass
+      while (k < linear.length && linear[k][1] <= span[0]) k++;
+      if (k < linear.length && linear[k][0] < span[1]) extra.push(span);
+    }
+    return maskSpans(result, extra);
   }
 
   function toModel(value) {

@@ -580,3 +580,12 @@ test('a Linear key never weakens other log-window masking, as on main', () => {
   const secret = 'prefix-lin_api_' + 'g'.repeat(24);
   assert.equal(makeRedactor([secret]).logSafeWindow([' ' + secret, '.secretTail'])[1], '[redacted]');
 });
+
+test('model and log text keep main order: no credential suffix escapes (Codex b252c45e)', () => {
+  assert.equal(makeRedactor([]).toModel('authorization: Bearer abcdefghijklmnop:private-tail'), 'authorization: [redacted]');
+  assert.equal(makeRedactor(['abcdefghijklmnoX']).logSafe('Bearer abcdefghijklmnoXBearer secondCredentialValue'),
+    'Bearer [redacted][redacted]');
+  const end = '-----END PRIVATE KEY-----';
+  const out = makeRedactor([end + 'abcdefgh']).toModel(`-----BEGIN PRIVATE KEY-----\n${end}abcdefgh\nsensitive\n${end}`);
+  assert.ok(!out.includes('sensitive'), out);
+});
