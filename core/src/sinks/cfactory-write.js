@@ -104,7 +104,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
-    async apply(action, args, before, checkBeforeSend, creation) {
+    async apply(action, args, before, checkBeforeSend, checkBinding, creation) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
       const descriptionWrite = Object.hasOwn(args, 'description');
       const deadline = Date.now() + timeoutMs;
@@ -130,10 +130,13 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
               }
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             }
+            // The binding check runs after the slower description checks, so nothing awaits between it and the send.
+            if (checkBinding && (!await checkBinding() || Date.now() >= deadline)) return { outcome: 'refused' };
             if (checkBeforeSend) {
               const grant = checkBeforeSend();
               if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
             }
+            if (checkBinding && (expired || Date.now() >= deadline)) return { outcome: 'refused' };
             sent = true;
             return c.callTool({ name: TOOLS[action], arguments: args });
           }),
@@ -141,7 +144,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         ]);
       } catch {
         reset();
-        return sent ? uncertain : { outcome: 'failed', detail: 'Nothing was sent.', card: null };
+        return sent ? uncertain : { outcome: checkBinding ? 'refused' : 'failed', detail: 'Nothing was sent.', card: null };
       } finally {
         clearTimeout(timer);
       }

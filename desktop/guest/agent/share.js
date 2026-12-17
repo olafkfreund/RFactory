@@ -2,6 +2,7 @@
 
 const { randomBytes } = require('node:crypto');
 const { viewerRoute, URL_BOARD, ORIGIN } = require('./viewer/route');
+const { validViewData } = require('../../runner/protocol');
 
 const nonce = () => randomBytes(16).toString('hex');
 const titleFor = (value) => `RFactory share ${value}`;
@@ -105,12 +106,17 @@ function createShare({ context, callPage, callNonce, clickShare, stopShare, send
   async function start({ share_id, url, hosts, nonce: viewNonce, view, data }, openOnly = false) {
     if (stopping) await stopping;
     if (active) throw new Error('share already active');
-    if (openOnly && (!['board', 'log'].includes(view) || url !== URL_BOARD || viewNonce !== callNonce || closed.has(share_id))) throw new Error('invalid view');
+    if (openOnly && (!['board', 'log', 'card'].includes(view) || url !== URL_BOARD || viewNonce !== callNonce || closed.has(share_id) || !validViewData(view, data))) {
+      throw new Error('invalid view');
+    }
     const parsed = new URL(url);
     if (!['http:', 'https:'].includes(parsed.protocol) || !Array.isArray(hosts) || !hosts.includes(parsed.origin)) throw new Error('share origin not granted');
     const page = await context.newPage();
     page.__rfShare = true;
-    const share = { id: share_id, page, url: parsed.href, origin: parsed.origin, title, targetId: null, view: openOnly ? view : null };
+    const card = openOnly && view === 'card'
+      ? Object.freeze({ project: data.project, repository_id: data.repository_id, key: data.card.key })
+      : null;
+    const share = { id: share_id, page, url: parsed.href, origin: parsed.origin, title, targetId: null, view: openOnly ? view : null, card };
     // settled by the capture guard's check of this share's capture (accepted or not); start() reports only an accepted one
     share.verdict = new Promise((resolve) => { share.settle = resolve; });
     active = share;
@@ -220,7 +226,12 @@ function createShare({ context, callPage, callNonce, clickShare, stopShare, send
       }
     },
     updateView: async ({ share_id, view, data, stale = false }) => {
-      if (!active?.view || active.id !== share_id || (view && view !== active.view)) throw new Error('view not open');
+      if (!active?.view || active.id !== share_id || (view !== undefined && view !== active.view)) throw new Error('view not open');
+      if (active.view === 'card' && view !== 'card') throw new Error('invalid view');
+      if (!validViewData(active.view, data)) throw new Error('invalid view');
+      if (active.card && (data.project !== active.card.project || data.repository_id !== active.card.repository_id || data.card.key !== active.card.key)) {
+        throw new Error('card target mismatch');
+      }
       await active.page.evaluate(([frame, kind, isStale]) => window.rfBoard.render(frame, { view: kind, stale: isStale }), [data, active.view, stale === true]);
     },
     // idempotent per share id (review P1): a view that never opened, or already ended (a target change), is closed;

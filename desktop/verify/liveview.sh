@@ -6,7 +6,7 @@
 #   web page       GET /desktop.html?desktop_id=<id> (noVNC, view-only; needs web/public/vendor/novnc)
 #   runner         create, destroy, list, action {desktop_id,message: desktop_screenshot}, and GET /vnc/<id> with Upgrade: rfactory-vnc (mTLS)
 # liveview-second-viewer-409: two viewers straight at the runner's /vnc/<id>: the second gets 409, and after the first leaves a new one is let in
-# again (x11vnc redials). Env: VERIFY_CERT VERIFY_KEY VERIFY_CA, VERIFY_SERVER_URL (http://host:port, no path), VERIFY_MEMBER_COOKIE (a member of verify-scope,
+# again (x11vnc redials). Env: VERIFY_CERT VERIFY_KEY VERIFY_CA, VERIFY_SERVER_URL (loopback origin, no path), VERIFY_MEMBER_COOKIE (a member of verify-scope,
 # session cookie name=value), VERIFY_NONMEMBER_COOKIE (a signed-in user who is not a member), VERIFY_OTHER_SCOPE (a scope other than
 # verify-scope; its desktop must be refused to the member), VERIFY_CHROME (a Chrome binary on this host).
 # liveview-revoke-5s: roles live in the pod's environment, so the member is removed from RFACTORY_ALLOWED_EMAILS and the web pod is recreated
@@ -28,8 +28,10 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(require_loopback_origin "$VERIFY_SERVER_URL") || die "VERIFY_SERVER_URL requires a loopback origin"
 need_kube; need_cmds jq node sha256sum curl getent timeout
-need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_SERVER_URL VERIFY_MEMBER_COOKIE VERIFY_NONMEMBER_COOKIE VERIFY_OTHER_SCOPE VERIFY_CHROME \
+need_env VERIFY_CERT VERIFY_KEY VERIFY_CA VERIFY_MEMBER_COOKIE VERIFY_NONMEMBER_COOKIE VERIFY_OTHER_SCOPE VERIFY_CHROME \
   VERIFY_APPROVER_COOKIE VERIFY_MEMBER_EMAIL VERIFY_ALLOWED_EMAILS VERIFY_POD_USER VERIFY_FIXTURE_URL VERIFY_FIXTURE_CTL
 POD_SH=${VERIFY_POD_SH:-$ROOT/deploy/pod.sh}
 # the revoke step rebuilds the pod from this checkout: refuse now, before anything is created, rather than leave the pod down at the end

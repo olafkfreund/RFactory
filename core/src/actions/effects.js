@@ -23,6 +23,11 @@ function descriptionDestination(args, card, target) {
   return `The description is included. ${opener} can open an issue with it${destination} ${sync}`;
 }
 
+function cardWriteNeedsElevation(action, args, effects) {
+  return WRITES.has(action) && (action === 'create_card' || Object.hasOwn(args, 'tier') ||
+    Object.hasOwn(args, 'status') || effects.stages.includes('code'));
+}
+
 function deriveEffects(action, args, cardBefore, creationTarget) {
   const tier = args.tier || cardBefore?.tier;
   const status = args.status || cardBefore?.status;
@@ -30,10 +35,14 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     ? ['plan', 'code', 'test'].find((name) => stateOf(cardBefore, name) !== 'done')
     : stageFor(tier));
   const startsWork = WRITES.has(action)
-    ? status === 'ready' && !!tier && !['dispatched', 'done'].includes(stateOf(cardBefore, stage))
+    ? status === 'ready' && !!tier && !['dispatched', 'stopping', 'done'].includes(stateOf(cardBefore, stage))
     : !!stage && stateOf(cardBefore, stage) !== 'done';
   const stages = action === 'run_card' ? ['plan', 'code', 'test'].filter((name) => stateOf(cardBefore, name) !== 'done') : startsWork ? [stage] : [];
   const github = WRITES.has(action);
+  // After the new plan succeeds, only the test stage can still block queued code.
+  const resumesBuild = github && startsWork && stage === 'plan' && stateOf(cardBefore, 'code') === 'queued' &&
+    !['stopping', 'stopped', 'failed'].includes(stateOf(cardBefore, 'test'));
+  if (resumesBuild) stages.push('code');
   const key = args.card_key || '';
   const title = args.title || cardBefore?.title || '';
   const label = `${key ? `${key}, ` : ''}'${title}'`;
@@ -45,11 +54,11 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     ? `This starts ${stages.map((name) => ({ plan: 'planning', code: 'a build', test: 'tests' })[name]).join(', then ')}.`
     : `This starts ${stage === 'plan' ? 'planning' : stage === 'test' ? 'testing' : 'a build'} in ${SERVICE[stage]}.` : '';
   const issue = Object.hasOwn(args, 'description') ? descriptionDestination(args, cardBefore, creationTarget) : github ? `${action === 'create_card' ? 'This opens or updates' : 'This updates'} its GitHub issue.` : '';
-  return { startsWork, stages, github, text: [`${verb} ${label}${movement}.`, work, issue].filter(Boolean).join(' ') };
+  return { startsWork, stages, github, text: [`${verb} ${label}${movement}.`, work, resumesBuild && 'A build follows successful planning.', issue].filter(Boolean).join(' ') };
 }
 
 function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };

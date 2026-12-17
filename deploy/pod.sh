@@ -105,6 +105,10 @@ up() {
       note+=(-v rfactory-actions:/var/lib/rfactory/actions:U)
     fi
   fi
+  if [ -n "${RFACTORY_AGREED_ITEMS:-}" ]; then
+    case $RFACTORY_AGREED_ITEMS in on | off) ;; *) echo "RFACTORY_AGREED_ITEMS must be on or off" >&2; exit 2 ;; esac
+    note+=(-e RFACTORY_AGREED_ITEMS="$RFACTORY_AGREED_ITEMS")
+  fi
   desktop=()
   if [ -n "${RFACTORY_DESKTOP:-}" ]; then
     [ "$RFACTORY_DESKTOP" = 1 ] || { echo "RFACTORY_DESKTOP must be 1 or unset" >&2; exit 2; }

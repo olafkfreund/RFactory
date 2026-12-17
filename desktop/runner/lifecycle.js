@@ -213,8 +213,10 @@ function createLifecycle(config, deps) {
     if (r.ok) sharing(id, false); // a stop that did not land keeps the control-channel rule armed
     return r.ok ? r : { ...r, error: r.error && r.error !== 'timeout' ? r.error : 'share-stop-failed' };
   }
-  function viewOpen(id, { share_id, nonce, view, data }) { return toGuest(id, { type: 'view-open', share_id, nonce, view, data }); }
-  function viewData(id, { share_id, data, stale }) { return toGuest(id, { type: 'view-data', share_id, data, ...(stale === undefined ? {} : { stale }) }); }
+  function viewOpen(id, { share_id, nonce, view, data }, timeoutMs) { return toGuest(id, { type: 'view-open', share_id, nonce, view, data }, timeoutMs); }
+  function viewData(id, { share_id, view, data, stale }) {
+    return toGuest(id, { type: 'view-data', share_id, ...(view === undefined ? {} : { view }), data, ...(stale === undefined ? {} : { stale }) });
+  }
   function viewClose(id, { share_id }) { return toGuest(id, { type: 'view-close', share_id }, 5000); }
   // Verify hooks (deviation 22), reachable only when the runner is configured with verifyHooks.
   function verifyHook(id, hook) {

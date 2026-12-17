@@ -257,7 +257,7 @@ test('description writes confirm exact card, issue and full visible body', async
     ['update_card', { ...updateArgs, acceptance_criteria: [] }, { ...card, tier: null, acceptance_criteria: ['Old'] }, { ...linked, description: generated }],
   ]) {
     const f = setup(t, reply(saved), listDescriptions);
-    assert.equal((await f.writer.apply(action, args, prior, undefined, verifiedCreation)).outcome, 'done');
+    assert.equal((await f.writer.apply(action, args, prior, undefined, undefined, verifiedCreation)).outcome, 'done');
     assert.deepEqual(f.calls, [{ name: 'cfactory_' + action, arguments: args }]);
   }
 });
@@ -273,7 +273,7 @@ test('missing or mismatched description confirmations are uncertain after one se
       .map(value => ['create_card', { ...createArgs, status: 'ready', acceptance_criteria: ['First', 'Second'] }, null, { ...linked, description: value }]),
   ]) {
     const f = setup(t, reply(saved), listDescriptions);
-    const result = await f.writer.apply(action, args, prior, undefined, verifiedCreation);
+    const result = await f.writer.apply(action, args, prior, undefined, undefined, verifiedCreation);
     assert.equal(result.outcome, 'uncertain');
     assert.match(result.detail, /description save is unconfirmed.*card and any linked issue/);
     assert.equal(f.calls.length, 1);
@@ -308,7 +308,7 @@ test('description write reports typed refusals, card-only persistence and ambigu
     [() => { throw Error('lost response'); }, 'uncertain', undefined, /description save is unconfirmed/],
   ]) {
     const f = setup(t, response, listDescriptions);
-    const result = await f.writer.apply('update_card', updateArgs, before, undefined, verifiedCreation);
+    const result = await f.writer.apply('update_card', updateArgs, before, undefined, undefined, verifiedCreation);
     assert.equal(result.outcome, outcome);
     assert.equal(result.reason, reason);
     assert.match(result.detail, message);
@@ -330,7 +330,7 @@ test('discovery crossing the original deadline refuses before the timer fires', 
 
 test('re-review: an otherwise exact issue-creating reply from another project is uncertain', async t => {
   const f = setup(t, reply({ ...linked, issue_ref: 'foreign/repo#5', description: generated }), listDescriptions);
-  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined, verifiedCreation);
+  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined, undefined, verifiedCreation);
   assert.equal(result.outcome, 'uncertain');
   assert.equal(f.calls.length, 1);
 });
@@ -338,7 +338,7 @@ test('re-review: an otherwise exact issue-creating reply from another project is
 test('re-review: issue creation destination is checked after discovery, before sending', async t => {
   let discovered = false;
   const f = setup(t, reply(local), async () => { discovered = true; return listDescriptions(); });
-  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined,
+  const result = await f.writer.apply('create_card', { ...createArgs, status: 'ready' }, null, undefined, undefined,
     { target: creationTarget, verify: async () => { assert.ok(discovered); return false; } });
   assert.equal(f.calls.length, 0);
   assert.equal(result.outcome, 'refused');
@@ -348,4 +348,29 @@ test('normalised description: the writer key registered on the shared redactor i
   const { redactor } = setup(t);
   const { previewableText } = require('../src/actions/allowlist.js');
   assert.equal(previewableText(KEY.split('').join(' '), redactor), false);
+});
+
+
+test('a failed post-connect binding read is a confirmed pre-send refusal', async t => {
+  const s = setup(t);
+  const result = await s.writer.apply('create_card', { title: 'Title', status: 'backlog' }, null,
+    () => ({ ok: true }), async () => { throw new Error('binding unavailable'); });
+  assert.equal(result.outcome, 'refused');
+  assert.deepEqual(s.calls, []);
+});
+
+test('merge: an issue-creating description write needs both the binding and the creation target', async t => {
+  const args = { ...createArgs, status: 'ready' };
+  for (const [binding, verified, outcome, reason] of [
+    [false, true, 'refused', undefined],
+    [true, false, 'refused', 'destination-changed'],
+    [true, true, 'done', undefined],
+  ]) {
+    const f = setup(t, reply({ ...linked, description: generated }), listDescriptions);
+    const result = await f.writer.apply('create_card', args, null, () => ({ ok: true }), async () => binding,
+      { target: creationTarget, verify: async () => verified });
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.reason, reason);
+    assert.equal(f.calls.length, outcome === 'done' ? 1 : 0);
+  }
 });
