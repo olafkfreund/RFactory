@@ -53,7 +53,7 @@ The lead ends the test call, confirms the desktop was released, restores the pre
 
 ## Deviations
 
-None.
+- D1 (2026-12-17, owner-approved option A): step 1 runs on the production deployment (`k3d-factory`, web `factory/rfactory`, runner `rfactory-desktops`), not an isolated test deployment. `RFACTORY_STARTUP_TIMING=1` is on for web (factory-gitops env) and runner (ArgoCD app pointed at an RFactory ops branch that only adds the env) for one capture window, then both are reverted. Five cached samples into the owner's open-access test Meet, project 5d78d4b9, listen `auto`, started by an approver `POST /api/call` from inside the web pod instead of the project page. No disposable node exists, so the uncached cohort is not measured; step 3 records that the cache decision is incomplete.
 
 ## Evidence
 
