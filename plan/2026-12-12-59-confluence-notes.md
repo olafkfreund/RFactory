@@ -141,6 +141,11 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 - 5 red: `node --test --test-name-pattern="notes repository publication" web/test/app.test.js` → eligible view lacked the Confluence control.
 - 5: `node --test web/test/app.test.js web/test/server.test.js core/test/readme.test.js` → 136 passed.
 
+- Diff review fixes, lead reruns (red = the previous commit's sources with the new tests):
+  - 0c37997 (recovery status, verified link, one journal pass): changed suites 3 failed, then 85 passed; both full suites 1148 passed, 0 failed, 2 skipped.
+  - febc15c (recovery denied when the notes row is pruned; committed as WIP on 2026-12-12, verified 2026-12-17): 2 failed on 0c37997's sources, then 48 passed; both full suites 1150 passed, 0 failed, 2 skipped.
+- Not checked: any live Confluence call (step 1 blocked); the daily prune end to end (the new tests set up the pruned-row state directly).
+
 ## Review triage
 
 - Codex plan review, seven findings addressed in the draft.
@@ -151,3 +156,9 @@ Turn off the Confluence switch to stop new publications and remove the credentia
 - P2 Credential negatives: steps 2 and 4 specify file, startup and provider failure controls.
 - P2 Token scopes: step 1 records scope selection separately from account authority.
 - P2 Standalone fixture check: step 1 runs before the sink and states which work is blocked without tenant captures.
+
+Lead triage of the diff reviews:
+
+- Codex diff reviews: journal durability at day rollover, credential isolation, refusal handling, restart recovery for uncertain operations => fixed in f4ba88b; recovery status after a transient 403, verified-link persistence, one-pass meeting resolution => fixed in 0c37997; recovery when the notes row is pruned (4fa1fc67, P2) => fixed in febc15c.
+- agy re-review (plan mode): READY.
+- Codex re-review 87814e56 of febc15c (team-59, managed by a Fable agent): no P1/P2.
