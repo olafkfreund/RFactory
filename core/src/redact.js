@@ -81,12 +81,14 @@ const PEM_MARKER = new RegExp(String.raw`-----(BEGIN|END)(?=${PEM_LABEL}-----)\s
 const PEM_SUFFIX = new RegExp(String.raw`-{1,5}$|-----(?:B|BE|BEG|BEGI|E|EN)$|-----(?:BEGIN|END)${PEM_LABEL}-{0,4}$`);
 const INDENTED_BREAK = /\r?\n[^\S\r\n]*/g;
 
-function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = false) {
+// exact (#128): the carry is already joined, so a \r at its end is no line ending, as in the whole window.
+function pemScan(text, openLabel, partialMarker, exact) {
   const breaks = [];
   let removed = 0;
   const prefix = partialMarker ? partialMarker + '\n' : '';
-  const joined = (prefix + text).replace(INDENTED_BREAK, (gap, offset) => {
-    const at = offset - removed;
+  const held = exact ? partialMarker.length : 0;
+  const joined = prefix.slice(0, held) + (prefix + text).slice(held).replace(INDENTED_BREAK, (gap, offset) => {
+    const at = held + offset - removed;
     removed += gap.length;
     breaks.push({ at, removed });
     return '';
@@ -119,10 +121,19 @@ function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = fal
       openLabel = null;
     }
   }
-  const tail = joined.slice(consumed).replace(/\r$/, ''); // the last line of a CRLF log keeps its \r: no \n follows it
+  // the last line of a CRLF log keeps its \r: no \n follows it. exact drops only that boundary \r.
+  const tail = exact && !text.endsWith('\r') ? joined.slice(consumed) : joined.slice(consumed).replace(/\r$/, '');
   if (start >= 0) spans.push([start, text.length]);
-  if (carryPartial) return { spans, openLabel, partialMarker: PEM_SUFFIX.exec(tail)?.[0] ?? '' };
-  return { spans, openLabel };
+  return { spans, openLabel, partialMarker: PEM_SUFFIX.exec(tail)?.[0] ?? '' };
+}
+
+// #128: the evicted view masks the union of two carries, so it never masks less than the eager carry did alone:
+// the eager one (openLabel, partialMarker) and the exact one (`exact`, which starts from the eager state).
+function pemSpans(text, openLabel = null, partialMarker = '', carryPartial = false, exact) {
+  const eager = pemScan(text, openLabel, partialMarker, false);
+  if (!carryPartial && !exact) return { spans: eager.spans, openLabel: eager.openLabel };
+  const fixed = pemScan(text, exact ? exact.openLabel : openLabel, exact ? exact.partialMarker : partialMarker, true);
+  return { ...eager, spans: [...eager.spans, ...fixed.spans], exact: { openLabel: fixed.openLabel, partialMarker: fixed.partialMarker } };
 }
 
 const LEGACY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
@@ -350,7 +361,7 @@ function makeRedactor(secrets) {
       at += lines[i].length + 1;
     }
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
-    const pem = pemSpans(value, options.pemOpen ?? null, options.partialMarker).spans;
+    const pem = pemSpans(value, options.pemOpen ?? null, options.partialMarker, false, options.pemExact).spans;
     const linear = mergeSpans([...linearSpans(value)]);
     const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
