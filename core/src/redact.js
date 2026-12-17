@@ -422,10 +422,10 @@ function makeRedactor(secrets) {
         bearerRun = end;
         if (end - at >= 16 && crosses(found.index, end)) addJoined(found.index, end);
       }
-      // JWT and authorization scanners may only combine fragments on the same side of a complete PAT.
+      // JWT and authorization scanners join across a complete Linear key, as on main: never mask less than main.
       let from = 0;
       let nextJoin = 0;
-      for (const stop of [...patBoundaries, joined.length]) {
+      for (const stop of [joined.length]) {
         const firstJoin = nextJoin;
         while (nextJoin < joinPoints.length && joinPoints[nextJoin] < stop) nextJoin++;
         if (nextJoin > firstJoin) {

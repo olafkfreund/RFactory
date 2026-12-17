@@ -513,10 +513,11 @@ for (const [name, credential] of Object.entries({
 });
 
 for (const [lead, diagnostic] of [['', 'api.linear.app timed out'], ['context '.repeat(5) + 'Authorization: ', 'ERROR']]) {
-  test('joined log scans preserve the diagnostic after a completed Linear key: ' + diagnostic, () => {
+  test('joined log scans mask a wrapped Linear key and later credentials: ' + diagnostic, () => {
     const lines = [lead + 'lin_', 'api_' + 'a'.repeat(40), diagnostic, 'password=fixture'];
-    assert.deepEqual(makeRedactor([]).logSafeWindow(lines),
-      [lead + '[redacted]', '[redacted]', diagnostic, 'password=[redacted]']);
+    const out = makeRedactor([]).logSafeWindow(lines);
+    assert.deepEqual([out[0], out[1], out[3]], [lead + '[redacted]', '[redacted]', 'password=[redacted]']);
+    assert.ok(!out.join('\n').includes('a'.repeat(12))); // the line after may be masked too, as on main
   });
 }
 
@@ -563,4 +564,11 @@ test('a wrapped Bearer suffix after a Linear-shaped prefix stays masked', () => 
   assert.deepEqual(logSafeWindow(['Bearer ' + key, '.synthetic-tail']), ['[redacted]', '[redacted]']);
   assert.deepEqual(logSafeWindow(['Bearer', key, '.synthetic-tail']).slice(1), ['[redacted]', '[redacted]']);
   assert.deepEqual(logSafeWindow(['Bearer ' + key, 'xyz.synthetic-tail']), ['[redacted]', '[redacted]']);
+});
+
+test('joined credential scans cross a complete Linear key, as on main', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['password=prefix' + key, 'SecretTail'])[1], '[redacted]');
+  assert.deepEqual(logSafeWindow([key, '.part.signature'])[1], '[redacted]');
 });
