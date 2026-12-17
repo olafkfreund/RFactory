@@ -114,6 +114,7 @@ Revert the commit. The script goes back to not checking the switch; nothing in t
 - 2: `shellcheck deploy/k8s/bootstrap-secrets.sh deploy/k8s/bootstrap-secrets.test.sh` → no output, exit 0
 - O1: `bash deploy/k8s/bootstrap-secrets.test.sh` → `bootstrap-secrets tests passed` (six `refused` cases for #131)
 - O2: `bash deploy/k8s/bootstrap-secrets.test.sh` → `bootstrap-secrets tests passed` (`FAKE_AGREED_ITEMS=off` with `false`, `FAKE_AGREED_ITEMS=on` with `true`, both `run --dry-run`)
+- Lead rerun 2026-12-17: red (HEAD script, new tests) `expected refusal: ` exit 1; green `bootstrap-secrets tests passed`; shellcheck clean.
 
 ## Review triage
 
@@ -122,5 +123,3 @@ Revert the commit. The script goes back to not checking the switch; nothing in t
 - codex r1 F2 [blocker] command substitution strips a trailing newline, so a Deployment value `on\n` passes here but fails in scope.js => rejected: `env_of` reads all seven switches this way, so this is not specific to #131; changing it is outside this plan and needs its own issue
 - agy-diff r1: 1 finding
 - agy-diff r1 F1 an explicit `"agreed_items_enabled":false` is not exercised, only an absent key => fixed (deploy/k8s/bootstrap-secrets.test.sh)
-
-- Lead rerun 2026-12-17: red (HEAD script, new tests) `expected refusal: ` exit 1; green `bootstrap-secrets tests passed`; shellcheck clean.
