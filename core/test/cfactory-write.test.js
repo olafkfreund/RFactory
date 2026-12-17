@@ -229,3 +229,11 @@ test('an investigation write is never sent when the connection arrives after its
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(s.calls.length, 0);
 });
+
+test('a failed post-connect binding read is a confirmed pre-send refusal', async t => {
+  const s = setup(t);
+  const result = await s.writer.apply('create_card', { title: 'Title', status: 'backlog' }, null,
+    () => ({ ok: true }), async () => { throw new Error('binding unavailable'); });
+  assert.equal(result.outcome, 'refused');
+  assert.deepEqual(s.calls, []);
+});

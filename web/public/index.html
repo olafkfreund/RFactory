@@ -72,6 +72,7 @@
         <select id="call-project"></select>
       </div>
       <p id="project-info" class="fine" role="status" aria-live="polite"></p>
+      <p id="call-readiness" class="status-line" role="status" aria-live="polite" aria-atomic="true" hidden></p>
       <p id="call-busy" class="status-line" role="status" aria-live="polite"></p>
     </div>
     <div class="call-form">
@@ -81,6 +82,7 @@
       <button id="call-join" class="btn" type="button">Join</button>
       <button id="call-leave" class="btn" type="button" disabled>Leave</button>
     </div>
+    <a id="project-board-link" href="#project-board" hidden>Go to project board</a>
     <p id="call-mic" class="fine"></p>
     <p id="call-voice" class="fine"></p>
     <p id="call-hearing" class="fine" role="status" aria-live="polite"></p>
@@ -135,6 +137,7 @@
     <ul id="notes-list"></ul>
   </section>
 
+  <p id="share-progress" class="status-line" role="status" aria-live="polite" aria-atomic="true" hidden></p>
   <section id="share" class="panel" hidden>
     <h2 class="panel-title">Share</h2>
     <p id="share-status" class="status-line" role="status" aria-live="polite"></p>
@@ -152,7 +155,7 @@
     <ul id="actions-history"></ul>
   </section>
 
-  <div class="board">
+  <div class="board" id="project-board" tabindex="-1">
     <section id="blocked" class="col col--blocked"><h2 class="panel-title">Blocked</h2><ul></ul></section>
     <section id="in_progress" class="col col--in_progress"><h2 class="panel-title">In progress</h2><ul></ul></section>
     <section id="left" class="col col--left"><h2 class="panel-title">Left</h2><ul></ul></section>

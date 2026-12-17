@@ -1,7 +1,6 @@
 {
   "0": "verify lib.sh",
-  "20": "test server.test.js",
-  "42": "verify verify.test.js",
+  "14": "runner runner.test.js",
   "47": "verify net.sh",
   "48": "verify profiles.sh",
   "51": "spike hello-call.test.js",
@@ -17,6 +16,7 @@
   "106": "verify lifecycle.sh",
   "110": "k3d gate.sh",
   "123": "verify e2e.sh",
+  "125": "k3d k11.sh",
   "126": "k3d mk-tls.sh",
   "128": "verify liveview.sh",
   "142": "verify share.sh",

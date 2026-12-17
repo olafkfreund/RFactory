@@ -70,9 +70,9 @@ function createAgentEndpoint({ agents, tools, log = (line) => console.error(line
     req.headers.accept = accept.toLowerCase();
 
     const mcp = new Server({ name: 'rfactory-agents', version: '1' }, { capabilities: { tools: {} } });
-    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools.list() }));
+    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools.list(agent) }));
     mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-      const known = tools.list().some((item) => item.name === params.name) ? params.name : 'unknown';
+      const known = tools.list(agent).some((item) => item.name === params.name) ? params.name : 'unknown';
       let tool = known;
       let project = '-';
       let code = 'ok';

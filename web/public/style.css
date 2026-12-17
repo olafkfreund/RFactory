@@ -113,3 +113,5 @@ a.card-title:hover { text-decoration: underline; text-decoration-color: var(--c,
 .footer { max-width: 78rem; margin: 0 auto; padding: 0 1.6rem 1.5rem; color: var(--muted); font: 500 .75rem var(--font-mono); }
 
 .meeting-recap-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }
+
+#project-board:focus { outline: 2px solid currentColor; }

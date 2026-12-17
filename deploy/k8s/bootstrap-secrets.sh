@@ -99,7 +99,7 @@ try:
         if agent.get('key_file') != f'/run/rfactory/keys/agent-{name}':
             raise ValueError('invalid agent key_file')
         projects = agent.get('projects')
-        if agent.get('scope') != 'read' or not isinstance(projects, list) or not projects or \
+        if agent.get('scope') not in ('read', 'write') or not isinstance(projects, list) or not projects or \
                 any(not isinstance(p, str) or p not in allowed for p in projects) or len(set(projects)) != len(projects):
             raise ValueError('invalid agent scope or projects')
         agent_names.append(name)

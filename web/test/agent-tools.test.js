@@ -278,3 +278,31 @@ test('grant status hides other-user grant details', async () => {
   assert.deepEqual(await result(tools, 'grant_status'), { grant: { scope: 'tests', expires_at: clock.now() } });
   assert.deepEqual((await result(tools, 'record', { project: 'repo:1' })).lines, []);
 });
+
+test('proposal checks both project allowlists and call state before submission', async () => {
+  const call = { running: true, generation: 1, project: { id: 'repo:1' } };
+  const slot = { starting: false };
+  const submissions = [];
+  const actions = { submitAgent(...args) { submissions.push(args); } };
+  const { tools, reads, seen } = setup({ actions, call, slot });
+  const writer = { ...agent, scope: 'write' };
+  const propose = (args, principal = writer) => tools.call(principal, 'propose_action', args);
+  const proposal = { action: 'create_card', args: { title: 'Create' } };
+  assert.deepEqual(await propose(proposal, agent), { tool: 'unknown', project: '-', error: 'bad-request' });
+  const unavailable = { tool: 'propose_action', project: '-', error: 'action-unavailable' };
+  call.running = false;
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.running = true;
+  slot.starting = true;
+  assert.deepEqual(await propose(proposal), unavailable);
+  slot.starting = false;
+  call.project = null;
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.project = { id: 'repo:2' };
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.project.id = 'repo:1';
+  reads.allowed.delete('repo:1');
+  assert.deepEqual(await propose(proposal), unavailable);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(submissions, []);
+});
