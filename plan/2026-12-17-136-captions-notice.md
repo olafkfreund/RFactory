@@ -114,3 +114,5 @@ None yet.
 - codex r1 F2 [blocker] the O1 test always writes the notice first and would pass with the race intact => fixed (step 1 cases b and c, and the check that the test ran)
 - codex r1 F3 rollback restores a digest the import may have removed => fixed (Rollback rebuilds from the reverted main and pins that digest)
 - codex r1 F4 step 2's tier text said live check, but the step runs the suite => fixed (tiers 2 text)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 [blocker] O1 unverified: the reviewer's Chromium launches failed with EROFS creating /tmp/playwright-artifacts-* in its read-only sandbox (94 pass, 5 fail, all five browser launches) => rejected: reviewer environment, not the code; the manager's run with RFACTORY_REQUIRE_BROWSER=1 passed 99/99 with 0 skipped (Evidence 2), and the new tests fail without the fix (Evidence 1 red)
