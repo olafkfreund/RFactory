@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const { createHearing, SELF_NAMES } = require('../core/src/call/hearing.js');
 const { resolveListen, projectProviders, CLAUDE } = require('../core/src/scope.js');
 const { checkClaudeModel } = require('../core/src/brains/destination.js');
+const { containsSpokenCredential } = require('../core/src/redact.js');
 const { platformOf } = require('./vm-call.js');
 const { toWhisperLanguage } = require('../core/src/stt-languages.js');
 const { toSpeech } = require('@rfactory/core/src/call/speech.js');
@@ -30,6 +31,7 @@ const usd = (n) => Math.round(n * 1e6) / 1e6;
 const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
+const CREDENTIAL_REFUSED = 'That request seems to contain a credential, so I did not pass it on. Please ask again without it.';
 const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
@@ -734,7 +736,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   function addressed(c, item) {
     if (c.stopping) return;
-    if (item.kind === 'watch') {
+    // #132: a credential split by line breaks or spaces passes toModel, so the request is refused and its text dropped
+    // The card keys are rebuilt from the heard words, so they are checked too.
+    const refused = [item.text, item.key, item.target?.card_key].some(value => typeof value === 'string' && containsSpokenCredential(value, redactor));
+    if (item.kind === 'watch' && !refused) {
       requestWatch(c, item);
       return;
     }
@@ -742,7 +747,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       c.watchClosed = true;
       retireWatch(c, c.watch);
     }
-    const question = { ...item, id: redactor.toModel(item.id), text: redactor.toModel(item.text), speaker: redactor.toModel(item.speaker) };
+    // A label is a short string or a number: anything else, and one that holds a credential, is dropped whole.
+    const label = value => (typeof value === 'string' || typeof value === 'number'
+      ? String(value).length > 256 || containsSpokenCredential(String(value), redactor) : value && typeof value === 'object')
+      ? '[redacted]' : redactor.toModel(value);
+    const question = { ...item, id: label(item.id), text: refused ? '[redacted]' : redactor.toModel(item.text), speaker: label(item.speaker) };
+    if (refused) delete question.providerRequest;
     question.desktop = !!desktop && !['share', 'share-clarify', 'investigate', 'note', 'notes', 'next'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
     if (question.desktop) question.kind = 'action';
     // no write path here: 1b behaviour
@@ -755,6 +765,13 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     }
     question.batch = c.batch;
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });
+    if (refused && question.kind !== 'leave') { // leave is still obeyed: its text is not used
+      if (c.refusing) return; // one spoken refusal at a time, however many refused requests arrive
+      c.refusing = true;
+      emit({ type: 'answer', text: CREDENTIAL_REFUSED });
+      void queueSpeech(c, CREDENTIAL_REFUSED).catch(() => {}).finally(() => { c.refusing = false; });
+      return;
+    }
     if (question.target?.view === 'card' && c.workingShareSlot === question.target.slot) {
       // Resolve immediately: a corrected caption can supersede a read still in flight.
       void requestShare(c, question, c.generation).catch(() => {});
