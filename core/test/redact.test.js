@@ -487,15 +487,16 @@ for (const registered of [true, false]) {
     assert.match(r.logSafe(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
   });
 
-  test('diagnostic lines survive a wrapped Linear key, registered=' + registered, () => {
+  test('a wrapped Linear key is masked on both lines, registered=' + registered, () => {
     const diagnostics = ['ERROR', 'retrying', 'connected'];
     for (const size of registered ? [25, 40, 55] : [40]) {
       const key = 'lin_api_' + 'a'.repeat(size);
       const r = makeRedactor(registered ? [key] : []);
       for (const split of [4, 18]) {
         const lines = [key.slice(0, split), key.slice(split), ...diagnostics];
-        assert.deepEqual(r.logSafeWindow(lines), ['[redacted]', '[redacted]', ...diagnostics]);
-        assert.equal(r.logSafe(lines.join('\n')), ['[redacted]', ...diagnostics].join('\n'));
+        const out = r.logSafeWindow(lines); // the line after may be masked too, as on main
+        assert.deepEqual(out.slice(0, 2), ['[redacted]', '[redacted]']);
+        assert.ok(!out.join('\n').includes('a'.repeat(4)) && !r.logSafe(lines.join('\n')).includes('a'.repeat(4)));
       }
     }
   });
@@ -527,8 +528,9 @@ test('joined credential scans resume after a completed Linear key', () => {
   const next = ['g'.repeat(16), 'h'.repeat(16), 'j'.repeat(16)].join('.');
   const lines = ['lin_', 'api_' + 'L'.repeat(40), context + next.slice(0, 18), next.slice(18),
     context + 'Authoriza', 'tion: fixture-value'];
-  assert.deepEqual(r.logSafeWindow(lines), ['[redacted]', '[redacted]', context + '[redacted]', '[redacted]',
-    context + 'Authoriza', 'tion: [redacted]']);
+  const out = r.logSafeWindow(lines);
+  assert.deepEqual([out[0], out[1], out[3], out[5]], ['[redacted]', '[redacted]', '[redacted]', 'tion: [redacted]']);
+  assert.ok(!out.join('\n').includes('g'.repeat(8)) && !out.join('\n').includes('L'.repeat(8)));
 });
 
 test('a wrapped Bearer Linear key masks the next token run, as on main', () => {
@@ -571,4 +573,10 @@ test('joined credential scans cross a complete Linear key, as on main', () => {
   const { logSafeWindow } = makeRedactor([]);
   assert.deepEqual(logSafeWindow(['password=prefix' + key, 'SecretTail'])[1], '[redacted]');
   assert.deepEqual(logSafeWindow([key, '.part.signature'])[1], '[redacted]');
+});
+
+test('a Linear key never weakens other log-window masking, as on main', () => {
+  assert.equal(makeRedactor([]).logSafeWindow(['lin_api_' + 'g'.repeat(32), '+secretTail'])[1], '[redacted]');
+  const secret = 'prefix-lin_api_' + 'g'.repeat(24);
+  assert.equal(makeRedactor([secret]).logSafeWindow([' ' + secret, '.secretTail'])[1], '[redacted]');
 });

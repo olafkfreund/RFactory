@@ -294,7 +294,6 @@ function makeRedactor(secrets) {
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
     const pem = pemSpans(value, options.pemOpen ?? null).spans;
     const linear = mergeSpans([...linearSpans(value)]);
-    const linearEnds = new Set(linear.map(([, end]) => end));
     const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
@@ -323,7 +322,6 @@ function makeRedactor(secrets) {
     // every rule also runs on the window with each join closed (other breaks kept as \n), so a match can span any number of joined lines
     let joined = '';
     const segments = []; // [start in joined, start in value, length]
-    const patBoundaries = [];
     const joinPoints = []; // offsets in joined where a break was closed
     for (let i = 0; i < lines.length; i++) {
       const text = content(i);
@@ -331,7 +329,6 @@ function makeRedactor(secrets) {
       if (i > 0 && joins(i - 1)) joinPoints.push(joined.length);
       segments.push([joined.length, offsets[i] + from, text.length - from]);
       joined += text.slice(from);
-      if (joins(i) && linearEnds.has(offsets[i] + text.length)) patBoundaries.push(joined.length);
       if (!joins(i) && i + 1 < lines.length) joined += '\n';
     }
     const after = (list, at) => { // first entry of a sorted list greater than `at`, or Infinity
@@ -370,16 +367,8 @@ function makeRedactor(secrets) {
         const point = before(end);
         return rule.min && point > start && point - start >= rule.min ? point : null;
       };
-      // Keep hex/base64 heuristics from gluing a completed PAT to the following line.
-      // The last character is already redacted. Masking it here keeps joined offsets intact.
-      let opaqueView = '', previous = 0;
-      for (const end of patBoundaries) {
-        opaqueView += joined.slice(previous, end - 1) + ' ';
-        previous = end;
-      }
-      opaqueView += joined.slice(previous);
       for (const rule of JOINED_RULES) {
-        const view = rule.min === 40 ? opaqueView : joined;
+        const view = joined; // as on main: a Linear key never shortens a joined scan
         rule.re.lastIndex = 0;
         const matched = []; // this rule's matches, in order: a join inside one needs no second try
         let found;
@@ -456,7 +445,7 @@ function makeRedactor(secrets) {
 
     // span extension: a span reaching the end of a wrap-length line also covers the next line's leading token run
     const ends = new Set();
-    for (const [, end] of spans.slice(pem.length)) if (lineEnds.has(end) && !linearEnds.has(end)) ends.add(end);
+    for (const [, end] of spans.slice(pem.length)) if (lineEnds.has(end)) ends.add(end);
     for (let i = 0; i + 1 < lines.length; i++) {
       const text = content(i);
       if (text.length < WRAP_MIN || !ends.has(offsets[i] + text.length)) continue;
@@ -466,7 +455,7 @@ function makeRedactor(secrets) {
       if (!head) continue;
       const end = offsets[i + 1] + indent + head[0].length;
       add(offsets[i + 1] + indent, end);
-      if (end === offsets[i + 1] + next.length && !linearEnds.has(end)) ends.add(end);
+      if (end === offsets[i + 1] + next.length) ends.add(end);
     }
     const merged = mergeSpans(spans);
     let lineStart = 0;
