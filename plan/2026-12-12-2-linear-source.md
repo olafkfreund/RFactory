@@ -125,7 +125,12 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 
 ## Evidence
 
-Pending implementation.
+Lead-run (red = the previous commit's sources with the new tests; green = the commit):
+
+- 1-4 (66eb662): changed suites 11 failed on the approved-plan sources and all pass with the change; both full suites 1142 passed, 0 failed (on a quiet rerun; one load flake otherwise).
+- Diff review fixes: 8dd6c06 3 failed then 38 passed (full 1145); 15de679 4 failed then 35 passed (full 1149); 3f01708 5 failed then 42 passed (full 1156); d0e8dd1, which includes the WIP commit 6c810e8, 2 failed then 48 passed (full 1162); 8aeb88d 1 failed then 49 passed (full 1163); d99baf4 1 failed then 50 passed (full 1164); 8cd0d19 1 failed then 51 passed (full 1165); 116d688 1 failed then 52 passed (full 1166, 0 failed, 1 skipped).
+- Differential checks against `main`'s `redact.js` (generated inputs, synthetic values): 400,000 `toModel` inputs (identical output without a Linear prefix), 300,000 `logSafeWindow` windows, then 360,000 inputs through `toModel`, line windows and `Error` windows, with and without registered secrets. In none is any text visible that `main` masks.
+- Not checked: a live Linear workspace (the source uses fixtures validated against the pinned Linear SDK schema); performance beyond the existing hostile-window timing test.
 
 ## Review triage
 
@@ -135,3 +140,12 @@ Pending implementation.
 - codex r1 F3 Partial GraphQL error through the authenticated member route => fixed (step 3)
 - codex r1 F4 Combined Linear and local-git merge verification => fixed (step 5)
 - codex r1 F5 Linear provenance, known issue status and issue freshness => fixed (step 3)
+
+Lead triage of the diff reviews:
+
+- Codex diff rounds on 66eb662-15de679: Linear keys split across log lines, adjacent wrapped keys, exact key ends => fixed in 8dd6c06, 15de679, 3f01708.
+- Codex 3b15f0ed, 6aabc241, 18edb3c3 (team-2, Opus workers): over-redaction after complete keys and GitLab split tokens => the JWT and `SPLIT_GITLAB` fixes kept (d0e8dd1).
+- Codex c613512c, 356f2609, f11f1838 (P1/P2): the "keep the line after a Linear key readable" rule left text visible that `main` masks => the rule was removed everywhere (d0e8dd1, 8aeb88d, d99baf4). Principle: #2 never masks less than `main`.
+- Codex b252c45e, 7ab7a3a8 (P1/P2): the span-merge rewrite of `redactString` lost `main`'s sequential order => `main`'s chain restored, plus a final Linear pass; `Error` windows use `main`'s chain (8cd0d19, 116d688).
+- Codex c45f80e1: no P1/P2.
+- Known limits (Deviations): a GitLab token longer than 20 body characters split over three short lines keeps its third fragment visible (`main` masks none of it); a standalone JWT beside a Linear key in model text is not masked (as on `main`).
