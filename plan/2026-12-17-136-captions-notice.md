@@ -101,6 +101,12 @@ None yet.
 
 ## Evidence
 
+- 1: bot/run.js
+- 1: `RF_TEST_CHROME=chromium RFACTORY_REQUIRE_BROWSER=1 node --test --test-name-pattern='#136|captions' test/run.test.js` → 12 pass, 0 fail, 0 skipped (both new #136 tests ran)
+- 1 red: `git checkout bot/run.js` then `node --test --test-name-pattern='#136' test/run.test.js` → 0 pass, 2 fail
+- 2: `cd bot && RFACTORY_REQUIRE_BROWSER=1 node --test` → 99 pass, 0 fail, 0 skipped; `graphify update .` → exit 0
+- O1: bot/test/run.test.js
+
 ## Review triage
 
 - codex r1: 4 findings

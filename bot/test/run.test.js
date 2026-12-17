@@ -231,6 +231,73 @@ test('Chromium dismisses the uniquely named Meet captions dialog after the grace
     } finally { await browser.close(); }
   });
 
+test('Chromium clears only the captions pop-up notice, and only while captions are on (#136)',
+  { skip: !chrome || !fs.existsSync(chrome) }, async () => {
+    const { CALL_EVENTS } = require('../node_modules/@vibeconferencing/calls/core/call-provider.js');
+    const NOTICE = 'Notice: an unhandled Meet dialog appeared: "Captions and translation" (buttons: Turn on captions)' +
+      '. It may be blocking the call UI; a DOM sample was logged for the dev team.';
+    const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<div id="vibeconf-status" class="status"></div>');
+      const banner = (text) => page.locator('#vibeconf-status').evaluate((el, t) => { el.textContent = t; el.className = 'status'; }, text);
+      const read = () => page.locator('#vibeconf-status').evaluate((el) => [el.textContent, el.className]);
+      const s = await joined({ page });
+      const advance = async () => {
+        let poll;
+        for (let i = 0; i < 100 && !(poll = s.timers.filter((t) => t.ms === 1000 && !t.cleared).at(-1)); i++) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.ok(poll, 'watcher is polling');
+        poll.cleared = true;
+        await poll.fn();
+      };
+      const report = async (on) => { s.call._inner.emit(CALL_EVENTS.captionsState, { on }); await tick(); };
+      try {
+        // (a) notice first, then captions on: the next tick restores the in-call status
+        await banner(NOTICE);
+        await advance();
+        assert.deepStrictEqual(await read(), [NOTICE, 'status'], 'captions not on yet: left alone');
+        await report(true);
+        await advance();
+        assert.deepStrictEqual(await read(), ['Participating in Meet', 'status active']);
+        // (b) captions on first, the notice afterwards: cleared with no new captions event
+        await banner(NOTICE);
+        await advance();
+        assert.deepStrictEqual(await read(), ['Participating in Meet', 'status active']);
+        // (d) any other text stays
+        for (const other of ['Notice: an unhandled Meet dialog appeared: "Settings" (buttons: Close dialog)', 'Error: boom']) {
+          await banner(other);
+          await advance();
+          assert.deepStrictEqual(await read(), [other, 'status']);
+        }
+        // (c) on, then off, then the notice: it stays
+        await report(false);
+        await banner(NOTICE);
+        await advance();
+        assert.deepStrictEqual(await read(), [NOTICE, 'status']);
+        assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions').map((m) => m.on), [true, false]);
+      } finally { s.stdin.end(); await s.done; }
+    } finally { await browser.close(); }
+  });
+
+test('a throwing page never stops the captions watcher or the captions report (#136)', async () => {
+  const { CALL_EVENTS } = require('../node_modules/@vibeconferencing/calls/core/call-provider.js');
+  let evaluates = 0;
+  const locator = { or: () => locator, filter: () => locator, elementHandles: async () => [] };
+  const page = { evaluate: async () => { evaluates++; throw new Error('navigating'); }, getByRole: () => locator, getByText: () => locator };
+  const s = await joined({ page });
+  try {
+    s.call._inner.emit(CALL_EVENTS.captionsState, { on: true }); await tick();
+    assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions').map((m) => m.on), [true]);
+    const before = evaluates;
+    const poll = s.timers.filter((t) => t.ms === 1000 && !t.cleared).at(-1);
+    poll.cleared = true; await poll.fn();
+    assert.ok(evaluates > before, 'the banner check ran');
+    assert.ok(s.timers.some((t) => t.ms === 1000 && !t.cleared), 'the watcher keeps polling');
+  } finally { s.stdin.end(); await s.done; }
+});
+
 test('the Meet captions dialog watcher is off in audio mode and for other platforms', async () => {
   let polls = 0;
   const page = { evaluate: async () => false, getByRole: () => { polls++; } };
