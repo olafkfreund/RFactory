@@ -117,6 +117,12 @@ Restore the previous operator scope and remove the Linear key mount if enabled. 
 
 - Codex review of `3f01708` found three over-redactions. They are fixed with regression tests. The joined Bearer token run now stops at a completed Linear key boundary. In model text, the JWT heuristic now keeps only dotted tokens that overlap a Linear span. `logSafeWindow` no longer applies the multiline `WRAPPED_GITLAB` matcher, so GitLab tokens keep their existing log-window wrap rules. Generic hex and base64 masking is unchanged.
 
+- Codex review (run 6aabc241) of those fixes found two regressions, now fixed with regression tests. `logSafeWindow` uses `SPLIT_GITLAB`, which crosses a line break only until the 20-character body is complete, so a token split across short lines is masked again and the lines after a complete token stay readable. The Bearer run stops at a Linear key boundary only when the run from the Bearer value's start to that boundary is exactly `lin_api_` plus alphanumerics; a Linear-shaped substring inside a longer Bearer value no longer ends the run. A standalone JWT next to a Linear key in `toModel` stays unmasked, as on `main`.
+
+- Codex review (run 18edb3c3) found a wrapped Bearer suffix (`.synthetic-tail`) visible after a Linear-shaped Bearer value; fixed with a regression test. The Bearer run now stops at a Linear key boundary only when that alphanumeric run ends at a non-token character, so `ERROR: failed` after a whole key stays readable. Known limit, not fixed: a GitLab token longer than 20 body characters split across short lines is masked only up to its 20th body character plus the rest of that line; on `main` it is not masked at all.
+
+- Lead decision on Codex review c613512c (P1): after a complete Linear key in a wrapped Bearer value, an alphanumeric next line (`syntheticTail`) cannot be told apart from a log word (`ERROR`). The Bearer boundary changes from the three rounds above are reverted: the joined Bearer run again masks the whole following token run, as on `main` and `3f01708`, so redaction never hides less than `main`. Cost: one word wrapped after a Bearer Linear key stays masked (also as on `main`). The other fixes (JWT heuristic, `SPLIT_GITLAB`) stay. Not fixed in #2: a standalone JWT beside a Linear key in model text (`main` never masks it there).
+
 ## Evidence
 
 Pending implementation.

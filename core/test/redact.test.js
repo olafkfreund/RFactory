@@ -530,12 +530,11 @@ test('joined credential scans resume after a completed Linear key', () => {
     context + 'Authoriza', 'tion: [redacted]']);
 });
 
-test('a joined Bearer run stops at a completed Linear key', () => {
+test('a wrapped Bearer Linear key masks the next token run, as on main', () => {
   const key = 'lin_api_' + 'a'.repeat(40);
-  const lines = ['context '.repeat(5) + 'Authorization: Bearer ' + key, 'ERROR: failed'];
-  const [first, second] = makeRedactor([]).logSafeWindow(lines);
-  assert.ok(!first.includes('lin_api_') && !first.includes('a'.repeat(20)), first);
-  assert.equal(second, 'ERROR: failed');
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'syntheticTail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['context '.repeat(5) + 'Authorization: Bearer ' + key, 'ERROR: failed'])[0].includes('lin_api_'), false);
 });
 
 test('model text keeps dotted diagnostics that do not overlap a Linear key', () => {
@@ -547,4 +546,21 @@ test('model text keeps dotted diagnostics that do not overlap a Linear key', () 
 test('short log lines survive a complete GitLab token', () => {
   const lines = ['glpat-' + 'g'.repeat(20), 'ERROR', 'request failed'];
   assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', 'ERROR', 'request failed']);
+});
+
+test('a GitLab token split across short log lines stays masked', () => {
+  assert.deepEqual(makeRedactor([]).logSafeWindow(['glpat-abcdefghij', 'klmnopqrst']), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer value with a Linear-shaped substring stays masked', () => {
+  const lines = ['Bearer prefix-lin_api_' + 'a'.repeat(40), '.synthetic-tail'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer suffix after a Linear-shaped prefix stays masked', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, '.synthetic-tail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer', key, '.synthetic-tail']).slice(1), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'xyz.synthetic-tail']), ['[redacted]', '[redacted]']);
 });

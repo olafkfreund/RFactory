@@ -12,6 +12,8 @@ const PATTERNS = [
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
 const wrap = String.raw`(?:\r?\n[ \t]*)?`;
 const WRAPPED_GITLAB = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20,}', 'g');
+// Log windows: cross a break only to complete the 20-character body, never into the lines after a complete token.
+const SPLIT_GITLAB = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20}[A-Za-z0-9._-]*', 'g');
 const LINEAR_PREFIX = new RegExp('lin_api_'.split('').join(wrap), 'g');
 // Linear keys have 40 body characters. Keep longer same-line runs private too.
 const LINEAR_BODY = new RegExp('(?:' + wrap + '[A-Za-z0-9]){20,40}[A-Za-z0-9]*', 'y');
@@ -296,7 +298,7 @@ function makeRedactor(secrets) {
     const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
-    for (const pattern of [...PATTERNS, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+    for (const pattern of [...PATTERNS, SPLIT_GITLAB, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
     AWS_WINDOW.lastIndex = 0;
@@ -416,8 +418,7 @@ function makeRedactor(secrets) {
         }
         if (at === keywordEnd && !joinAt.has(keywordEnd)) continue; // no separator: not a Bearer token
         let end = at;
-        const stop = Math.min(joined.length, after(patBoundaries, at)); // a completed PAT ends the token run
-        while (end < stop && tokenChar(joined.charCodeAt(end))) end++;
+        while (end < joined.length && tokenChar(joined.charCodeAt(end))) end++; // as on main: never mask less after a Bearer
         bearerRun = end;
         if (end - at >= 16 && crosses(found.index, end)) addJoined(found.index, end);
       }
