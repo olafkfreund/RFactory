@@ -2,8 +2,8 @@
 status: draft
 issue: 136
 tiers:
-  1: "standard — new branch in bot/run.js's captions handler that writes to the Meet page, with a new regression test in bot/test/run.test.js"
-  2: "light — live check, changes no code"
+  1: "standard — new branch in bot/run.js's 1 s captions-dialog watcher that writes to the Meet page, with a new regression test in bot/test/run.test.js"
+  2: "light — runs the existing bot suite and graphify update, changes no source"
 reviewers:
   - codex # Plan reviewer (agent-team on): checks the cause and the reset condition before any code.
   - codex (diff) # Diff reviewer, fresh read-only: the manager (Claude) implements, so another provider reviews.
@@ -40,9 +40,14 @@ Participants see the bot's view, so the notice tells them the call may be blocke
 
 ## Design
 
-In `bot/run.js` `captions(on)` (`:464-471`), which handles both `captionsReady` and `captionsState` (`:653-654`): when `on` is true and the platform is Meet in captions mode (the same condition that starts `watchCaptionsDialog`), run one `page.evaluate` on `call._inner.page`. If `#vibeconf-status`'s text starts with `Notice: an unhandled Meet dialog appeared: "Captions and translation"`, set it to `Participating in Meet` and its class to `status active`, as the provider's `sendStatus` does (`:1723-1735`). Errors are ignored, because the page may be navigating. It uses the private page, like the mic read (`:487`) and `watchCaptionsDialog`, so it is marked `shortcut:`.
+Reconcile on every tick, not on one event:
 
-Why this is safe: the sweeper posts the notice while captions are still off, because the pop-up still offers "Turn on captions". So the captions-on report always comes after the notice, and the sweeper never posts it again for the same title. A notice about some other dialog is left alone.
+- `captions(on)` (`bot/run.js:464-471`) already runs for `captionsReady`, `captionsState` and the first-caption fallback (`:649-654`), in no guaranteed order. It also records the latest value in a new `captionsOn` variable.
+- `watchCaptionsDialog` (`:231-254`) already runs every 1 s on Meet in captions mode until the call closes. Each tick, when `captionsOn` is true, it runs one `page.evaluate` on `call._inner.page`. If `#vibeconf-status`'s current text starts with `Notice: an unhandled Meet dialog appeared: "Captions and translation"`, it sets the text to `Participating in Meet` and the class to `status active`, as the provider's `sendStatus` does (`:1723-1735`).
+- The check reads the banner inside the page on each tick, so any other text, a newer warning included, is left alone.
+- Errors are ignored, because the page may be navigating. It uses the private page, like the mic read (`:487`) and the existing watcher, so it is marked `shortcut:`.
+
+Why per tick: `setCaptions` clicks the toggle, then waits 250 ms before closing the pop-up (`providers/google-meet-provider.js:148-160`). So a captions-on report can arrive before the sweeper (`:439-471`, about every 1 s) posts the notice. A one-time reset on the event would miss it (Codex plan review r1 F1). Within one provider page script the sweeper posts a given title only once (`:459-460`), so after one reset the notice does not come back. If it did, the next tick would clear it again.
 
 Alternatives rejected:
 - Patch the provider (raise the flag inside `setCaptions`). That needs patch-package, a new dependency, or a fork of a third-party package.
@@ -50,7 +55,7 @@ Alternatives rejected:
 - Close as a false alarm. The owner chose the fix (2026-12-17).
 - Raise an upstream issue on wanderingstan/vibeconf-app. That posts outside this repo; it can be offered separately and is not part of this plan.
 
-Risks: if Meet ever shows this pop-up on its own and it really blocks the call, the notice is cleared once captions report on. That is correct, because captions on means the pop-up did not stop the bot hearing. The pop-up is not closed by this change, and `watchCaptionsDialog` (#80) still handles it as before.
+Risks: one extra `page.evaluate` per second while captions are on; it reads one element. If Meet ever shows this pop-up on its own and it really blocks the call, the notice is cleared once captions report on. That is correct, because captions on means the pop-up did not stop the bot hearing. The pop-up is not closed by this change, and `watchCaptionsDialog` (#80) still handles it as before.
 
 ## Done when
 
@@ -61,10 +66,15 @@ Risks: if Meet ever shows this pop-up on its own and it really blocks the call, 
 
 ## Steps
 
-1. `bot/run.js:464-471` and `bot/test/run.test.js` (next to the captions-dialog test at `:153-232`): add the banner reset in `captions(on)` as the Design says, plus a Chromium test.
-   The test renders `<div id="vibeconf-status" class="status">` with the notice, fires captions on, and expects `Participating in Meet` with class `status active`. It also checks that a different notice (for example `"Settings"`) and `Participating in Meet` are unchanged, and that captions off changes nothing. Add a fake-page case: an `evaluate` that throws must not break the handler, and the `captions` message must still be sent. → verify with `cd bot && node --test test/run.test.js`
+1. `bot/run.js` (`captions()` `:464-471`, `watchCaptionsDialog` `:231-254`) and `bot/test/run.test.js` (next to the captions-dialog test at `:153-232`): record `captionsOn` and add the per-tick banner reset as the Design says, plus a Chromium test driven by the watcher's 1 s timer, as the existing test does. Cases:
+   - (a) the notice is present, then captions turn on, and the next tick restores `Participating in Meet` with class `status active`;
+   - (b) captions turn on first, the notice is written afterwards, and the next tick clears it with no further captions event;
+   - (c) captions turn on, then off, then the notice is written, and it stays;
+   - (d) a different notice (`"Settings"`) and other text stay unchanged while captions are on;
+   - (e) the existing dismissal assertions still pass.
+   Also confirm the test ran (not skipped for a missing Chromium). → verify with `cd bot && node --test test/run.test.js`
    Deps: none
-   Traps: `captions()` runs twice back to back (`captionsReady` then `captionsState`), so the reset must be idempotent; `closing` guards it like the other calls; keep the chat-line latch unchanged.
+   Traps: `captionsReady`, `captionsState` and the first-caption fallback fire in no guaranteed order and more than once, so the reset is idempotent and reads only the latest `captionsOn`. `closing` guards it like the rest of the watcher. Keep the chat-line latch and the dismissal logic unchanged.
    Skills: none
 2. Pre-merge checks: run the full bot suite, then `graphify update .`. → verify with `cd bot && npm test`
    Deps: 1
@@ -83,7 +93,7 @@ Risks: if Meet ever shows this pop-up on its own and it really blocks the call, 
 
 ## Rollback
 
-Revert the merge commit and bump the runner pin back to the previous digest in factory-gitops.
+Revert the merge commit on main. Then rebuild the runner and guest images from the reverted main with `deploy/k3d/import-images.sh`, check that the new runner image is present on server-0, and pin that digest in factory-gitops. Do not just restore the old pin: the import removes older images from the nodes and the runner uses imagePullPolicy Never, so the old digest may be gone (Codex plan review r1 F3).
 
 ## Deviations
 
@@ -92,3 +102,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 4 findings
+- codex r1 F1 [blocker] captions-on can arrive before the notice (toggle clicked 250 ms before the pop-up closes), so a one-time reset misses it => fixed (Design and step 1: reset every watcher tick on the latest captions state)
+- codex r1 F2 [blocker] the O1 test always writes the notice first and would pass with the race intact => fixed (step 1 cases b and c, and the check that the test ran)
+- codex r1 F3 rollback restores a digest the import may have removed => fixed (Rollback rebuilds from the reverted main and pins that digest)
+- codex r1 F4 step 2's tier text said live check, but the step runs the suite => fixed (tiers 2 text)
