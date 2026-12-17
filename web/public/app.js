@@ -51,14 +51,14 @@ function renderItem(doc, item) {
   const kind = sourceKinds.get(doc);
   const linkable = typeof item.url === 'string' && (
     kind === 'gitlab' ? GITLAB_ITEM_URL.test(item.url)
-    : kind !== 'jira' && kind !== 'local-git' && ISSUE_URL.test(item.url)
+    : kind !== 'jira' && kind !== 'linear' && kind !== 'local-git' && ISSUE_URL.test(item.url)
   );
   if (linkable) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
   } else li.appendChild(el(doc, 'span', title, 'card-title'));
-  if (item.state === 'unknown' && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
+  if ((item.state === 'unknown' || kind === 'linear') && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
   for (const line of item.evidence || []) li.appendChild(el(doc, 'div', line, 'evidence'));
   return li;
 }
@@ -148,8 +148,9 @@ function render(doc, data, now = Date.now()) {
   }
   fill(doc, 'unknown', data.unknown);
   const jira = sourceKinds.get(doc) === 'jira';
+  const linear = sourceKinds.get(doc) === 'linear';
   const localGit = sourceKinds.get(doc) === 'local-git';
-  const noun = localGit ? 'branch' : jira ? 'issue' : 'card';
+  const noun = localGit ? 'branch' : jira || linear ? 'issue' : 'card';
   const newest = data.newest_update
     ? `newest ${noun} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
     : `no ${noun} updates`;
@@ -157,8 +158,8 @@ function render(doc, data, now = Date.now()) {
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${jira || localGit ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = localGit ? 'Branch counts are inferred from the local clone.' : jira
+  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
@@ -167,7 +168,7 @@ function render(doc, data, now = Date.now()) {
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'local-git'): no review, no call, no approval lists
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'linear' | 'local-git'): no review, no call, no approval lists
 const scoped = (doc, url) => (projectIds.has(doc)
   ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
   : url);
@@ -590,7 +591,7 @@ async function loadActions(doc, postCallOnly = false) {
 
 // Notes (#58): one store per document; each load replaces the stored sets, and a live event replaces the running set.
 const notesStores = new WeakMap();
-const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map() }); return notesStores.get(doc); };
+const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map(), recovery: [], confluence: new Map() }); return notesStores.get(doc); };
 const ACTION_HEADERS = { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' };
 const NOTE_KINDS = [
   ['decision', 'Decisions'],
@@ -913,6 +914,83 @@ function renderPublication(doc, li, set, store) {
   li.appendChild(box);
 }
 
+function confluencePageLink(site, result) {
+  if (typeof result?.page_id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.page_id) ||
+      !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(site)) return null;
+  const link = site+'/wiki/pages/viewpage.action?pageId='+result.page_id;
+  return link === result.link ? link : null;
+}
+
+function renderConfluence(doc, li, setId, store, recovery) {
+  const project = projectIds.get(doc);
+  let state = store.confluence.get(setId);
+  if (!state || state.project !== project || state.recoveryId !== recovery?.operation_id) {
+    state = {project, recoveryId:recovery?.operation_id, id:recovery?.operation_id, site:recovery?.site};
+    store.confluence.set(setId,state);
+  }
+  const current = () => projectIds.get(doc) === project && store.confluence.get(setId) === state && store.canApprove &&
+    (recovery ? store.recovery.some(r => r.operation_id === state.recoveryId && r.project_id === project) :
+      store.sets.some(s => s.id === setId && s.project?.id === project && s.state === 'approved' && s.can_confluence));
+  const failed = 'Confluence publication could not be confirmed.';
+  function button(label,verb) {
+    const b = el(doc,'button',label,'btn');
+    b.setAttribute('type','button');
+    b.disabled = !!state.busy;
+    b.addEventListener('click',async () => {
+      if (state.busy || !current()) return;
+      state.busy = true;
+      renderNotes(doc);
+      try {
+        const status = verb === 'status';
+        const path = '/api/notes/'+encodeURIComponent(setId)+'/confluence/'+verb +
+          (status ? '?operation_id='+encodeURIComponent(state.id) : '');
+        const options = status ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-RFactory-Action':'1'},
+          body:JSON.stringify(verb === 'preview' ? {} : {operation_id:state.id,hash:state.preview.hash})};
+        const response = await fetch(scopeWith(project,path),options);
+        const body = await response.json().catch(() => ({}));
+        if (!current()) return;
+        if (verb === 'preview' && response.ok && body.hash && body.operation_id) {
+          state.preview = body;
+          state.site = body.site;
+          state.id = body.operation_id;
+          state.message = '';
+        } else {
+          state.id = body.operation_id || state.id;
+          state.site ??= body.site;
+          state.preview = null;
+          state.message = failed;
+          if (body.outcome === 'no-write' || body.outcome === 'refused' || body.error === 'forbidden' ||
+              (response.status >= 400 && response.status < 500 && body.outcome !== 'uncertain')) state.id = null;
+          if (response.ok && body.outcome === 'succeeded') {
+            state.link = confluencePageLink(state.site, body);
+            if (state.link) state.message = '';
+          }
+        }
+      } catch {
+        if (current()) { state.preview = null; state.message = failed; }
+      } finally {
+        state.busy = false;
+        if (current()) renderNotes(doc);
+      }
+    });
+    li.appendChild(b);
+  }
+  const verifiedLink = (state.id && confluencePageLink(recovery?.site, recovery)) || state.link;
+  if (state.preview) {
+    const p = state.preview;
+    for (const text of [p.title,p.site,'Space ID '+p.space_id,'Parent page ID '+p.parent_page_id,p.audience])
+      li.appendChild(el(doc,'div',text,'evidence'));
+    li.appendChild(el(doc,'pre',p.markdown,'action-payload'));
+    button('Confirm Confluence publication','confirm');
+  } else if (verifiedLink) {
+    const link = el(doc,'a','Open Confluence page','btn');
+    link.setAttribute('href',verifiedLink);
+    li.appendChild(link);
+  } else if (state.id) button('Check Confluence status','status');
+  else if (!recovery) button('Publish to Confluence','preview');
+  if (state.message && !verifiedLink) li.appendChild(el(doc,'div',state.message,'evidence'));
+}
+
 function renderNotes(doc) {
   const panel = doc.getElementById('notes');
   const ul = doc.getElementById('notes-list');
@@ -920,6 +998,18 @@ function renderNotes(doc) {
   const store = notesStoreOf(doc);
   if (store.editing) return; // a poll or a live event must not close an open edit form; Save or Edit renders again
   clear(ul);
+  for (const id of store.confluence.keys()) {
+    if (!store.recovery.some(r => r.set_id === id && r.project_id === projectIds.get(doc)) &&
+        !store.sets.some(set => set.id === id && set.state === 'approved' && set.can_confluence &&
+        set.project?.id === projectIds.get(doc))) store.confluence.delete(id);
+  }
+  for (const entry of store.recovery) {
+    if (!store.canApprove || entry.project_id !== projectIds.get(doc)) continue;
+    const li = el(doc,'li',undefined,'card');
+    li.appendChild(el(doc,'div',entry.title,'action-text'));
+    renderConfluence(doc,li,entry.set_id,store,entry);
+    ul.appendChild(li);
+  }
   for (const set of store.sets) {
     const li = el(doc, 'li', undefined, 'card');
     const proj = set.project ? ` · ${set.project.name || set.project.id}` : '';
@@ -951,6 +1041,9 @@ function renderNotes(doc) {
         const a = el(doc, 'a', 'Download', 'btn');
         a.setAttribute('href', scoped(doc, `/api/notes/${sid}/download`));
         li.appendChild(a);
+        if (store.canApprove && set.can_confluence === true && set.project?.id === projectIds.get(doc))
+          renderConfluence(doc,li,set.id,store);
+        else store.confluence.delete(set.id);
         if (set.can_publish === true) renderPublication(doc, li, set, store);
         else store.pub.delete(set.id);
       } else {
@@ -998,6 +1091,11 @@ async function loadNotes(doc) {
     if (store.seq !== seq) return;
     store.on = true;
     store.canApprove = !!data.can_approve;
+    store.recovery = Array.isArray(data.confluence_recovery) ? data.confluence_recovery : [];
+    for (const entry of store.recovery) {
+      const state = store.confluence.get(entry.set_id);
+      if (state && !state.id && state.recoveryId === entry.operation_id) store.confluence.delete(entry.set_id);
+    }
     store.sets = Array.isArray(data.sets) ? data.sets : [];
     renderNotes(doc);
   } catch { /* panel stays hidden */ }
@@ -1659,7 +1757,7 @@ async function openPage(doc, location, config) {
     doc.getElementById('age').textContent = 'Could not load page configuration.';
     return;
   }
-  if (['github', 'jira', 'gitlab', 'local-git'].includes(loaded.source)) {
+  if (['github', 'jira', 'gitlab', 'linear', 'local-git'].includes(loaded?.source)) {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));

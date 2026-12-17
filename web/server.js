@@ -37,7 +37,7 @@ const HEADERS = {
 };
 function sourceCode(error) {
   if (error?.message === 'source-timeout') return 'source-timeout';
-  if (['jira-http-401', 'jira-http-403', 'gitlab-http-401', 'gitlab-http-403'].includes(error?.message)) return 'source-auth';
+  if (['jira-http-401', 'jira-http-403', 'gitlab-http-401', 'gitlab-http-403', 'linear-http-401', 'linear-http-403'].includes(error?.message)) return 'source-auth';
   return 'source-error';
 }
 
@@ -90,7 +90,7 @@ function keepAlive(desktop_id, runner, ms) {
 
 function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
-  const restricted = ['jira', 'gitlab', 'local-git'].includes(source.kind);
+  const restricted = ['jira', 'gitlab', 'linear', 'local-git'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
   const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
@@ -227,6 +227,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       summary = `Jira project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more issues than were read.';
       else if (raw.items.length === 0) summary += ' No issues matched the search for non-Done issues or issues updated in the last 14 days. If you expected matches, check that the Jira account can see the project.';
+    } else if (view.kind === 'linear') {
+      const binding = scope.source.team_id ? 'team' : 'project';
+      summary = `Linear ${binding} ${scope.source[binding + '_id']}: ${tally}.`;
+      if (raw.truncated) summary += ` The ${binding} has more issues than were read.`;
+      else if (!raw.items.length) summary += ' No issues were returned. Check the key’s team access if you expected issues.';
     } else if (view.kind === 'local-git') {
       summary = `Branches: ${tally}. No tracker data. Branch activity is inferred.`;
       if (raw.truncated) summary += ' More branches exist than were read.';
@@ -321,6 +326,32 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }));
       return;
     }
+    const cf = notes && /^\/api\/notes\/([\w-]{1,64})\/confluence\/(preview|confirm|status)$/.exec(url);
+    if (cf) {
+      const [,setId,verb] = cf, projectId = query.get('project');
+      const context = {setId,projectId,email,resolveProject:bind};
+      const bad = () => { req.resume(); return json(res,400,{error:'bad-request'}); };
+      if (!meetingAccess(email, projectId) || !notes.confluence?.access(context)) {
+        req.resume(); return json(res,403,{error:'forbidden'});
+      }
+      const status = verb === 'status';
+      if (status && (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) !== 0)) return bad();
+      if (req.method !== (status ? 'GET' : 'POST') || query.size !== (status ? 2 : 1) ||
+          query.getAll('project').length !== 1 || (status && !query.has('operation_id'))) return bad();
+      if (!status && !sameOrigin(req)) { req.resume(); return json(res,403,{error:'forbidden'}); }
+      const handle = async () => {
+        const body = status ? {operation_id:query.get('operation_id')} : await readJson(req);
+        const keys = verb === 'preview' ? '' : status ? 'operation_id' : 'hash,operation_id';
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join() !== keys ||
+            (verb === 'preview' && Object.keys(body).length !== 0) ||
+            (verb !== 'preview' && typeof body.operation_id !== 'string') ||
+            (verb !== 'preview' && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.operation_id)) ||
+            (verb === 'confirm' && (typeof body.hash !== 'string' || !/^[0-9a-f]{64}$/.test(body.hash)))) return bad();
+        const {status:code,...result} = await notes.confluence[verb]({...context,operationId:body.operation_id,hash:body.hash});
+        json(res,code,result);
+      };
+      return handle().catch(() => json(res,500,{outcome:'uncertain',text:'Confluence publication could not be confirmed.'}));
+    }
     const publicationRoute = notes && /^\/api\/notes\/([\w-]{1,64})\/publication(?:\/(preview|confirm|status))?$/.exec(url);
     if (publicationRoute) {
       const [, setId, verb] = publicationRoute;
@@ -360,7 +391,14 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       if (allowed && !allowed.has(projectId)) { req.resume(); return json(res, 403, { error: 'project-not-allowed' }); }
       const done = ({ status, ...rest }) => json(res, status, rest);
       const fail = () => json(res, 500, { error: 'internal' });
-      if (req.method === 'GET' && !setId) return Promise.resolve(notes.list(email, projectId)).then((r) => json(res, 200, r), fail);
+      if (req.method === 'GET' && !setId) {
+        const recovery = notes.confluence && meetingAccess(email, projectId)
+          ? notes.confluence.recovery({projectId, email, resolveProject:bind}) : [];
+        return Promise.resolve(recovery).then(async entries => {
+          const result = await notes.list(email, projectId);
+          json(res, 200, entries.length ? {...result, confluence_recovery:entries} : result);
+        }).catch(fail);
+      }
       if (setId && notes.allowedOnLegacyRoute?.(setId, projectId, email) === false) return unavailable(res);
       if (req.method === 'GET' && verb === 'download') {
         return notes.download(setId, projectId).then(({ status, body, filename }) => {
@@ -586,6 +624,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
 }
 
 function refuseKeyEnv(env) {
+  if (Object.keys(env).some(k => /confluence|atlassian/i.test(k) && /token|basic|auth|credential|key|secret|password/i.test(k)))
+    throw new Error('key-in-environment');
   if (Object.keys(env).some((k) => /^CFACTORY_.*KEY/.test(k) || /^RFACTORY_AGENT.*KEY/.test(k))) throw new Error('key-in-environment');
 }
 
@@ -593,6 +633,10 @@ function refuseJiraEnv(env) {
   if (Object.keys(env).some((k) => /jira|atlassian/i.test(k) && /token|key|secret|password/i.test(k))) {
     throw new Error('key-in-environment');
   }
+}
+
+function refuseLinearEnv(env) {
+  if (Object.keys(env).some(k => /linear/i.test(k) && /token|key|secret|password/i.test(k))) throw new Error('key-in-environment');
 }
 
 function refuseGitlabEnv(env) {
@@ -654,6 +698,7 @@ function jiraFollowups(scope, bindings, tokens, fetch, gatesOpen) {
 }
 
 async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, record = null, grants = null, meetings = null, notesPublication = null,
+  confluenceToken, confluencePermission = null,
   jiraWriteBindings = {}, jiraTokens = {}, fetch = globalThis.fetch, approverNames,
   jiraGatesOpen = () => process.env.RFACTORY_WRITES === 'on' && process.env.RFACTORY_NOTES === 'on',
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
@@ -701,7 +746,20 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
       publication = createCfactoryNotesPublication({ mcpUrl: mcp_url, notesKeyFile: notes_publication_key_file,
         redactor, otherKeyFiles: [key_file, write_key_file], drain: notesPublicationMode === 'drain' });
     }
-    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, meetings,
+    // No production permission tuple until the owner verifies tenant allow and deny recordings.
+    const project = scope.projects?.allow.find(p => p.confluence_notes);
+    let confluenceFor = null;
+    if (project && confluenceToken && confluencePermission) {
+      const {token_file, ...binding} = project.confluence_notes;
+      const original = JSON.stringify(project.confluence_notes);
+      const projectId = project.id;
+      const writer = require('../core/src/sinks/confluence-write.js').createConfluenceWriter({
+        binding, token:confluenceToken, permission:confluencePermission, fetch});
+      confluenceFor = id => id === projectId && project.id === projectId && scope.projects.allow.includes(project) &&
+        JSON.stringify(project.confluence_notes) === original && scope.notes_enabled &&
+        process.env.RFACTORY_NOTES === 'on' && process.env.RFACTORY_CONFLUENCE_NOTES === 'on' ? {binding,writer} : null;
+    }
+    notes = require('./notes.js').createNotesManager({ record, redactor, roles, actions, publication, confluenceFor, meetings,
       mayUseMeeting });
     notes.publications?.recover().catch(() => console.error('rfactory-web: notes-publication-recovery-error'));
   }
@@ -787,16 +845,22 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 
 async function composeStandalone({ scope, token, env, createSource }) {
   if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
-  if (['gitlab', 'local-git'].includes(scope.source?.kind)) {
+  const kind = scope.source?.kind;
+  if (['gitlab', 'linear', 'local-git'].includes(kind)) {
+    if (kind === 'linear') {
+      refuseLinearEnv(env);
+      if (scope.test_watch_enabled || scope.elevated_builds_enabled || scope.card_shares_enabled) throw new Error('unsupported-scope');
+    }
     if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
         scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
-    if (scope.source.kind === 'local-git') {
+    if (kind === 'local-git') {
       if (scope.elevated_builds_enabled || scope.test_watch_enabled) throw new Error('unsupported-scope');
       createSource ??= require('@rfactory/core/src/sources/local-git.js').createLocalGitSource;
       return createSource({ scope });
     }
-    if (!token) throw new Error('gitlab-token-missing');
-    createSource ??= require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
+    if (!token) throw new Error(kind + '-token-missing');
+    createSource ??= kind === 'linear' ? require('@rfactory/core/src/sources/linear.js').createLinearSource
+      : require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
     return createSource({ scope, token });
   }
   if (scope.source?.kind === 'jira') {
@@ -823,7 +887,7 @@ async function main() {
   const kind = scope.source.kind;
   if (kind === 'gitlab') refuseGitlabEnv(process.env);
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
-  if (['jira', 'gitlab', 'github', 'local-git'].includes(kind)) {
+  if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
@@ -862,7 +926,7 @@ async function main() {
   const schedule = callsEnabled ? require('./schedule.js').createScheduleRegistry({ dir, validLink, projectMode: !!reads.allowed }) : null;
   const grants = callsEnabled ? require('./grants.js').createGrantManager({ record: callRecord, roles, schedule }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
-    jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
+    confluenceToken: extras.confluenceToken, jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
     callsEnabled, record: callRecord, grants, rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
   if (meetings) {
     await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)
@@ -921,4 +985,4 @@ if (require.main === module) {
   main().catch((error) => { console.error(`rfactory-web: ${String(error.message).split(':')[0]}`); process.exit(1); });
 }
 
-module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, main, recordBrain };
+module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };

@@ -40,6 +40,14 @@ function resolveListen({ listen = 'auto', platform, sttConfigured }) {
 
 const plain = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
+function linearBinding(source) {
+  const team = Object.hasOwn(source, 'team_id');
+  if (team === Object.hasOwn(source, 'project_id')) return null;
+  const kind = team ? 'team' : 'project';
+  const id = source[kind + '_id'];
+  return typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? { kind, id } : null;
+}
+
 function validGitlabProject(project) {
   if (typeof project !== 'string' || project.length > 255) return false;
   const segments = project.split('/');
@@ -181,8 +189,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const text = fs.readFileSync(file, 'utf8');
   if (makeRedactor([]).toModel(text) !== text) throw new Error('scope-credential');
   const scope = JSON.parse(text);
-  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-scope');
-  if (['jira', 'gitlab', 'local-git'].includes(scope.source?.kind) &&
+  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-scope');
+  if (['jira', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind) &&
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
   }
@@ -226,7 +234,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const budget = scope.lookup_budget_usd;
   if (scope.lookups_enabled === true && Object.hasOwn(scope, 'lookup_budget_usd') && !(typeof budget === 'number' && budget >= 0.1 && budget <= 20)) throw new Error('lookup-budget');
   if (Object.hasOwn(scope, 'meeting_workspaces')) {
-    if (['gitlab', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-meeting-workspaces');
+    if (['gitlab', 'linear', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-meeting-workspaces');
     const config = scope.meeting_workspaces;
     const projectIds = new Set((Array.isArray(scope.projects?.allow) ? scope.projects.allow : []).map((project) => project?.id));
     const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -249,11 +257,22 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const allow = scope.projects?.allow;
     if (!onlyKey(scope.projects, 'allow') || !Array.isArray(allow) || allow.length < 1 || allow.length > 50 ||
         !allow.every((p) => p && !Array.isArray(p) && Object.keys(p).every((key) =>
-          ['id', 'github_read', 'jira_read', 'jira_write', 'providers'].includes(key)) && typeof p.id === 'string' &&
+          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes'].includes(key)) && typeof p.id === 'string' &&
           /^(repo:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(p.id)) ||
         new Set(allow.map((p) => p.id)).size !== allow.length) throw new Error('invalid-projects');
+    if (allow.filter(p => Object.hasOwn(p, 'confluence_notes')).length > 1) throw new Error('invalid-confluence-binding');
     const seen = new Set();
     for (const p of allow) {
+      if (Object.hasOwn(p, 'confluence_notes')) {
+        const b = p.confluence_notes;
+        if (!plain(b) || !onlyKey(b, 'cloud_id,site,space_id,parent_page_id,approver_email,token_file') ||
+            typeof b.cloud_id !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(b.cloud_id) ||
+            typeof b.site !== 'string' || !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/.test(b.site) ||
+            ![b.space_id, b.parent_page_id].every(id => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id)) ||
+            typeof b.approver_email !== 'string' || b.approver_email.length > 254 ||
+            !/^[^\s:@\p{C}]+@[^\s:@\p{C}]+$/u.test(b.approver_email) || b.approver_email !== b.approver_email.toLowerCase() ||
+            typeof b.token_file !== 'string' || !path.isAbsolute(b.token_file)) throw new Error('invalid-confluence-binding');
+      }
       if (Object.hasOwn(p, 'providers')) {
         if (scope.lookups_enabled !== true || scope.brain?.kind !== 'claude-cli' || !Array.isArray(p.providers) ||
             !p.providers.length || p.providers.length > 10) throw new Error('invalid-providers');
@@ -338,7 +357,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       (scope.source?.kind === 'github' &&
        (typeof scope.source.owner !== 'string' || !scope.source.owner ||
         typeof scope.source.repo !== 'string' || !scope.source.repo))) throw new Error('invalid-scope');
-  let key, githubToken, jiraToken, gitlabToken;
+  let key, githubToken, jiraToken, gitlabToken, linearToken;
   const projectTokens = [];
   if (scope.source?.kind === 'cfactory') {
     const source = scope.source;
@@ -347,7 +366,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
         !path.isAbsolute(source.key_file)) throw new Error('invalid-scope');
     const url = new URL(source.mcp_url);
     if (url.protocol !== 'https:' && (url.protocol !== 'http:' || url.hostname !== '127.0.0.1')) throw new Error('invalid-scope');
-    if (fs.statSync(source.key_file).mode & 0o077) throw new Error('key-file-mode');
+    const sourceKeyFile = fs.statSync(source.key_file);
+    if (sourceKeyFile.mode & 0o077) throw new Error('key-file-mode');
     key = fs.readFileSync(source.key_file, 'utf8').trim();
     if (!/^(acw|cfk)_[A-Za-z0-9]{16,}$/.test(key)) throw new Error('invalid-key');
     if (scope.writes_enabled) {
@@ -384,6 +404,31 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (scope.writes_enabled && scope.projects?.allow.some((p) => p.jira_write)) {
       loadJiraWriteBindings(scope, env, key, githubToken, projectTokens, extras);
     }
+    const projects = scope.projects?.allow ?? [];
+    const binding = projects.find(p => p.confluence_notes)?.confluence_notes;
+    if (binding && scope.notes_enabled && env.RFACTORY_CONFLUENCE_NOTES === 'on') {
+      const { file, text } = readPrivateFile(binding.token_file, [sourceKeyFile]);
+      const token = text.replace(/\r?\n$/, '');
+      if (!/^[!-~]{8,}$/.test(token) || token.includes(':')) throw new Error('invalid-confluence-token');
+      const peers = [source.write_key_file, source.notes_publication_key_file, source.github_read?.token_file,
+        ...projects.flatMap(p => [p.jira_read?.token_file, p.jira_write?.token_file, ...(p.github_read ?? []).map(r => r.token_file)]),
+        ...(scope.agents ?? []).map(a => a.key_file), ...providerKeys.keys()];
+      const loaded = [key, githubToken, ...projectTokens, ...providerKeys.values(), ...(agents ?? []).map(a => a.key), ...secrets];
+      if (loaded.includes(token)) throw new Error('confluence-credential-reuse');
+      for (const peer of new Set(peers.filter(Boolean))) {
+        const other = readPrivateFile(peer, [file], { optional: true });
+        if (other && [other.text.trim(), other.text.trim().split(':')[1]].includes(token))
+          throw new Error('confluence-credential-reuse');
+      }
+      const pair = binding.approver_email + ':' + token;
+      extras.confluenceToken = token;
+      projectTokens.push(token, pair, Buffer.from(pair).toString('base64'));
+    }
+  } else if (scope.source?.kind === 'linear') {
+    const source = scope.source;
+    if (!linearBinding(source) || Object.keys(source).some(k => !['kind', 'team_id', 'project_id', 'token_file'].includes(k)) ||
+        Object.hasOwn(scope, 'mapping') || typeof source.token_file !== 'string' || !path.isAbsolute(source.token_file)) throw new Error('invalid-scope');
+    linearToken = readTokenFile(source.token_file, 'linear');
   } else if (scope.source?.kind === 'local-git') {
     validateLocalGit(scope.source, scope.mapping);
   } else if (scope.source?.kind === 'gitlab') {
@@ -409,6 +454,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
        !DESTINATIONS.has(scope.brain.destination))) throw new Error('invalid-scope');
   if (key) secrets.push(key);
   if (githubToken) { secrets.push(githubToken); extras.githubToken = githubToken; } // after the key: secrets[0] stays CFactory's
+  if (linearToken) { secrets.push(linearToken); extras.linearToken = linearToken; }
   if (gitlabToken) { secrets.push(gitlabToken); extras.gitlabToken = gitlabToken; }
   if (jiraToken) {
     secrets.push(jiraToken);
@@ -421,4 +467,4 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   return scope;
 }
 
-module.exports = { loadScope, validateLocalGit, validGitlabProject, resolveListen, projectProviders, CLAUDE };
+module.exports = { loadScope, linearBinding, validateLocalGit, validGitlabProject, resolveListen, projectProviders, CLAUDE };

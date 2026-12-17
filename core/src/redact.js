@@ -12,14 +12,20 @@ const PATTERNS = [
 ];
 // A pasted PAT may wrap inside its prefix or body. Only consume breaks within a matching PAT.
 const wrap = String.raw`(?:\r?\n[ \t]*)?`;
-const GITLAB_MODEL = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20,}', 'g');
+const WRAPPED_GITLAB = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20,}', 'g');
+// Log windows: cross a break only to complete the 20-character body, never into the lines after a complete token.
+const SPLIT_GITLAB = new RegExp('glpat-'.split('').join(wrap) + '(?:' + wrap + '[A-Za-z0-9._-]){20}[A-Za-z0-9._-]*', 'g');
+const LINEAR_PREFIX = new RegExp('lin_api_'.split('').join(wrap), 'g');
+// Linear keys have 40 body characters. Keep longer same-line runs private too.
+const LINEAR_BODY = new RegExp('(?:' + wrap + '[A-Za-z0-9]){20,40}[A-Za-z0-9]*', 'y');
+const LINE_BREAK = /\r?\n[ \t]*/y;
 const KEY_VALUE = /(authorization|x-api-key|api[_-]?key|token|password)(\s*[:=]\s*)("[^"]+"|'[^']+'|\S+)/gi;
 const PWD_QUERIES = [
   /([?&]pwd=)[^&#\s"<>]+/gi, // the Zoom web client can leave apostrophes literal
   /((?:%3f|%26)pwd%3d)(?:(?!%26)[^&#\s"<>])+/gi, // an invite nested in an encoded redirect parameter
 ];
 const KEY_VALUE_WINDOW = /(authorization|x-api-key|api[_-]?key|token|password)([ \t]*(?:\r?\n[ \t]*)?[:=][ \t]*|[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?)(?=\S)/gi;
-const BEARER = /bearer\s+[A-Za-z0-9._~+\/=-]{16,}/gi;
+const BEARER = /bearer\s+([A-Za-z0-9._~+\/=-]{16,})/gi;
 const BEARER_WINDOW = /bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*)[A-Za-z0-9._~+\/=-]{16,}/gi;
 const AWS_WINDOW = /\b(?:AKIA|ASIA)(?:[0-9A-Z][ \t]*(?:\r?\n[ \t]*)?){15}[0-9A-Z]\b/g;
 const HEX_WINDOW = /\b[A-Fa-f0-9]{40,}\b/g;
@@ -123,20 +129,16 @@ const LEGACY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const LEGACY_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
 
 // main's /BEGIN…PRIVATE KEY-----[\s\S]*?-----END…PRIVATE KEY-----/g, without rescanning to the end per BEGIN
-function redactLegacyPem(text) {
-  let result = '';
-  let cursor = 0;
+function* legacyPemSpans(text) {
   let begin;
   LEGACY_BEGIN.lastIndex = 0;
   while ((begin = LEGACY_BEGIN.exec(text)) !== null) {
     LEGACY_END.lastIndex = begin.index + begin[0].length;
     const end = LEGACY_END.exec(text);
     if (!end) break; // no END after this BEGIN means none after a later one either
-    result += text.slice(cursor, begin.index) + '[redacted]';
-    cursor = end.index + end[0].length;
-    LEGACY_BEGIN.lastIndex = cursor;
+    LEGACY_BEGIN.lastIndex = end.index + end[0].length;
+    yield [begin.index, LEGACY_BEGIN.lastIndex];
   }
-  return result + text.slice(cursor);
 }
 
 // main's /\b[\w-]+\.[\w-]+\.[\w-]+\b/ (kept when 40+), as consecutive dot-separated triples of one run; only runs with a dot are visited.
@@ -244,11 +246,46 @@ function makeRedactor(secrets) {
       compactSecrets.some(secret => compact.includes(secret));
   }
 
-  function redactString(input) {
+  const linearKeys = values.filter(key => key.startsWith('lin_api_'));
+  function* linearSpans(input) {
+    // Scan prefixes independently: a candidate's body may overlap the next prefix.
+    for (const prefix of input.matchAll(LINEAR_PREFIX)) {
+      const body = prefix.index + prefix[0].length;
+      let end = body;
+      for (const key of linearKeys) {
+        let at = body, i = 8;
+        for (; i < key.length; i++) {
+          LINE_BREAK.lastIndex = at;
+          if (LINE_BREAK.test(input)) at = LINE_BREAK.lastIndex;
+          if (input[at] !== key[i]) break;
+          at++;
+        }
+        if (i === key.length) { end = at; break; }
+      }
+      if (end === body) {
+        LINEAR_BODY.lastIndex = body;
+        if (!LINEAR_BODY.test(input)) continue;
+        end = LINEAR_BODY.lastIndex;
+      }
+      yield [prefix.index, end];
+    }
+  }
+
+  function maskSpans(text, spans) {
+    let result = '', cursor = 0;
+    for (const [start, end] of mergeSpans(spans)) {
+      result += text.slice(cursor, start) + '[redacted]';
+      cursor = end;
+    }
+    return result + text.slice(cursor);
+  }
+
+  function redactString(input, withLinear = true) {
+    // main's chain, unchanged: its order matters (a later scan sees an earlier replacement).
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
     if (input.includes('\n')) {
-      for (const match of input.matchAll(GITLAB_MODEL)) spans.push([match.index, match.index + match[0].length]);
+      for (const match of input.matchAll(WRAPPED_GITLAB)) spans.push([match.index, match.index + match[0].length]);
     }
     for (const match of input.matchAll(/(?:acw|cfk|rfk)_[A-Za-z0-9]{16,}/g)) {
       spans.push([match.index, match.index + match[0].length]);
@@ -256,45 +293,54 @@ function makeRedactor(secrets) {
     if (spans.length) {
       // Match all against the original string so an overlap cannot hide part of either credential.
       for (const secret of values) for (const span of occurrences(input, secret)) spans.push(span);
-      let cursor = 0;
-      result = '';
-      for (const [start, end] of mergeSpans(spans)) {
-        result += input.slice(cursor, start) + '[redacted]';
-        cursor = end;
-      }
-      result += input.slice(cursor);
+      result = maskSpans(input, spans);
     } else {
       for (const secret of values) result = result.split(secret).join('[redacted]');
     }
     for (const pattern of PATTERNS) result = result.replace(pattern, '[redacted]');
-    result = redactLegacyPem(result);
+    for (const [start, end] of [...legacyPemSpans(result)].reverse()) result = result.slice(0, start) + '[redacted]' + result.slice(end); // one per match, as on main
     // bearer first: otherwise "authorization: Bearer <tok>" redacts only the word "Bearer" (plan D7)
     result = result.replace(BEARER, '[redacted]');
-    return result.replace(KEY_VALUE, (_, key, separator) => `${key}${separator}[redacted]`);
+    result = result.replace(KEY_VALUE, (_, key, separator) => `${key}${separator}[redacted]`);
+    // #2: then Linear keys left in that output, wrapped or not, and any dotted token one touches.
+    // Applied to main's output, this only ever adds masks.
+    const linear = withLinear ? mergeSpans([...linearSpans(result)]) : [];
+    if (!linear.length) return result;
+    const extra = linear.map(span => [...span]);
+    let k = 0;
+    for (const span of jwtSpans(result, true)) { // both in start order: one pass
+      while (k < linear.length && linear[k][1] <= span[0]) k++;
+      if (k < linear.length && linear[k][0] < span[1]) extra.push(span);
+    }
+    return maskSpans(result, extra);
   }
 
-  function toModel(value) {
-    if (typeof value === 'string') return redactString(value);
-    if (Array.isArray(value)) return value.map(toModel);
+  // withLinear false: main's chain only, for callers whose own scan finds Linear keys (logSafeWindow).
+  function redact(value, withLinear) {
+    const again = item => redact(item, withLinear);
+    if (typeof value === 'string') return redactString(value, withLinear);
+    if (Array.isArray(value)) return value.map(again);
     if (value instanceof Error) {
       return {
-        ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toModel(item)])),
-        name: toModel(value.name),
-        message: toModel(value.message),
-        stack: toModel(value.stack),
-        ...(value.cause === undefined ? {} : { cause: toModel(value.cause) }),
+        ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, again(item)])),
+        name: again(value.name),
+        message: again(value.message),
+        stack: again(value.stack),
+        ...(value.cause === undefined ? {} : { cause: again(value.cause) }),
       };
     }
     if (value && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toModel(item)]));
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, again(item)]));
     }
     return value;
   }
+  const toModel = value => redact(value, true);
+
 
   function logSafeWindow(value, options = {}) {
     if (Array.isArray(value)) return value.length && value.every((item) => typeof item === 'string') // joining [] would give ['']
       ? logSafeWindow(value.join('\n'), options).split('\n') : value.map((item) => logSafeWindow(item));
-    if (value instanceof Error) return logSafeWindow(toModel(value));
+    if (value instanceof Error) return logSafeWindow(redact(value, false));
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, logSafeWindow(item)]));
     if (typeof value !== 'string') return value;
     const lines = value.split('\n');
@@ -305,10 +351,11 @@ function makeRedactor(secrets) {
     }
     const lineEnds = new Set(lines.map((line, i) => offsets[i] + line.length - (line.endsWith('\r') ? 1 : 0)));
     const pem = pemSpans(value, options.pemOpen ?? null, options.partialMarker).spans;
-    const spans = [...pem];
+    const linear = mergeSpans([...linearSpans(value)]);
+    const spans = [...pem, ...linear];
     const add = (start, end) => spans.push([start, end]);
     for (const secret of values) for (const span of occurrences(value, secret)) add(...span);
-    for (const pattern of [...PATTERNS, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
+    for (const pattern of [...PATTERNS, SPLIT_GITLAB, BEARER_WINDOW, HEX_WINDOW, BASE64_WINDOW]) {
       if (options.namedOnly && pattern === BASE64_WINDOW) continue;
       for (const match of value.matchAll(pattern)) add(match.index, match.index + match[0].length);
     }
@@ -382,10 +429,11 @@ function makeRedactor(secrets) {
       };
       for (const rule of JOINED_RULES) {
         if (options.namedOnly && rule.genericBase64) continue;
+        const view = joined; // as on main: a Linear key never shortens a joined scan
         rule.re.lastIndex = 0;
         const matched = []; // this rule's matches, in order: a join inside one needs no second try
         let found;
-        while ((found = rule.re.exec(joined)) !== null) {
+        while ((found = rule.re.exec(view)) !== null) {
           const end = take(rule, found.index, found.index + found[0].length);
           if (end === null) { rule.re.lastIndex = found.index + 1; continue; }
           matched.push([found.index, found.index + found[0].length]);
@@ -399,7 +447,7 @@ function makeRedactor(secrets) {
           if (point < reach) continue; // inside a match of this rule: tried already
           if (!word(joined.charCodeAt(point - 1)) && !base64(joined.charCodeAt(point - 1))) continue; // a real edge: `re` saw it
           rule.join.lastIndex = point;
-          const again = rule.join.exec(joined);
+          const again = rule.join.exec(view);
           if (!again) continue;
           const end = take(rule, point, point + again[0].length);
           if (end === null) continue; // rejected: a later join inside it may still start a token
@@ -411,31 +459,47 @@ function makeRedactor(secrets) {
       let bearerRun = -1; // end of the token run the last Bearer scanned: a later Bearer inside it is covered already
       for (const found of joined.matchAll(/bearer/gi)) {
         if (found.index < bearerRun) continue;
-        const after = found.index + 6;
-        let at = after;
+        const keywordEnd = found.index + 6;
+        let at = keywordEnd;
         while (at < joined.length && (joined[at] === ' ' || joined[at] === '\t')) at++;
         if (joined[at] === '\n') {
           at++;
           while (at < joined.length && (joined[at] === ' ' || joined[at] === '\t')) at++;
         }
-        if (at === after && !joinAt.has(after)) continue; // no separator: not a Bearer token
+        if (at === keywordEnd && !joinAt.has(keywordEnd)) continue; // no separator: not a Bearer token
         let end = at;
-        while (end < joined.length && tokenChar(joined.charCodeAt(end))) end++;
+        while (end < joined.length && tokenChar(joined.charCodeAt(end))) end++; // as on main: never mask less after a Bearer
         bearerRun = end;
         if (end - at >= 16 && crosses(found.index, end)) addJoined(found.index, end);
       }
-      for (const [start, end] of jwtSpans(joined, true)) if (crosses(start, end)) addJoined(start, end);
-      const newlines = [];
-      for (let at = joined.indexOf('\n'); at >= 0; at = joined.indexOf('\n', at + 1)) newlines.push(at);
-      // a quoted value may not cross a join or a kept break; the whole match must cross a join (so a split key counts)
-      const quoteLimit = (start) => Math.min(after(joinPoints, start), after(newlines, start));
-      for (const found of keyValueSpans(joined, quoteLimit)) if (crosses(...found.match)) addJoined(...found.value);
-      // a key split by a join starts at most 12 characters before it ('authorization' is 13); the pass above can
-      // miss it when an earlier value ran over that join and swallowed the key's first part
-      for (const point of joinPoints) {
-        for (let at = Math.max(0, point - 12); at < point; at++) {
-          const found = keyValueAt(joined, at, quoteLimit);
-          if (found && crosses(...found.match)) addJoined(...found.value);
+      // JWT and authorization scanners join across a complete Linear key, as on main: never mask less than main.
+      let from = 0;
+      let nextJoin = 0;
+      for (const stop of [joined.length]) {
+        const firstJoin = nextJoin;
+        while (nextJoin < joinPoints.length && joinPoints[nextJoin] < stop) nextJoin++;
+        if (nextJoin > firstJoin) {
+          const points = joinPoints.slice(firstJoin, nextJoin).map(point => point - from);
+          scanValues(joined.slice(from, stop), from, points);
+        }
+        if (joinPoints[nextJoin] === stop) nextJoin++;
+        from = stop;
+      }
+
+      function scanValues(text, offset, points) {
+        const crossesJoin = ([start, end]) => after(points, start) < end;
+        const addValue = ([start, end]) => addJoined(offset + start, offset + end);
+        for (const span of jwtSpans(text, true)) if (crossesJoin(span)) addValue(span);
+        const newlines = [];
+        for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) newlines.push(at);
+        const quoteLimit = start => Math.min(after(points, start), after(newlines, start));
+        const addMatch = found => {
+          if (found && crossesJoin(found.match)) addValue(found.value);
+        };
+        for (const found of keyValueSpans(text, quoteLimit)) addMatch(found);
+        // A prior value may swallow the beginning of a split authorization keyword.
+        for (const point of points) {
+          for (let i = Math.max(0, point - 12); i < point; i++) addMatch(keyValueAt(text, i, quoteLimit));
         }
       }
     }

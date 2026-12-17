@@ -40,9 +40,12 @@ Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetin
 | GitHub (`source.kind: "github"`) | A read-only web standup for one repository. Run from a checkout with `github-mcp-server` 1.14.0 and a fine-grained read-only token file. Call features and review are unavailable. |
 | Jira (`source.kind: "jira"`) | A read-only web standup for one Jira Cloud project. Use a dedicated account with read access to that project and a scoped token file. Every RFactory member can see the standup items read by that account. Call features and review are unavailable. |
 | GitLab (`source.kind: "gitlab"`) | A read-only web standup for one `gitlab.com` project. Use a `read_api` token in a `0600` file (never in the environment). Call features and review are unavailable. |
+| Linear (`source.kind: "linear"`) | A fresh read-only standup for one `team_id` or `project_id` (lowercase UUID). Mount a personal API key with Read permission in a regular `0600` file. It needs access to the chosen team or all participating project teams. |
 | Local Git (`source.kind: "local-git"`) | Members can view one offline clone and rerun the inferred branch standup. |
 
-Use the scope examples for the four standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
+Linear counts completed issues as done, started as in progress, and triage, backlog and unstarted as left. All other types count as unknown and blocked stays zero. Empty reads show zero counts. A truncation message means the counts cover only the issues read. Live verification is pending. [Example team scope and project alternative](../README.md#linear)
+
+Use the scope examples for the five standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
 To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
 
@@ -121,3 +124,13 @@ Approvers and admins must also be members. A mismatch prevents startup with `rol
 | Captions garble a request or a Meet dialog blocks the view | Check the **Call** log for the recognised request and compare it with what was said. If the log shows captions arrived without a question, check how the sentence starts. A garbled repository name or card key can prevent the intended action or lookup. The “Captions and translation” dialog and these recognition problems are tracked together. The live check is pending. [Caption recognition issue](https://github.com/olafkfreund/RFactory/issues/80) · [Recorded captions results](https://github.com/olafkfreund/RFactory/issues/52#issuecomment-7228637873) |
 
 For an authorised multi-participant check, use the [test runbook](multi-participant-test.md).
+
+### Confluence standup notes
+
+**Activation is blocked on the owner.** The current writer has no verified tenant permission tuple. The REST fixtures are derived from public documentation. Before release, capture sanitized parent and space-operation responses for the named approver with and without permission to create a page. Separately verify the issuance screen shows a scoped Confluence token with exactly `read:page:confluence`, `read:space:confluence` and `write:page:confluence`. Mount that issuance in an absolute, regular mode-0600 file containing only the token.
+
+One Factory entry in `projects.allow` may have a `confluence_notes` object with `cloud_id`, canonical HTTPS `site`, decimal string `space_id` and `parent_page_id`, normalized `approver_email` and absolute `token_file`. The owner must be a current project workspace member with the approver role. The email identifies the signed-in approver and the token’s Basic username. Give the credential its own file and value. Notes must be enabled and the feature switch is `RFACTORY_CONFLUENCE_NOTES=on`. Keep it off pending release verification. The repository publication key is independent.
+
+Run one active publisher on the persistent actions journal. After approving notes, the bound approver reviews the frozen Markdown, page title, parent, space and audience notice before confirming. Readers follow Confluence permissions. RFactory has not verified the audience.
+
+If the result is uncertain, use **Check Confluence status**. A dispatch marker permits read-only reconciliation against the title, destination and approved payload. Keep the 90-day journal through restarts and rollback. To disable publication, turn off the switch and remove the token mount. Reconcile outstanding attempts read-only against the original destination. Published pages remain under the site's editorial controls.

@@ -1141,7 +1141,7 @@ test('notes repository publication: capability gate, explicit selection, preview
   let confirmResult = { ok: true, status: 200, body: { outcome: 'unconfirmed', text: `Pending check ${hostile}` } };
   let statusResult = { ok: true, status: 200, body: { outcome: 'succeeded', pull_request_url: 'https://github.com/org/repo/pull/42', text: 'PR #42 opened.' } };
   let activeSlug = 'alpha';
-  let existingPublication;
+  let existingPublication, cfConfirm, cfStatus;
 
   const realFetch = global.fetch;
   const realInterval = global.setInterval;
@@ -1162,6 +1162,12 @@ test('notes repository publication: capability gate, explicit selection, preview
       return { ok: false, status: 404, json: async () => ({}) };
     }
     if (url.startsWith('/api/notes?')) return { ok: true, status: 200, json: async () => notesResponse };
+    if (url.includes('/set-pub/confluence/preview')) return Response.json({operation_id:'op',hash:'hash',
+      title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net',space_id:'20',parent_page_id:'10',
+      markdown:hostile,audience:'Readers follow Confluence permissions. RFactory has not verified the audience.'});
+    if (url.includes('/set-pub/confluence/confirm')) return cfConfirm || Response.json({outcome:'uncertain'});
+    if (url.includes('/set-pub/confluence/status')) return cfStatus || Response.json({outcome:'succeeded',page_id:'30',
+      link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'});
     if (url.startsWith('/api/notes/set-pub/publication?')) {
       return { ok: true, status: 200, json: async () => ({ repositories: [{ id: 'r1', name: 'org/repo' }, { id: 'r2', name: `org/second ${hostile}` }] }) };
     }
@@ -1199,6 +1205,71 @@ test('notes repository publication: capability gate, explicit selection, preview
   assert.ok(list.all().some((n) => n.tag === 'a' && n.textContent === 'Download' && n.attrs.href === '/api/notes/set-pub/download?project=proj-a'));
   assert.ok(btnTexts().includes('Discard'));
 
+  const cfButton = label => list.all().find(n => n.tag === 'button' && n.textContent === label);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true,project:{id:'proj-b'}}];
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true}];
+  await loadNotes(doc);
+  notesResponse.can_approve = false;
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.can_approve = true;
+  await loadNotes(doc);
+  for (const [status,body] of [[403,{error:'forbidden'}],[409,{outcome:'refused'}]]) {
+    await cfButton('Publish to Confluence').listeners.click();
+    cfConfirm = Response.json(body,{status});
+    await cfButton('Confirm Confluence publication').listeners.click();
+    assert.ok(cfButton('Publish to Confluence'));
+    assert.ok(!cfButton('Check Confluence status'));
+  }
+  cfConfirm = null;
+  await cfButton('Publish to Confluence').listeners.click();
+  await cfButton('Confirm Confluence publication').listeners.click();
+  cfStatus = Response.json({error:'not-found'},{status:404});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.ok(cfButton('Publish to Confluence'));
+  cfStatus = null;
+  await cfButton('Publish to Confluence').listeners.click();
+  assert.ok(list.all().some(n => n.tag === 'pre' && n.textContent === hostile));
+  for (const text of ['Standup 2026-11-29 set-pub','https://example.atlassian.net','Space ID 20','Parent page ID 10',
+    'Readers follow Confluence permissions. RFactory has not verified the audience.']) assert.ok(list.textContent.includes(text));
+  assert.deepEqual(calls.at(-1).body,{});
+  await cfButton('Confirm Confluence publication').listeners.click();
+  assert.ok(list.textContent.includes('Confluence publication could not be confirmed.'));
+  assert.deepEqual(calls.at(-1).body,{operation_id:'op',hash:'hash'});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=op&project=proj-a');
+  assert.ok(list.all().some(n => n.tag === 'a' && n.attrs.href === 'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'));
+
+  notesResponse = {sets:[],can_approve:true,confluence_recovery:[{set_id:'set-pub',project_id:'proj-a',operation_id:'restored',
+    title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net'}]};
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence') && !cfButton('Confirm Confluence publication'));
+  cfStatus = Response.json({outcome:'refused'},{status:403});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.ok(!cfButton('Check Confluence status'));
+  await loadNotes(doc);
+  assert.ok(cfButton('Check Confluence status'), 'a fresh owner listing restores status after 403');
+
+  let finishStatus;
+  cfStatus = new Promise(resolve => { finishStatus = resolve; });
+  const checking = cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).method,'GET');
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=restored&project=proj-a');
+  const verified = {page_id:'30',link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'};
+  Object.assign(notesResponse.confluence_recovery[0], verified);
+  await loadNotes(doc);
+  const hasVerifiedLink = () => list.all().some(n => n.tag === 'a' && n.attrs.href === verified.link);
+  assert.ok(hasVerifiedLink(), 'poll after journal success shows the verified link while status is in flight');
+  finishStatus(Response.json({outcome:'succeeded',...verified}));
+  await checking;
+  await loadNotes(doc);
+  assert.ok(hasVerifiedLink());
+  notesResponse.confluence_recovery = [];
+  await loadNotes(doc);
+  assert.ok(!hasVerifiedLink());
   // With can_publish:true, Repository publication appears and loads repositories on click
   notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };
   await loadNotes(doc);
@@ -1646,6 +1717,32 @@ test('initial and live description previews show literal complete texts before a
   assert.ok(byId['actions-pending'].textContent.includes('(empty)'));
 });
 
+
+test('Linear standalone page shows workflow names as text, source, issue freshness and truncation', async t => {
+  const items = ['done', 'in_progress', 'left', 'unknown'].map((state, n) => ({
+    id: 'LIN-' + n, state, source_state: '<b>Status ' + n + '</b>', title: '<img src=x>',
+    url: 'https://github.com/o/r/issues/1', evidence: [],
+  }));
+  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z',
+    truncated: true, summary: 'Linear team: 1 done. The team has more issues than were read.' };
+  const p = await projectPage(t, '/', { config: { source: 'linear', projects: false },
+    routes: { '/api/standup': [200, reply] } });
+  assert.equal(p.byId.call.hidden, true);
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  assert.equal(p.streams.length, 0);
+  assert.match(p.byId.destination.textContent, /Counts are taken from Linear issue workflow states/);
+  for (const item of items) {
+    const list = p.byId[item.state];
+    assert.ok(list.textContent.includes(item.source_state));
+    assert.ok(list.textContent.includes(item.title));
+    assert.ok(!list.all().some(n => ['a', 'b', 'img'].includes(n.tag)));
+  }
+  assert.match(p.byId.age.textContent, /newest issue update/);
+  assert.equal(p.byId.summary.textContent, reply.summary);
+  render(p.doc, { ...reply, newest_update: null, summary: null, summary_error: 'unavailable' });
+  assert.match(p.byId.age.textContent, /no issue updates/);
+  assert.match(p.byId.summary.textContent, /issue list/);
+});
 
 test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
   const { doc, byId } = notesShim();

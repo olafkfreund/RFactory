@@ -1670,7 +1670,8 @@ test('Jira credential environment names are refused regardless of case or word o
   for (const name of ['JIRA_API_TOKEN', 'ATLASSIAN_TOKEN', 'TOKEN_JIRA', 'rfactory_jira_key', 'secret_atlassian', 'jira_password']) {
     const env = { [name]: jiraToken };
     assert.throws(() => refuseJiraEnv(env), { message: 'key-in-environment' });
-    assert.doesNotThrow(() => refuseKeyEnv(env));
+    if (/atlassian/i.test(name)) assert.throws(() => refuseKeyEnv(env), /key-in-environment/);
+    else assert.doesNotThrow(() => refuseKeyEnv(env));
   }
   assert.doesNotThrow(() => refuseJiraEnv({ RFACTORY_SCOPE_FILE: '/tmp/scope', JIRA_PROJECT: 'ABC' }));
 });
@@ -2212,27 +2213,28 @@ test('composeStandalone refuses Factory features and missing GitLab tokens befor
   } }), source);
 });
 
-test('main starts GitLab on loopback with only scope and roles, deferring reads until member standup', async (t) => {
+for (const kind of ['gitlab', 'linear']) test('main starts ' + kind + ' on loopback with only scope and roles, deferring reads until member standup', async (t) => {
   const { main } = require('../server.js');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-gitlab-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-' + kind + '-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const tokenFile = path.join(dir, 'token');
   const scopeFile = path.join(dir, 'scope.json');
   fs.writeFileSync(tokenFile, gitlabToken, { mode: 0o600 });
-  fs.writeFileSync(scopeFile, JSON.stringify(gitlabScope(tokenFile)));
+  fs.writeFileSync(scopeFile, JSON.stringify(kind === 'gitlab' ? gitlabScope(tokenFile) : linearScope(tokenFile)));
   const probe = http.createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
+  const credentialEnv = kind === 'gitlab' ? 'GL_TOKEN' : 'LINEAR_KEY';
   const saved = process.env;
   const realFetch = globalThis.fetch;
   const urls = [];
   try {
-    process.env = { RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port), GL_TOKEN: gitlabToken };
+    process.env = { RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port), [credentialEnv]: gitlabToken };
     await assert.rejects(main(), { message: 'key-in-environment' });
-    delete process.env.GL_TOKEN;
+    delete process.env[credentialEnv];
     globalThis.fetch = async (url, init) => {
-      urls.push([url.href, init.headers['PRIVATE-TOKEN']]);
+      urls.push([String(url), init.headers['PRIVATE-TOKEN'] ?? init.headers.Authorization]);
       return new Response(null, { status: 403 });
     };
     const server = await main();
@@ -2241,13 +2243,13 @@ test('main starts GitLab on loopback with only scope and roles, deferring reads 
     assert.equal(server.address().address, '127.0.0.1');
     const base = 'http://127.0.0.1:' + port;
     const headers = { 'X-Forwarded-Email': ME };
-    assert.deepEqual(await (await realFetch(base + '/api/config', { headers })).json(), { commit: '', projects: false, source: 'gitlab' });
+    assert.deepEqual(await (await realFetch(base + '/api/config', { headers })).json(), { commit: '', projects: false, source: kind });
     assert.equal((await realFetch(base + '/api/standup', { method: 'POST', headers: { 'X-Forwarded-Email': 'x@example.com' } })).status, 403);
     assert.deepEqual(urls, []);
     const r = await realFetch(base + '/api/standup', { method: 'POST', headers });
     assert.equal(r.status, 502);
     assert.deepEqual(await r.json(), { error: 'source-auth' });
-    assert.deepEqual(urls, [['https://gitlab.com/api/v4/projects/team%2Fproject', gitlabToken]]);
+    assert.deepEqual(urls, [[kind === 'gitlab' ? 'https://gitlab.com/api/v4/projects/team%2Fproject' : 'https://api.linear.app/graphql', gitlabToken]]);
   } finally { process.env = saved; globalThis.fetch = realFetch; }
 });
 
@@ -2315,6 +2317,198 @@ test('composed actions refuse stale build approvals over HTTP', async (t) => {
     assert.equal(calls, 0);
   }
 });
+
+const linearReplay = require('../../core/test/fixtures/linear-graphql.json');
+const linearScope = token_file => ({ name: 'test', writes_enabled: false, brain: { destination: 'rfactory-host' },
+  source: { kind: 'linear', team_id: linearReplay.team[0].request.variables.id, token_file } });
+
+test('Linear member standup discards partial data and raw errors without logging credentials', async t => {
+  const { createLinearSource } = require('@rfactory/core/src/sources/linear.js');
+  const scope = linearScope(), token = 'synthetic-member-linear-key';
+  const first = structuredClone(linearReplay.team[0].response);
+  first.data.team.issues.nodes[0].title = 'private-first-page-marker';
+  let calls = 0;
+  const source = createLinearSource({ scope, token, fetch: async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), linearReplay.team[calls].request);
+    return Response.json(++calls === 1 ? first : linearReplay.partial);
+  } });
+  const get = await start(t, { source, scope, redactor: makeRedactor([token]) });
+  const logs = [];
+  for (const stream of [process.stdout, process.stderr]) t.mock.method(stream, 'write', chunk => { logs.push(String(chunk)); return true; });
+  const r = await get('/api/standup?team_id=foreign', { method: 'POST', body: '{"project_id":"foreign"}' });
+  const body = await r.text();
+  assert.equal(calls, 2);
+  assert.equal(r.status, 502);
+  assert.deepEqual(JSON.parse(body), { error: 'source-error' });
+  for (const marker of [token, 'private-first-page-marker', 'synthetic-message-marker', 'synthetic-extension-marker']) {
+    assert.ok(!body.includes(marker) && !logs.join('').includes(marker));
+  }
+});
+
+test('Linear routes require membership and enforce the standalone allowlist', async t => {
+  const source = { kind: 'linear', snapshot: assert.fail };
+  const get = await start(t, { scope: linearScope(), source });
+  assert.deepEqual(await (await get('/api/config')).json(), { commit: '', projects: false, source: 'linear' });
+  for (const p of ['/api/projects', '/api/call', '/api/review', '/live.js', '/desktop.html', '/api/actions']) {
+    assert.equal((await get(p)).status, 404);
+  }
+  assert.equal((await get('/api/config', {}, null)).status, 401);
+  assert.equal((await get('/api/standup', { method: 'POST' }, 'foreign@example.test')).status, 403);
+});
+
+test('Linear composition refuses credential environment names, features and missing keys', async () => {
+  const { composeStandalone } = require('../server.js');
+  const options = { scope: linearScope(), token: 'dummy-token', env: {}, createSource: assert.fail };
+  for (const field of ['writes_enabled', 'lookups_enabled', 'shares_enabled', 'notes_enabled', 'investigations_enabled',
+    'elevated_builds_enabled', 'test_watch_enabled', 'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...options.scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['RFACTORY_CALLS', 'RFACTORY_DESKTOP']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '1' } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['LiNeAr_ToKeN', 'KEY_LINEAR', 'passwordLinear', 'secret_linear']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '' } }), { message: 'key-in-environment' });
+  }
+  await assert.rejects(composeStandalone({ ...options, token: '' }), { message: 'linear-token-missing' });
+});
+
+test('Linear standup reports scope, empty and truncated counts and fixed failures', async t => {
+  const scope = linearScope();
+  scope.source = { kind: 'linear', project_id: scope.source.team_id };
+  let raw;
+  const source = { kind: 'linear', snapshot: async (...args) => {
+    assert.deepEqual(args, []);
+    if (typeof raw === 'string') throw new Error(raw);
+    return raw;
+  } };
+  const get = await start(t, { source, scope, redactor: makeRedactor([SECRET]) });
+  const run = () => get('/api/standup?project=foreign', { method: 'POST' });
+  for (const truncated of [false, true]) {
+    raw = { items: truncated ? [{ state: 'done', title: SECRET }] : [], truncated };
+    const reply = await (await run()).json();
+    assert.ok(reply.summary.startsWith('Linear project ' + scope.source.project_id));
+    assert.equal(reply.counts.done, raw.items.length);
+    assert.match(reply.summary, truncated ? /more issues/ : /No issues/);
+    if (truncated) assert.equal(reply.items[0].title, '[redacted]');
+  }
+  for (const [error, code] of [['linear-http-401', 'source-auth'], ['linear-http-403', 'source-auth'],
+    ['source-timeout', 'source-timeout'], ['linear-http-500', 'source-error']]) {
+    raw = error;
+    const r = await run();
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: code });
+  }
+});
+
+test('startup refuses Confluence credential environment even with publication disabled', () => {
+  const { refuseKeyEnv } = require('../server.js');
+  for (const name of ['CONFLUENCE_API_TOKEN','CONFLUENCE_BASIC_AUTH','CONFLUENCE_AUTHORIZATION','ATLASSIAN_BASIC_AUTH'])
+    assert.throws(() => refuseKeyEnv({[name]: '', RFACTORY_CONFLUENCE_NOTES:'off'}), /key-in-environment/);
+  assert.doesNotThrow(() => refuseKeyEnv({RFACTORY_CONFLUENCE_NOTES:'on'}));
+});
+
+test('Confluence routes bind all verbs to owner and reject extra fields before provider access', async t => {
+  const f = require('../../core/test/fixtures/confluence-notes-rest.json');
+  const roles = rolesFor(ME+',other@example.com',ME+',other@example.com');
+  const scope = structuredClone(scope52);
+  scope.notes_enabled = true;
+  scope.meeting_workspaces = {members:{[BETA]:[ME,'other@example.com']}};
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes = {...f.binding,approver_email:ME};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cf-notes-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const {composeWrites} = require('../server.js');
+  for (const key of ['RFACTORY_NOTES','RFACTORY_CONFLUENCE_NOTES']) {
+    const previous = process.env[key];
+    process.env[key] = 'on';
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const token = 'synthetic-notes-secret', pair = ME+':'+token, encoded = Buffer.from(pair).toString('base64');
+  const planted = [token,pair,encoded].join(' ');
+  const logs = [];
+  t.mock.method(console,'error',(...args) => logs.push(args.join(' ')));
+  const world = projectWorld();
+  const calls = [];
+  let failGet = true;
+  const options = {scope,brain:{note(){}},source:world.source,roles,dir,redactor:makeRedactor([pair,encoded,token]),
+    confluenceToken:token, fetch:async (url,opts) => {
+      calls.push(opts.method);
+      if (failGet || opts.method === 'POST') return new Response(planted,{status:403});
+      return Response.json(url.endsWith('/10') ? f.parent : url.endsWith('/operations') ? f.allow : f.empty);
+    }};
+  assert.equal((await composeWrites(options)).notes.confluence,null);
+  const {notes} = await composeWrites({...options,confluencePermission:f.allow.operations[0]});
+  notes.startCall(1,{project:{id:BETA,name:'Beta'}});
+  notes.note({kind:'decision',text:'Private text'},{snapshotKeys:new Set(),speaker:'Someone',generation:1});
+  notes.endCall();
+  const [set] = notes.list(ME,BETA).sets;
+  await notes.approve(set.id,ME,set.hash,BETA);
+  const get = await startActions(t,{source:world.source,scope,roles,notes});
+  const url = verb => '/api/notes/'+set.id+'/confluence/'+verb+'?project='+BETA;
+  const preview = async () => (await get(url('preview'),{body:{}})).json();
+  const {operation_id,hash} = await preview();
+  assert.match(hash,/^[a-f0-9]{64}$/);
+  for (const verb of ['preview','confirm','status']) {
+    const endpoint = url(verb) + (verb === 'status' ? '&operation_id='+operation_id : '');
+    const opts = {method:verb === 'status' ? 'GET':'POST',body:verb === 'confirm' ? {operation_id,hash} : {}};
+    for (const res of [await get(endpoint,{...opts,email:'other@example.com'}),
+      await get(endpoint+'&markdown=bad',opts), ...(verb === 'status' ? [] : [await get(endpoint,{...opts,body:{...opts.body,site:'bad'}})])]) {
+      assert.ok([400,403].includes(res.status));
+      assert.deepEqual(Object.keys(await res.json()),['error']);
+    }
+  }
+  scope.meeting_workspaces.members[BETA] = ['other@example.com'];
+  assert.equal((await get(url('confirm'),{body:{operation_id,hash}})).status,403);
+  scope.meeting_workspaces.members[BETA].push(ME);
+  assert.equal((await get(url('preview'),{body:{'':''}})).status,400);
+  assert.equal(calls.length,0);
+  let uncertainId;
+  for (const body of [{operation_id,hash},null]) {
+    if (!body) failGet = false;
+    const p = body ?? await preview();
+    if (!body) uncertainId = p.operation_id;
+    const response = await get(url('confirm'),{body:{operation_id:p.operation_id,hash:p.hash}});
+    const raw = await response.text();
+    assert.equal(JSON.parse(raw).text,'Confluence publication could not be confirmed.');
+    const journal = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => fs.readFileSync(path.join(dir,f),'utf8')).join('');
+    for (const secret of [token,pair,encoded]) assert.ok(!(raw+journal+logs.join('')).includes(secret));
+  }
+  const reopened = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const read = await startActions(t,{source:world.source,scope,roles,notes:reopened});
+  const list = email => read('/api/notes?project='+BETA,{method:'GET',email}).then(r=>r.json());
+  const before = calls.length;
+  const restored = await list(ME);
+  assert.deepEqual(restored.sets,[]);
+  const [entry] = restored.confluence_recovery;
+  assert.deepEqual(entry,{set_id:set.id,project_id:BETA,operation_id:uncertainId,site:f.binding.site,
+    title:'Standup '+set.started_at.slice(0,10)+' '+set.id});
+  assert.equal(calls.length,before);
+  const status = await read(url('status')+'&operation_id='+entry.operation_id,{method:'GET'});
+  assert.equal((await status.json()).outcome,'uncertain');
+  assert.deepEqual(calls.slice(before),['GET','GET']);
+  const afterStatus = calls.length;
+  assert.deepEqual((await list('other@example.com')).confluence_recovery ?? [],[]);
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes.parent_page_id = '999';
+  const changed = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const changedGet = await startActions(t,{source:world.source,scope,roles,notes:changed});
+  const hidden = await (await changedGet('/api/notes?project='+BETA,{method:'GET'})).json();
+  assert.deepEqual(hidden.confluence_recovery ?? [],[]);
+  assert.equal(calls.length,afterStatus);
+  assert.equal(calls.filter(x=>x==='POST').length,1);
+});
+
+for (const [method,framing] of [['GET',{'content-length':'2'}],['GET',{'transfer-encoding':'chunked'}],['POST',{}]]) {
+  test('Confluence rejects and drains '+method+' '+JSON.stringify(framing)+' before status lookup', async () => {
+    const scope = {...scope52,meeting_workspaces:{members:{[BETA]:[ME]}}};
+    let lookups = 0, drained = false, code;
+    const notes = {confluence:{access:() => true,status:async () => {lookups++; return {status:200};}}};
+    const app = createApp({roles:rolesFor(ME,ME),source:projectWorld().source,scope,notes});
+    const operation = '00000000-0000-4000-8000-000000000001';
+    const req = {method,url:'/api/notes/s/confluence/status?project='+BETA+'&operation_id='+operation,
+      headers:{'x-forwarded-email':ME,...framing},resume() {drained=true;}};
+    await app.listeners('request')[0](req,{writeHead(status) {code=status;},end() {}});
+    assert.deepEqual([code,drained,lookups],[400,true,0]);
+  });
+}
 
 test('only a retained page approval stages its exact redacted title for a separate scoped action decision', async t => {
   const marker = 'synthetic-private-marker';
