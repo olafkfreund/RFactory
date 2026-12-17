@@ -16,7 +16,6 @@
   "106": "verify lifecycle.sh",
   "110": "k3d gate.sh",
   "123": "verify e2e.sh",
-  "125": "k3d k11.sh",
   "126": "k3d mk-tls.sh",
   "128": "verify liveview.sh",
   "142": "verify share.sh",
