@@ -57,7 +57,7 @@ The lead ends the test call, confirms the desktop was released, restores the pre
 
 ## Evidence
 
-Pending live capture.
+- 1 blocked (2026-12-17, D1 window): timing on via factory-gitops #466, off via #467 (both verified in the live Deployments; desktops app back on `main`, Synced/Healthy, site 302). Sample 1 (generation 1, project 5d78d4b9, observer in the test Meet) logged web `accepted` and `create-requested` only; the runner emitted no `startup-timing` lines while its VM ran for about 6 minutes. Cause: the deployed runner image (`rfactory/runner:bhh2yg30…`) was pinned in cc7146c on 2026-11-25, before the timing code in 2013503 (#93, 2026-11-30), and the guest images are older still. Call ended with the generation-checked stop; VM released. No usable sample; steps 2 and 3 cannot run until the runner and guest images are rebuilt from main and pinned, which is a separate release decision.
 
 ## Review triage
 
