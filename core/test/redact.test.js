@@ -725,6 +725,59 @@ test('error windows scan the text main scans, then find Linear keys (Codex 7ab7a
   assert.equal(makeRedactor([]).toModel(pem + pem), '[redacted][redacted]');
 });
 
+test('#132: a spoken request with a credential, also split by line breaks or spaces, is found; ordinary speech is not', () => {
+  const { containsSpokenCredential } = require('../src/redact.js');
+  const registered = 'synthetic-Registered-0042';
+  const redactor = makeRedactor([registered]);
+  const found = text => containsSpokenCredential(text, redactor);
+  const body = 'Ab1'.repeat(12);
+  const pieces = `${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)}`;
+  for (const request of [
+    // registered secret: line breaks, spaces, and half of it behind a rule that masks the other half
+    'what is synthetic-Regis\ntered-0042 for', 'what is synthetic- Registered- 0042 for', 'the password: synthetic-Regis\ntered-0042',
+    // named credentials wrapped across lines: token prefix, key and value, bearer
+    `use ghp_${body.slice(0, 18)}\n${body.slice(18)} please`, `use sk-${body.slice(0, 9)}\n  ${body.slice(9)} please`,
+    'the password\n: synthetic-pass', `send bearer\n${body}`,
+    // named credentials split by spaces: after punctuation, behind a key, with speech after them, far apart
+    `use ghp_${pieces} please`, `use (ghp_${pieces}) please`, `use "ghp_${pieces}"`, `token:ghp_${pieces}`,
+    `token: glpat-${body.slice(0, 8)} ${body.slice(8, 30)}`, `use glpat-${body.slice(0, 21)} ${body.slice(21)} please`,
+    `use lin_api_${pieces} please`, `send bearer ${pieces} please`, `send Bearer ${body.slice(0, 9)} ${body.slice(9, 18)}`,
+    'use AKIA ABCD EFGH IJKL MNOP now', 'use ASIA ABCD EFGH IJKL MNOP please', 'the password: synthetic remainder',
+    `use ghp_${body.slice(0, 18)}${' '.repeat(600)}${body.slice(18)} please`,
+    // read out one character at a time, and a JWT broken after a dot
+    `use ghp_${body.split('').join(' ')} please`, `use eyJ${body.slice(0, 15)}. ${body.slice(0, 15)}.${body.slice(0, 15)} please`,
+    `use eyJ${'Ab12 '.repeat(22).trim()}.abc.def please`, 'the api key: xy123 is old', 'my API key = xy123',
+    `use gh\np_${pieces} please`, 'the api ke\ny: xy123 is old', 'is https://zoom.us/j/123456789?pwd= Ab12 Cd34 still valid?',
+    'is https://zoom.us/j/123456789? pwd=Ab12Cd34 still valid?', 'is https://zoom.us/j/123456789?pwd = Ab12Cd34 still valid?', `what about myghp_${pieces}?`, `what about myglpat-${body.slice(0, 10)} ${body.slice(10, 24)}?`,
+    // what toModel finds on one line is refused too: the words after it may belong to it
+    `what is ghp_${body} for`, 'the password: synthetic-pass is old']) {
+    assert.equal(found(request), true, request);
+  }
+  for (const speech of ['what is blocked today?', 'what is blocked today?\nAnd who owns FCT-12?',
+    'a risk-based plan for the ask-me-anything desk - please skip the task', 'ask Asia about the sk- prefix and ghp_ tokens please',
+    'please check the sk- prefix in the documentation today', 'what does the sk- prefix mean in our redaction rules?',
+    'we need to support xoxb- tokens in Slack', 'what is the cfk_ prefix used for in this project',
+    'who is the bearer of the message about the release', 'who is the bearer of the message about FCT-12?',
+    'is the bearer token in PR 42 expired?', 'which api key do we use for staging?', 'is https://zoom.us/j/123456789 still the right room?', 'task-1 is done and task-2 is waiting for the risk-based review of 3 cards', 'did FCT-12 and FCT-340 move to done on the 4th?']) {
+    assert.equal(found(speech), false, speech);
+  }
+  // a 64 KiB line stays linear: 16 KiB takes a quarter of the time, not a sixteenth
+  for (const unit of ['sk- ab ', 'sk-!', 'sk- ']) {
+    const time = (length) => {
+      const line = unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+      let best = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const started = process.hrtime.bigint();
+        assert.equal(found(line), false);
+        best = Math.min(best, Number(process.hrtime.bigint() - started) / 1e6);
+      }
+      return best;
+    };
+    const [small, large] = [time(16384), time(65536)];
+    assert.ok(large < Math.max(small, 5) * 10 && large < 2000, `${unit}: ${small} ms then ${large} ms`);
+  }
+});
+
 // #128: doubled carriage returns inside a marker split at the eviction
 test('a doubled carriage return before a blank evicted line does not complete a false PEM END', () => {
   const r = makeRedactor([]);

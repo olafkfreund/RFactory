@@ -567,4 +567,38 @@ function containsPreviewCredential(text, redactor) {
   return false;
 }
 
-module.exports = { makeRedactor, containsPreviewCredential };
+// #132: a spoken request is refused, not masked: a credential split by spaces has no reliable end.
+// The views above join line breaks only. Here a word that starts a token is joined with the words after it, one at a
+// time, until a token rule first matches: a token ends at a word end. Ordinary words can complete a token body
+// ("the sk- prefix in the ..."), so that first match needs a digit; AWS ids are capitals only. "bearer" is also an
+// English word ("the bearer token in PR 42"), so the word after it needs a digit of its own.
+// shortcut: a split token with no digit in its first matching words, with its prefix itself split, or an "sk-" token glued to the word before it, is not found; upgrade if captions show one.
+// "sk-" and "bearer" need a word start: "task-1 is done and task-2 ..." is speech.
+const SPOKEN_START = /gh[pousr]_|glpat-|github_pat_|xox[abprs]-|AKIA|ASIA|(?:acw|cfk|rfk)_|lin_api_|eyJ|(?<![A-Za-z0-9])(?:sk-|bearer\s+(?=\S*\d))/gi;
+const SPOKEN_RULES = [...PATTERNS.map(pattern => new RegExp(`^(?:${pattern.source})`)),
+  /^lin_api_[A-Za-z0-9]{20,}/, /^bearer[A-Za-z0-9._~+\/=-]{16,}/i, /^eyJ[\w.-]{37,}/]; // a JWT by its head: its dots may lie past the reach
+// KEY_VALUE's "api key" label as captions spell it, and an invite passcode with spaces around its "pwd" or "=" from a flattened wrap
+const SPOKEN_API_KEY = /\bapi\s+key\s*[:=]\s*\S|(?:[?&]|%3f|%26)\s*pwd\s*(?:=|%3d)\s*\S/i;
+const SPOKEN_REACH = 64; // joined characters: more than any rule's minimum, and the bound that keeps a 64 KiB line linear
+function containsSpokenCredential(text, redactor) {
+  if (containsPreviewCredential(text, redactor)) return true;
+  const words = new RegExp(String.raw`\S{1,${SPOKEN_REACH}}`, 'g');
+  // also with the line breaks joined: a prefix or label may be wrapped and its value split by spaces
+  for (const view of new Set([text, text.replace(INDENTED_BREAK, '')])) {
+    if (SPOKEN_API_KEY.test(view)) return true;
+    for (const { index } of view.matchAll(SPOKEN_START)) {
+      words.lastIndex = index;
+      let joined = '';
+      for (let word; joined.length < SPOKEN_REACH && (word = words.exec(view));) {
+        joined += word[0];
+        const match = SPOKEN_RULES.map(rule => rule.exec(joined)).find(Boolean);
+        if (!match) continue;
+        if (/\d/.test(match[0]) || /^A[KS]IA/.test(joined)) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+module.exports = { makeRedactor, containsPreviewCredential, containsSpokenCredential };

@@ -1037,13 +1037,67 @@ test('caption credentials are redacted for brain, events and logs; malformed and
   try {
     await f.manager.start('link');
     await f.heard('1', `Factory, what is ${token}?`, `Name ${token}`); await flush();
-    assert.ok(question.includes('[redacted]'));
+    assert.equal(question, undefined); // #132: refused whole, where main sent it masked
+    assert.equal(f.events.find((e) => e.type === 'question').text, '[redacted]');
     assert.ok(!JSON.stringify(f.events).includes(token));
     f.children[0].stdout.emit('data', `{bad ${token}\n`);
     f.children[0].stdout.emit('data', `${'x'.repeat(65537)}${token}\n`);
     f.children[0].output({ type: 'log', message: token });
     assert.ok(!JSON.stringify(f.events).includes(token));
     const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+  } finally { f.restore(); }
+});
+
+test('#132: a request with a credential split by line breaks or spaces is refused before the brain; ordinary speech is unchanged', async () => {
+  const registered = 'synthetic-Registered-0042';
+  const body = 'Ab1'.repeat(12);
+  const questions = [];
+  const f = setup({ brainTurn: async (_snap, opts) => { questions.push(opts.question); return { text: 'Unknown.' }; },
+    extra: { redactor: makeRedactor([registered]) } });
+  const said = () => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
+  const refusal = 'That request seems to contain a credential, so I did not pass it on. Please ask again without it.';
+  try {
+    await f.manager.start('link');
+    const split = [`what is synthetic- Registered- 0042 for?`, `what is synthetic-Regis\ntered-0042 for?`,
+      `what is ghp_${body.slice(0, 18)}\n${body.slice(18)} for?`, `what is ghp_${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)} for?`,
+      `is the password\n: synthetic-pass right?`, `ask Claude what is synthetic- Registered- 0042 for?`,
+      `send bearer ${body.slice(0, 12)} ${body.slice(12, 24)} now`, `is the password: synthetic-pass remainder right?`, `what is ghp_${body} for?`];
+    for (const [i, text] of split.entries()) {
+      const before = said().length;
+      await f.heard(`s${i}`, `Factory, ${text}`); await finishSpeech(f, before);
+      assert.equal(said().slice(before).join(' '), refusal, text);
+      assert.deepEqual(f.events.filter((e) => e.type === 'question').at(-1).text, '[redacted]');
+    }
+    // a split credential in the speaker label does not reach the page either
+    let before = said().length;
+    await f.heard('k1', `Factory, create a card for ghp_${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)}`, `Ann ghp_${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)}`);
+    await finishSpeech(f, before);
+    assert.equal(said().slice(before).join(' '), refusal);
+    assert.deepEqual(f.events.filter((e) => e.type === 'question').at(-1), { type: 'question', id: 'k1', speaker: '[redacted]', text: '[redacted]', kind: 'question' });
+    // a label that is not a short string is dropped whole
+    f.children[0].output({ type: 'heard', id: 'k2', speaker: ['synthetic- Registered- 0042'], text: 'Factory, is synthetic- Registered- 0042 old?', final: true });
+    f.clock.tick(1500); await flush(); await finishSpeech(f, before);
+    assert.equal(f.events.find((e) => e.type === 'question' && e.id === 'k2').speaker, '[redacted]');
+    // several refused requests while one refusal is still being spoken get that one refusal
+    before = said().length;
+    await f.heard('b1', `Factory, what is synthetic- Registered- 0042? Factory, is synthetic- Registered- 0042 old? Factory, who made synthetic- Registered- 0042?`);
+    await f.heard('b2', `Factory, where is synthetic- Registered- 0042?`);
+    await finishSpeech(f, before);
+    assert.equal(said().slice(before).join(' '), refusal);
+    assert.deepEqual(questions, []);
+    const events = JSON.stringify(f.events);
+    for (const piece of ['Registered-', 'tered-0042', body.slice(0, 12), body.slice(18), 'synthetic-pass', 'remainder']) assert.ok(!events.includes(piece), piece);
+    // ordinary speech on one or several lines is unchanged, also when it names a token prefix
+    for (const [i, text] of ['what is blocked today?', 'what is blocked\ntoday and who owns it?', 'what does the sk- prefix mean in our redaction rules?'].entries()) {
+      const before = said().length;
+      await f.heard(`o${i}`, `Factory, ${text}`); await finishSpeech(f, before);
+    }
+    assert.deepEqual(questions, ['what is blocked today?', 'what is blocked\ntoday and who owns it?', 'what does the sk- prefix mean in our redaction rules?']);
+    // a credential cannot keep the bot in the call
+    await f.heard('l1', 'Factory, leave. synthetic- Registered- 0042'); await flush();
+    assert.ok(said().includes('Leaving now.'));
+    assert.ok(!JSON.stringify(f.events).includes('Registered-'));
+    f.children[0].close(); await flush();
   } finally { f.restore(); }
 });
 
@@ -2881,6 +2935,27 @@ function watchCall(t, { scope = { test_watch_enabled: true }, ...options } = {})
   const tick = async (ms) => { await flush(); f.clock.tick(ms); await flush(); };
   return { ...f, start, tick };
 }
+
+test('#132: a watch whose card key spells a registered secret is refused before any card read', async (t) => {
+  const f = watchCall(t, { extra: { redactor: makeRedactor(['FCT-12345', '87654321']) } });
+  const a = await f.start();
+  await a.request('Factory, tell me when the tests on FCT - 12345 finish.'); await flush();
+  assert.equal(a.reads.length, 0);
+  assert.ok(a.speech().join(' ').includes('seems to contain a credential'));
+  assert.ok(!JSON.stringify(f.events).includes('12345'));
+  a.ack(); await flush();
+  await a.request('Factory, tell me when the tests on FCT 12345 finish.'); await flush(); // the key is rebuilt with its hyphen
+  assert.equal(a.reads.length, 0);
+  a.ack(); await flush();
+  a.child.output({ type: 'heard', id: 87654321, speaker: 'Person', text: 'Factory, is 8765 4321 old?', final: true }); // a numeric id is a label too
+  f.clock.tick(1500); await flush();
+  assert.equal(f.events.filter((e) => e.type === 'question').at(-1).id, '[redacted]');
+  assert.ok(!JSON.stringify(f.events).includes('4321'));
+  a.ack(); await flush();
+  await a.request(); // an ordinary watch still reads its card
+  assert.equal(a.reads.length, 1);
+  const stopped = f.manager.stop(); a.child.close(); await stopped;
+});
 
 for (const project of ['Alpha', 'Beta']) {
   test(`test watch isolates late reads when the replacement project is ${project}`, async (t) => {
