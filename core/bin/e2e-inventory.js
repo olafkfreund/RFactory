@@ -27,6 +27,13 @@ function hashOf(record) {
   return createHash('sha256').update(JSON.stringify(canon(facts(record)))).digest('hex');
 }
 
+function factoryObservations(rows) {
+  return Object.fromEntries(names.map(name => [name, {
+    checked: rows?.[name]?.checked ?? false,
+    running: rows?.[name]?.running ?? false,
+  }]));
+}
+
 function build({ cfactory, github, scopes, factories, holds, approved }) {
   const invalid = (name) => { throw new Error(name); };
   if (!plain(factories)) invalid('invalid-factories');
@@ -53,7 +60,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   const setsByKey = new Map();
   const setFor = (key) => {
     if (!setsByKey.has(key)) setsByKey.set(key, { key, github: null, entry: null, project: null, cards: [],
-      factories: Object.fromEntries(names.map((name) => [name, { checked: false, running: false }])) });
+      factories: factoryObservations() });
     return setsByKey.get(key);
   };
   const entryProjection = (e) => ({ id: e.id, connection_id: e.connection_id, project: e.project,
@@ -66,19 +73,23 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     set.entry = entryProjection(entry);
     const project = projectById.get(entry.aifactory_project_id ?? `repo:${entry.id}`);
     set.project = projectProjection(project);
-    set.factories = Object.fromEntries(names.map((name) => [name, { checked: factories[project.id]?.[name]?.checked ?? false,
-      running: factories[project.id]?.[name]?.running ?? false }]));
   }
   for (const repo of github.repos) {
-    const key = keyOf(repo.full_name);
+    // A surviving renamed target still belongs to its approved set during an after-check.
+    const key = keyOf(repo.full_name) ?? approved?.sets.find(s => s.github?.node_id === repo.node_id)?.key;
     if (!key) continue;
     const set = setFor(key);
     if (set.github) invalid('inventory-ambiguous');
     set.github = { node_id: repo.node_id, full_name: repo.full_name, visibility: repo.visibility,
-      archived: repo.archived, pushed_at: repo.pushed_at, updated_at: repo.updated_at,
+      archived: repo.archived, forks_count: repo.forks_count, pushed_at: repo.pushed_at, updated_at: repo.updated_at,
       branches: sorted(repo.branches.map((b) => ({ name: b.name, sha: b.sha })), (b) => b.name),
       issues: sorted(repo.issues.map((i) => ({ number: i.number, pull: i.pull, state: i.state, updated_at: i.updated_at })), (i) => i.number),
       hooks: sorted(repo.hooks.map((h) => ({ id: h.id, host: h.host })), (h) => h.id) };
+  }
+  for (const { key, full_name, node_id } of github.orphans ?? []) {
+    const set = setsByKey.get(key);
+    if (!set?.github?.node_id || node_id === set.github.node_id) invalid('inventory-ambiguous');
+    (set.tombstones ??= []).push({ full_name, node_id });
   }
   const cardProjection = (card) => ({ card_key: card.card_key, repository_id: card.repository_id,
     issue_ref: card.issue_ref, status: card.status, stage_runs: card.stage_runs ? Object.keys(card.stage_runs).length : 0,
@@ -119,7 +130,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     const seen = new Set();
     for (const line of holds[list]) {
       const allowed = list === 'holds' ? ['repository_id', 'github', 'reason'] :
-        list === 'releases' ? ['repository_id', 'github', 'kind', 'by', 'link'] : ['repository_id', 'github', 'by', 'link'];
+        list === 'releases' ? ['repository_id', 'github', 'kind', 'by', 'link', 'node_id', 'aifactory_project_id'] : ['repository_id', 'github', 'by', 'link'];
       if (!plain(line) || Object.keys(line).some((key) => !allowed.includes(key)) ||
           (Object.hasOwn(line, 'repository_id') ? !Number.isInteger(line.repository_id) || Object.hasOwn(line, 'github')
             : typeof line.github !== 'string') ||
@@ -130,6 +141,13 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
         ? set.entry?.id === line.repository_id : set.key === line.github.toLowerCase());
       const token = `${matches[0]?.key}:${line.kind ?? ''}`;
       if (matches.length !== 1 || seen.has(token) || (list === 'archive' && !matches[0].github)) invalid('invalid-holds');
+      if (Object.hasOwn(line, 'node_id') || Object.hasOwn(line, 'aifactory_project_id')) {
+        const set = matches[0];
+        const orphanRelease = set.tombstones?.some(t => t.node_id === line.node_id);
+        if (line.kind !== 'unpaired' || !line.github || !line.node_id ||
+            (!orphanRelease && (set.entry || line.node_id !== set.github?.node_id)) ||
+            !(line.aifactory_project_id === null || typeof line.aifactory_project_id === 'string' && line.aifactory_project_id.trim())) invalid('invalid-holds');
+      }
       seen.add(token);
     }
   }
@@ -139,7 +157,16 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     .map((line) => Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === 'github' ? v.toLowerCase() : v])))]));
   const scopeIds = new Set([...scopes.cluster, ...scopes.p620]);
   for (const set of sets) {
-    const reasons = [];
+    // An owner-released CFactory canary still has GitHub and manual work on the next list.
+    const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
+    if (carry && !set.tombstones) {
+      if (set.entry || set.github?.node_id !== carry.node_id ||
+          scopeIds.has(carry.aifactory_project_id) || projectById.has(carry.aifactory_project_id)) invalid('invalid-holds');
+      set.aifactory_project_id = carry.aifactory_project_id;
+    }
+    const projectId = set.project?.id ?? set.aifactory_project_id;
+    if (projectId != null) set.factories = factoryObservations(factories[projectId]);
+    const reasons = set.tombstones ? ['tombstone-orphan'] : [];
     const protectedCards = set.cards.filter((card) => card.card_key.startsWith('FCT-'));
     if (protectedCards.length) {
       const id = set.entry?.id;
@@ -150,7 +177,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     if (holds.holds.some((line) => targets(line)[0] === set)) reasons.push('named');
     if (!set.github || !set.entry || connectionById.get(set.entry.connection_id)?.provider !== 'github') reasons.push('unpaired');
     if (set.key.startsWith('freundcloud/')) reasons.push('owner');
-    if (!set.project || names.some((name) => !set.factories[name].checked)) reasons.push('not-checked');
+    if (projectId == null || names.some((name) => !set.factories[name].checked)) reasons.push('not-checked');
     if (scopeIds.has(set.project?.id)) reasons.push('scope');
     if (set.entry?.id === cfactory.default_repository_id) reasons.push('default');
     if (set.cards.some((card) => card.status !== 'backlog' || card.stage_runs > 0 || card.correlation_key) ||
@@ -166,11 +193,12 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   }
   for (const set of sets) {
     const archive = holds.archive.some((line) => targets(line)[0] === set);
-    set.state = set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
-    set.actions = set.state === 'held' ? [] : [
+    set.state = set.tombstones ? 'tombstone-orphan' : set.reasons.length ? 'held' : archive ? 'archive' : 'remove';
+    const manualProject = set.entry?.aifactory_project_id ?? set.aifactory_project_id;
+    set.actions = set.reasons.length ? [] : [
       ...set.cards.map((card) => `delete card ${card.card_key}`),
       ...(set.entry ? [`delete entry ${set.entry.id}`] : []),
-      ...(set.entry?.aifactory_project_id != null ? [`unregister aifactory project ${set.entry.aifactory_project_id}`] : []),
+      ...(manualProject != null ? [`unregister aifactory project ${manualProject}`] : []),
       ...(set.github ? [`${archive ? 'archive' : 'delete'} repository ${set.github.full_name}`] : [])];
   }
   const record = { version: 1, taken_at: new Date().toISOString(), hash: '', default_repository_id: cfactory.default_repository_id,
@@ -217,6 +245,11 @@ function compareAfter(approved, fresh) {
   const approvedKeys = new Set(approved.sets.map((set) => set.key));
   for (const set of approved.sets) {
     const now = freshSets.get(set.key);
+    if (set.state === 'tombstone-orphan') {
+      if (JSON.stringify(canon(set)) !== JSON.stringify(canon(now))) changes.push(`changed ${set.key} tombstone-orphan`);
+      continue;
+    }
+    if (now?.state === 'tombstone-orphan') changes.push(`changed ${set.key} tombstone-orphan`);
     if (set.state === 'held') {
       if (!now) changes.push(`gone set ${set.key}`);
       else for (const field of ['github', 'entry', 'project', 'cards', 'factories']) {
@@ -251,7 +284,7 @@ const USAGE = 'usage: e2e-inventory --holds <file> --out <file> [--factories <fi
   'e2e-inventory --check <list.json> --holds <file> [--factories <file>] [--after]';
 
 // every gh call is a GET with fixed arguments and no shell; stderr is dropped so no raw error text can leak
-function readGithub(spawn) {
+function readGithub(spawn, approved) {
   const get = (endpoint) => new Promise((resolve, reject) => {
     const bad = () => reject(fail('github-read-failed'));
     let child;
@@ -288,9 +321,24 @@ function readGithub(spawn) {
       if (!seen.has(row.full_name)) seen.set(row.full_name, row);
     }
     const repos = [];
+    const orphans = [];
+    const approvedIds = new Set(approved?.sets.map(s => s.github?.node_id));
     for (const row of seen.values()) {
-      if (!E2E_NAME.test(row.name) || !['olafkfreund', 'freundcloud'].includes(row.owner.login.toLowerCase())) continue;
-      if (row.full_name !== `${row.owner.login}/${row.name}`) throw fail('github-read-failed');
+      if (!['olafkfreund', 'freundcloud'].includes(row.owner.login.toLowerCase())) continue;
+      const tombstone = /^(e2e-\d{8}-p1-\d+)-rfx-del-[0-9a-f]{32}$/i.exec(row.name);
+      if (tombstone) {
+        // Long originals share a truncated 59-character base. Protect every possible occupant.
+        const occupants = [...seen.values()].filter(r => r.owner.login.toLowerCase() === row.owner.login.toLowerCase() &&
+          E2E_NAME.test(r.name) && r.name.slice(0, 59).toLowerCase() === tombstone[1].toLowerCase());
+        if (occupants.length) {
+          if (row.full_name !== `${row.owner.login}/${row.name}` || !row.node_id) throw fail('inventory-ambiguous');
+          for (const occupant of occupants) orphans.push({ key: occupant.full_name.toLowerCase(), full_name: row.full_name, node_id: row.node_id });
+          continue;
+        }
+        if (!approvedIds.has(row.node_id)) throw fail('inventory-ambiguous');
+      }
+      if (!approvedIds.has(row.node_id) && !E2E_NAME.test(row.name)) continue;
+      if (row.full_name !== `${row.owner.login}/${row.name}` || !Number.isSafeInteger(row.forks_count) || row.forks_count < 0) throw fail('github-read-failed');
       const base = `/repos/${row.full_name}`;
       const branches = (await list(`${base}/branches?per_page=100`)).map((b) => {
         if (!plain(b) || typeof b.name !== 'string' || typeof b.commit?.sha !== 'string') throw fail('github-read-failed');
@@ -306,10 +354,10 @@ function readGithub(spawn) {
         try { host = new URL(h.config.url).host; } catch {}
         return { id: h.id, host };
       });
-      repos.push({ node_id: row.node_id, full_name: row.full_name, visibility: row.visibility, archived: row.archived === true,
+      repos.push({ node_id: row.node_id, full_name: row.full_name, visibility: row.visibility, archived: row.archived === true, forks_count: row.forks_count,
         pushed_at: row.pushed_at ?? null, updated_at: row.updated_at ?? null, branches, issues, hooks });
     }
-    return { repos, known: [...seen.keys()] };
+    return { repos, known: [...seen.keys()], orphans: sorted(orphans, r => r.full_name) };
   })();
 }
 
@@ -346,14 +394,15 @@ function readKey(scope) {
       try { writeReal = fs.realpathSync(source.write_key_file); } catch {} // a path that does not exist cannot be the read key
       if (writeReal !== undefined && writeReal === fs.realpathSync(source.key_file)) throw new Error('same-key');
     }
-    const fd = fs.openSync(source.key_file, 'r');
-    let key;
+    const fd = fs.openSync(source.key_file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    let key, stat;
     try {
-      if (fs.fstatSync(fd).mode & 0o077) throw new Error('mode');
+      stat = fs.fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o077)) throw new Error('mode');
       key = fs.readFileSync(fd, 'utf8').trim();
     } finally { fs.closeSync(fd); }
     if (!/^(acw|cfk)_[A-Za-z0-9]{16,}$/.test(key)) throw new Error('shape');
-    return { key, mcpUrl: source.mcp_url, repositoryId: source.repository_id };
+    return { key, readStat: stat, readReal: fs.realpathSync(source.key_file), mcpUrl: source.mcp_url, repositoryId: source.repository_id };
   } catch { throw fail('key-read-failed'); }
 }
 
@@ -366,15 +415,20 @@ const code = (value) => `\`${String(value ?? '-').replace(/[`|\r\n]/g, '?')}\``;
 const codes = (values) => values.length ? values.map(code).join(', ') : code('-');
 function render(record) {
   const lines = [`# e2e-* inventory`, '', `hash: ${code(record.hash)}`, `taken_at: ${code(record.taken_at)}`, '',
-    '| set | state | reasons | actions | entry | project | cards | branches | issues and pull requests | webhooks | factories |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'];
+    '| set | state | reasons | actions | entry | project | forks | cards | branches | issues and pull requests | webhooks | factories |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'];
   for (const set of record.sets) {
-    lines.push(`| ${[code(set.key), code(set.state), codes(set.reasons), codes(set.actions), code(set.entry?.id), code(set.project?.id),
+    lines.push(`| ${[code(set.key), code(set.state), codes(set.reasons), codes(set.actions), code(set.entry?.id), code(set.project?.id), code(set.github?.forks_count),
       codes(set.cards.map((c) => `${c.card_key} ${c.status}`)),
       codes((set.github?.branches ?? []).map((b) => `${b.name} ${b.sha}`)),
       codes((set.github?.issues ?? []).map((i) => `${i.pull ? 'pull' : 'issue'} ${i.number} ${i.state}`)),
       codes((set.github?.hooks ?? []).map((h) => `${h.id} ${h.host}`)),
       codes(Object.entries(set.factories).map(([name, f]) => `${name} checked=${f.checked} running=${f.running}`))].join(' | ')} |`);
+  }
+  for (const set of record.sets.filter(s => s.tombstones)) {
+    for (const tombstone of set.tombstones) {
+      lines.push(`- tombstone-orphan ${code(tombstone.full_name)} node ${code(tombstone.node_id)}, occupied name ${code(set.github.full_name)} node ${code(set.github.node_id)}`);
+    }
   }
   lines.push('', '## Releases and archive lines', '');
   const lineOf = (kind, l) => `- ${code(kind)} ${code(l.repository_id ?? l.github)} by ${code(l.by)} ${code(l.link)}`;
@@ -408,32 +462,52 @@ function parseArgs(argv) {
   return got;
 }
 
-async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = createCfactorySource } = {}) {
-  let redactor = makeRedactor([]);
-  const out = (s) => write(redactor.logSafe(s));
-  const args = parseArgs(argv);
-  if (!args) { out(USAGE); return 2; }
+function readInventoryConfig(env) {
+  const scopes = readScopes(env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`);
+  return { scopes, ...readKey(scopes.scope) };
+}
+
+async function readInventory({ config, expectedSource, holds, factories = {}, approved = null, env, spawn = nodeSpawn, sourceFactory = createCfactorySource }) {
   let source;
   try {
-    const holds = readJson(args['--holds'], 'holds-read-failed');
-    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
-    const approved = args['--check'] ? readJson(args['--check'], 'list-read-failed') : null;
-    if (approved && !(plain(approved) && approved.version === 1 && typeof approved.hash === 'string' && hashOf(approved) === approved.hash)) throw fail('list-hash-mismatch');
-    const scopes = readScopes(env.RFACTORY_CONFIG || `${env.HOME}/.config/rfactory`);
-    const { key, mcpUrl, repositoryId } = readKey(scopes.scope);
-    redactor = makeRedactor([key]);
+    const { scopes, key, mcpUrl, repositoryId } = config ?? readInventoryConfig(env);
+    if (expectedSource && JSON.stringify(canon(scopes.scope.source)) !== JSON.stringify(canon(expectedSource))) throw fail('scope-read-failed');
+    const redactor = makeRedactor([key]);
     let cfactory;
     try {
       source = sourceFactory({ mcpUrl, key, repositoryId, redactor });
       await source.start();
       cfactory = await source.inventory();
     } catch { throw fail('inventory-read-failed'); }
-    const github = await readGithub(spawn);
+    const github = await readGithub(spawn, approved);
     // redaction before the hash, so the file on disk verifies
     const record = redactor.logSafe(build({ cfactory, github, scopes: { cluster: scopes.cluster, p620: scopes.p620 }, factories, holds,
-      approved: args['--after'] ? approved : null }));
+      approved }));
     record.taken_at = new Date().toISOString();
     record.hash = hashOf(record);
+    return { record, redactor };
+  } finally {
+    try { await source?.close(); } catch {}
+  }
+}
+
+async function takeInventory(options) {
+  return (await readInventory(options)).record;
+}
+
+async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = createCfactorySource } = {}) {
+  let redactor = makeRedactor([]);
+  const out = (s) => write(redactor.logSafe(s));
+  const args = parseArgs(argv);
+  if (!args) { out(USAGE); return 2; }
+  try {
+    const holds = readJson(args['--holds'], 'holds-read-failed');
+    const factories = args['--factories'] ? readJson(args['--factories'], 'factories-read-failed') : {};
+    const approved = args['--check'] ? readJson(args['--check'], 'list-read-failed') : null;
+    if (approved && !(plain(approved) && approved.version === 1 && typeof approved.hash === 'string' && hashOf(approved) === approved.hash)) throw fail('list-hash-mismatch');
+    const result = await readInventory({ holds, factories, approved: args['--after'] ? approved : null, env, spawn, sourceFactory });
+    const { record } = result;
+    redactor = result.redactor;
     if (approved) {
       const changes = args['--after'] ? compareAfter(approved, record) : compare(approved, record);
       for (const line of changes) out(line);
@@ -448,8 +522,6 @@ async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory = creat
   } catch (e) {
     out(`error: ${FIXED.has(e?.message) ? e.message : 'internal'}`);
     return 4;
-  } finally {
-    try { await source?.close(); } catch {}
   }
 }
 
@@ -457,4 +529,4 @@ if (require.main === module) {
   main(process.argv.slice(2), process.env, (s) => process.stdout.write(`${s}\n`)).then((code) => { process.exitCode = code; });
 }
 
-module.exports = { main, build, hashOf, compare, compareAfter };
+module.exports = { main, build, hashOf, compare, compareAfter, takeInventory, readInventoryConfig, factoryObservations };

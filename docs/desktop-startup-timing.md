@@ -18,9 +18,9 @@ The guest boot and root disk images use `imagePullPolicy: Never` and must alread
 
 ## Capture a sample
 
-1. Check `GET /api/call/status` on the project-scoped test deployment. Wait until it reports both `running: false` and `starting: false`. Use the current generation plus one as the expected generation only if the same web process stays up and the test lead is the only starter.
+1. Check `GET /api/call/status` on the project-scoped test deployment. Wait until it reports both `running: false` and `starting: false`. Expect generation 1 on a known unused web process, or the previously observed generation plus one on the same isolated process with no intervening starts.
 2. Start the collector and its event producers before joining. Use fresh live reads of web and runner timing logs and the Kubernetes watch. Historical log lines and replayed call state cannot mark the original arrival time.
-3. From the isolated project page, choose the approved listening mode and click **Join** once. Keep the actual generation privately for cleanup and verify it matches the expected generation. Let the normal retry policy run within the approved window. Use a new capture for each new call generation.
+3. From the isolated project page, choose the approved listening mode and click **Join** once. Verify the prediction against the running generation from `GET /api/call/status?project=<encoded-id>`. If it cannot be verified, rerun with a known baseline. Keep the observed generation privately for cleanup. Let the normal retry policy run within the approved window. Use a new capture for each new call generation.
 4. When the sample completes or reaches the approved stop point, use **Leave** on the correct project page or the existing generation-checked stop. Confirm the call is idle and its desktop has been released before the next sample. Preserve partial results and the last observed stage if a source disconnects, an attempt fails, or the run stops early.
 
 Run the [collector](../desktop/verify/startup-timing.js) from the repository root. Set `timing_generation`, `timing_cache` (`cached`, `uncached`, or `unknown`), and `timing_timeout_ms` from the run settings before starting it.

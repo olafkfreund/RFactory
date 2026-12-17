@@ -39,6 +39,11 @@ function buildStandup({ cards, conflicting, freshness, fetched_at }) {
   return standup;
 }
 
+function freshnessNote(state) {
+  return state === 'stale' ? ' Issue data is stale.'
+    : state === 'unavailable' ? ' Issue data is unavailable.' : '';
+}
+
 function speakStandupHeadline(standup, redactor) {
   const counts = standup.counts;
   const labels = { done: 'done', now: 'in progress', missing: 'missing', next: 'ready', issues: 'issues', unknown: 'unknown', backlog: 'in backlog' };
@@ -49,9 +54,22 @@ function speakStandupHeadline(standup, redactor) {
   if (standup.next[0]) highlights.push(`Next: ${redactor.toModel(String(standup.next[0].title))}`);
   if (standup.issues[0]) highlights.push(`Issue: ${redactor.toModel(String(standup.issues[0].title))}`);
   const second = highlights.length ? `${highlights.join('; ')}.` : 'No card highlights.';
-  const freshness = standup.freshness.state === 'stale' ? ' Issue data is stale.' :
-    standup.freshness.state === 'unavailable' ? ' Issue data is unavailable.' : '';
-  return `${board} ${second}${freshness}`;
+  return `${board} ${second}${freshnessNote(standup.freshness.state)}`;
 }
 
-module.exports = { buildStandup, speakStandupHeadline };
+function speakNextCards(standup, redactor) {
+  const state = standup.freshness?.state ?? 'unavailable';
+  const top = standup.next.slice(0, 3);
+  if (top.length) {
+    const items = top.map((card) => {
+      const key = redactor.toModel(String(card.card_key ?? '')).trim();
+      const title = redactor.toModel(String(card.title ?? '')).trim();
+      return title ? `${key}: ${title}` : key;
+    });
+    return `Next up: ${items.join('; ')}.${freshnessNote(state)}`;
+  }
+  if (state === 'current') return 'No ready cards on the board.';
+  return `Ready queue could not be confirmed.${freshnessNote(state) || ' Issue data is unavailable.'}`;
+}
+
+module.exports = { buildStandup, speakStandupHeadline, speakNextCards };

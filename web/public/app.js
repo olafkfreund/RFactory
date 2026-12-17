@@ -3,6 +3,7 @@
 const SECTIONS = ['done', 'in_progress', 'blocked', 'left'];
 const STANDUP_SECTIONS = ['done', 'now', 'missing', 'next', 'issues', 'unknown'];
 const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/;
+const GITLAB_ITEM_URL = /^https:\/\/gitlab\.com\/(?:[\w.-]+\/){2,20}-\/(?:issues|merge_requests)\/\d+$/;
 const STALE_DAYS = 7;
 
 function renderFooter(doc, commit = '') {
@@ -47,12 +48,17 @@ function renderItem(doc, item) {
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', item.id, 'card-key'));
   const title = item.title || '(no title)';
-  if (sourceKinds.get(doc) !== 'jira' && typeof item.url === 'string' && ISSUE_URL.test(item.url)) {
+  const kind = sourceKinds.get(doc);
+  const linkable = typeof item.url === 'string' && (
+    kind === 'gitlab' ? GITLAB_ITEM_URL.test(item.url)
+    : kind !== 'jira' && kind !== 'linear' && kind !== 'local-git' && ISSUE_URL.test(item.url)
+  );
+  if (linkable) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
   } else li.appendChild(el(doc, 'span', title, 'card-title'));
-  if (item.state === 'unknown' && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
+  if ((item.state === 'unknown' || kind === 'linear') && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
   for (const line of item.evidence || []) li.appendChild(el(doc, 'div', line, 'evidence'));
   return li;
 }
@@ -142,15 +148,18 @@ function render(doc, data, now = Date.now()) {
   }
   fill(doc, 'unknown', data.unknown);
   const jira = sourceKinds.get(doc) === 'jira';
+  const linear = sourceKinds.get(doc) === 'linear';
+  const localGit = sourceKinds.get(doc) === 'local-git';
+  const noun = localGit ? 'branch' : jira || linear ? 'issue' : 'card';
   const newest = data.newest_update
-    ? `newest ${jira ? 'issue' : 'card'} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
-    : (jira ? 'no issue updates' : 'no card updates');
+    ? `newest ${noun} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
+    : `no ${noun} updates`;
   const stale = data.newest_update && now - Date.parse(data.newest_update) > STALE_DAYS * 86400000;
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${jira ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = jira
+  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
@@ -159,7 +168,7 @@ function render(doc, data, now = Date.now()) {
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira'): no review, no call, no approval lists
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'linear' | 'local-git'): no review, no call, no approval lists
 const scoped = (doc, url) => (projectIds.has(doc)
   ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
   : url);
@@ -198,12 +207,14 @@ async function run(doc) {
   const button = doc.getElementById('run');
   status.textContent = 'Running the standup… this can take up to a minute.';
   button.disabled = true;
+  const shortcut = projectIds.has(doc) && doc.getElementById('project-board-link');
   try {
     const response = await fetch(scoped(doc, '/api/standup'), { method: 'POST' });
     const data = await response.json();
     if (!response.ok) status.textContent = `Failed: ${data.error}`;
     else { render(doc, data); status.textContent = ''; }
-  } catch { status.textContent = 'Failed: network'; }
+    if (shortcut) shortcut.hidden = !response.ok;
+  } catch { if (shortcut) shortcut.hidden = true; status.textContent = 'Failed: network'; }
   if (!sourceKinds.has(doc)) loadReview(doc);
   button.disabled = false;
 }
@@ -372,9 +383,100 @@ async function loadReviewCard(doc, card_key) {
 
 // Actions: one store per document, keyed by id so a replayed event and the first render cannot duplicate.
 const stores = new WeakMap();
-const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), canApprove: false }); return stores.get(doc); };
+const storeOf = (doc) => { if (!stores.has(doc)) stores.set(doc, { items: new Map(), agreedDeadlines: new Map(), canApprove: false }); return stores.get(doc); };
+const JIRA_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9]\d*$/;
+const JIRA_PROJECT = /^[A-Z][A-Z0-9_]{1,19}$/;
+const JIRA_DONE_NOTE = /^([A-Z][A-Z0-9_]{1,19}-[1-9]\d*) (?:is )?done[.!]?$/i;
+const JIRA_STATES = new Set(['done', 'failed', 'refused', 'uncertain', 'rejected', 'expired']);
+
+function jiraOperation(a) {
+  if (a.operation === 'create' || a.action === 'jira_create') return 'create';
+  if (a.operation === 'transition' || a.action === 'jira_transition') return 'transition';
+  return null;
+}
+
+function jiraCleanNoteText(text) {
+  return typeof text === 'string' && !!text.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) &&
+    !/[^\s@]+@[^\s@]+/u.test(text) && !text.includes('[redacted]');
+}
+
+function jiraNoteEligible(set, n) {
+  const project = typeof set.jira_project === 'string' && JIRA_PROJECT.test(set.jira_project) ? set.jira_project : null;
+  if (!project || n.redacted || !jiraCleanNoteText(n.text)) return { create: false, transition: false };
+  const create = n.kind === 'action' && [...n.text].length <= 200;
+  const match = JIRA_DONE_NOTE.exec(n.text.trim());
+  const key = match?.[1];
+  const refs = [...(Array.isArray(n.cards) ? n.cards : []), ...(Array.isArray(n.unknown_cards) ? n.unknown_cards : [])];
+  const transition = !!key && key.startsWith(`${project}-`) && !refs.some((k) => k !== key);
+  return { create, transition };
+}
+
+function renderJiraAction(doc, a, op, store, now) {
+  const li = el(doc, 'li', undefined, 'card');
+  const args = a.args && typeof a.args === 'object' ? a.args : {};
+  const resultKey = typeof a.issue_key === 'string' && JIRA_KEY.test(a.issue_key) ? a.issue_key : '';
+  const targetKey = typeof args.key === 'string' && JIRA_KEY.test(args.key) ? args.key : '';
+  const badge = resultKey ? `Jira ${resultKey}` : targetKey ? `Jira ${targetKey}` : args.project ? `Jira ${args.project}` : 'Jira';
+  li.appendChild(el(doc, 'span', badge, 'card-key'));
+  const heading = a.description || (a.effects && a.effects.text) || (op === 'create' ? 'Create Jira issue' : 'Transition Jira issue');
+  li.appendChild(el(doc, 'span', heading, 'action-text'));
+  li.appendChild(el(doc, 'div', `Operation: ${op === 'create' ? 'Create Jira issue' : 'Transition Jira issue'}`, 'evidence'));
+  if (args.cloud_id) li.appendChild(el(doc, 'div', `Jira site: ${args.cloud_id}`, 'evidence'));
+  if (args.project) li.appendChild(el(doc, 'div', `Jira project: ${args.project}`, 'evidence'));
+  if (op === 'create') {
+    if (args.issue_type_id) li.appendChild(el(doc, 'div', `Issue type: ${args.issue_type_id}`, 'evidence'));
+    if (args.summary) li.appendChild(el(doc, 'div', `Summary: ${args.summary}`, 'evidence'));
+  } else {
+    if (args.key) li.appendChild(el(doc, 'div', `Issue: ${args.key}`, 'evidence'));
+    if (args.status) li.appendChild(el(doc, 'div', `Current status: ${args.status}`, 'evidence'));
+    if (args.transition || args.transition_id) {
+      const label = args.transition ? `${args.transition}${args.transition_id ? ` (${args.transition_id})` : ''}` : String(args.transition_id);
+      li.appendChild(el(doc, 'div', `Transition: ${label}`, 'evidence'));
+    }
+    if (args.destination_status || args.destination_status_id) {
+      const label = args.destination_status
+        ? `${args.destination_status}${args.destination_status_id ? ` (${args.destination_status_id})` : ''}`
+        : String(args.destination_status_id);
+      li.appendChild(el(doc, 'div', `Destination status: ${label}`, 'evidence'));
+    }
+  }
+  if (typeof a.attribution === 'string' && a.attribution) {
+    const placement = a.attribution_placement === 'description' ? 'description'
+      : a.attribution_placement === 'comment' ? 'comment' : '';
+    li.appendChild(el(doc, 'div', `Attribution${placement ? ` (${placement})` : ''}: ${a.attribution}`, 'evidence'));
+  }
+  li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
+  if (a.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by}`, 'evidence'));
+  if (a.state === 'pending') {
+    const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
+    li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
+    if (store.canApprove) {
+      if (typeof a.hash === 'string' && a.hash && typeof a.attribution === 'string' && a.attribution) {
+        const row = el(doc, 'div', undefined, 'action-buttons');
+        for (const verb of ['approve', 'reject']) {
+          const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
+          b.setAttribute('type', 'button');
+          b.addEventListener('click', () => decide(doc, a, verb));
+          row.appendChild(b);
+        }
+        li.appendChild(row);
+      } else {
+        li.appendChild(el(doc, 'div', 'Approval unavailable: approver display name is not configured.', 'evidence'));
+      }
+    }
+  } else {
+    const safeState = JIRA_STATES.has(a.state) ? a.state : 'unknown';
+    const resultText = safeState === 'done' && resultKey ? `Result: done (${resultKey})`
+      : safeState === 'uncertain' ? 'Result: uncertain (check Jira before retrying)'
+        : `Result: ${safeState}`;
+    li.appendChild(el(doc, 'div', resultText, 'evidence'));
+  }
+  return li;
+}
 
 function renderAction(doc, a, store, now) {
+  const op = jiraOperation(a);
+  if (op) return renderJiraAction(doc, a, op, store, now);
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', a.card_key || 'new card', 'card-key'));
   if (a.evidence) {
@@ -385,14 +487,30 @@ function renderAction(doc, a, store, now) {
     li.appendChild(el(doc, 'div', 'Pull request: not checked.', 'evidence'));
   }
   li.appendChild(el(doc, 'span', a.description || `${a.action} ${a.card_key || ''}`.trim(), 'action-text'));
-  li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args: a.args, card_key: a.card_key }, null, 2), 'action-payload'));
+  let args = a.args;
+  if (args?.description !== undefined) {
+    const { description, ...otherArgs } = args;
+    args = otherArgs;
+    if (a.action === 'update_card') {
+      li.appendChild(el(doc, 'div', 'Current description'));
+      li.appendChild(el(doc, 'pre', a.prior_description || '(empty)', 'action-payload'));
+    }
+    li.appendChild(el(doc, 'div', 'Proposed description'));
+    li.appendChild(el(doc, 'pre', description, 'action-payload'));
+    if (a.issue_ref) li.appendChild(el(doc, 'div', `Linked issue ${a.issue_ref}. Sync replaces the whole visible issue body, including any sections omitted here.`, 'evidence'));
+    li.appendChild(el(doc, 'div', 'RFactory retains the description preview in the action record for 90 days.', 'evidence'));
+  }
+  li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
-  li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by} (display name, not verified)`, 'evidence'));
+  const proposer = a.origin?.kind === 'mcp' ? `Proposed by agent key ${a.origin.key_name}`
+    : `Proposed by ${a.proposed_by} (display name, not verified)`;
+  li.appendChild(el(doc, 'div', proposer, 'evidence'));
   if (a.state === 'pending') {
-    const left = Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000));
+    const remaining = Date.parse(a.expires_at) - now;
+    const left = Math.max(0, Math.round(remaining / 60000));
     li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
-    if (store.canApprove) {
+    if (store.canApprove && !(a.origin === 'approved_note' && remaining <= 0)) {
       const row = el(doc, 'div', undefined, 'action-buttons');
       for (const verb of ['approve', 'reject']) {
         const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
@@ -434,6 +552,7 @@ const decided = (r, body) => r.status === 409 && body.error === 'not-this-projec
   : body.text || (r.ok ? 'Done.' : `Failed: ${body.error || r.status}`);
 
 async function decide(doc, a, verb) {
+  if (typeof a.hash !== 'string' || !a.hash) return;
   const status = doc.getElementById('actions-status');
   try {
     const r = await fetch(scoped(doc, `/api/actions/${encodeURIComponent(a.id)}/${verb}`), { method: 'POST',
@@ -441,23 +560,38 @@ async function decide(doc, a, verb) {
     const body = await r.json();
     status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
+  if (a.origin === 'approved_note') await Promise.all([loadActions(doc, true), loadNotes(doc)]);
 }
 
-async function loadActions(doc) {
+async function loadActions(doc, postCallOnly = false) {
+  const store = storeOf(doc);
+  const seq = store.seq = (store.seq || 0) + 1;
   try {
     const r = await fetch(scoped(doc, '/api/actions'));
     if (!r.ok) return; // 404 when changes are off: the panels stay hidden
     const data = await r.json();
-    const store = storeOf(doc);
+    if (seq !== store.seq) return;
     store.canApprove = !!data.can_approve;
-    for (const a of [...data.history, ...data.pending]) store.items.set(a.id, a);
-    renderActions(doc);
+    for (const [id, a] of store.items) if (a.origin === 'approved_note') store.items.delete(id);
+    for (const a of [...data.history, ...data.pending]) {
+      if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
+      if (a.origin === 'approved_note') {
+        if (a.state === 'pending') store.agreedDeadlines.set(a.id, Date.parse(a.expires_at));
+        else store.agreedDeadlines.delete(a.id);
+      }
+    }
+    const now = Date.now();
+    // A write in progress can be absent from both pending and history.
+    for (const [id, deadline] of store.agreedDeadlines) {
+      if (!(deadline > now) && !store.items.has(id)) store.agreedDeadlines.delete(id);
+    }
+    renderActions(doc, now);
   } catch { /* panels stay hidden */ }
 }
 
 // Notes (#58): one store per document; each load replaces the stored sets, and a live event replaces the running set.
 const notesStores = new WeakMap();
-const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map() }); return notesStores.get(doc); };
+const notesStoreOf = (doc) => { if (!notesStores.has(doc)) notesStores.set(doc, { sets: [], canApprove: false, seq: 0, pub: new Map(), recovery: [], confluence: new Map() }); return notesStores.get(doc); };
 const ACTION_HEADERS = { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' };
 const NOTE_KINDS = [
   ['decision', 'Decisions'],
@@ -488,7 +622,7 @@ async function postNote(doc, tail, payload = {}) {
     if (status) status.textContent = 'Failed: network';
   }
   notesStoreOf(doc).editing = false;
-  await loadNotes(doc);
+  await Promise.all([loadNotes(doc), payload.what === 'agreed_card' && loadActions(doc, true)]);
 }
 
 function renderNote(doc, set, n, store) {
@@ -501,13 +635,23 @@ function renderNote(doc, set, n, store) {
   if (n.redacted) li.appendChild(el(doc, 'div', 'redacted', 'evidence'));
   const proposals = (set.proposals || []).filter((p) => p.note_id === n.id);
   for (const p of proposals) {
-    const target = p.card_key || p.title || '';
+    const isJiraProposal = p.what === 'jira' || p.action === 'jira_create' || p.action === 'jira_transition';
+    const target = isJiraProposal
+      ? (typeof p.issue_key === 'string' && JIRA_KEY.test(p.issue_key) ? p.issue_key : '')
+      : (p.card_key || p.title || '');
     li.appendChild(el(doc, 'div', `${p.action}${target ? ` ${target}` : ''}: ${p.state}`, 'evidence'));
   }
   const ev = n.close_evidence;
   if (ev) {
     for (const s of ev.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
     li.appendChild(el(doc, 'div', 'the stage results contradict this', 'evidence'));
+  }
+  if (store.canApprove && set.state === 'approved' && n.kind === 'action' && n.can_propose_agreed_card === true) {
+    const propose = el(doc, 'button', 'Propose backlog card', 'btn');
+    propose.setAttribute('type', 'button');
+    propose.addEventListener('click', () => postNote(doc,
+      `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
+    li.appendChild(propose);
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');
@@ -564,6 +708,9 @@ function renderNote(doc, set, n, store) {
         if (ev) button('Propose close anyway', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close', confirm: ev.evidence_hash }));
         else button('Propose close', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close' }));
       }
+      const jira = jiraNoteEligible(set, n);
+      if (jira.create) button('Propose Jira issue', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'jira', operation: 'create' }));
+      if (jira.transition) button('Propose Jira transition', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'jira', operation: 'transition' }));
     }
     li.appendChild(row);
     li.appendChild(form);
@@ -767,6 +914,83 @@ function renderPublication(doc, li, set, store) {
   li.appendChild(box);
 }
 
+function confluencePageLink(site, result) {
+  if (typeof result?.page_id !== 'string' || !/^[1-9]\d{0,19}$/.test(result.page_id) ||
+      !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(site)) return null;
+  const link = site+'/wiki/pages/viewpage.action?pageId='+result.page_id;
+  return link === result.link ? link : null;
+}
+
+function renderConfluence(doc, li, setId, store, recovery) {
+  const project = projectIds.get(doc);
+  let state = store.confluence.get(setId);
+  if (!state || state.project !== project || state.recoveryId !== recovery?.operation_id) {
+    state = {project, recoveryId:recovery?.operation_id, id:recovery?.operation_id, site:recovery?.site};
+    store.confluence.set(setId,state);
+  }
+  const current = () => projectIds.get(doc) === project && store.confluence.get(setId) === state && store.canApprove &&
+    (recovery ? store.recovery.some(r => r.operation_id === state.recoveryId && r.project_id === project) :
+      store.sets.some(s => s.id === setId && s.project?.id === project && s.state === 'approved' && s.can_confluence));
+  const failed = 'Confluence publication could not be confirmed.';
+  function button(label,verb) {
+    const b = el(doc,'button',label,'btn');
+    b.setAttribute('type','button');
+    b.disabled = !!state.busy;
+    b.addEventListener('click',async () => {
+      if (state.busy || !current()) return;
+      state.busy = true;
+      renderNotes(doc);
+      try {
+        const status = verb === 'status';
+        const path = '/api/notes/'+encodeURIComponent(setId)+'/confluence/'+verb +
+          (status ? '?operation_id='+encodeURIComponent(state.id) : '');
+        const options = status ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-RFactory-Action':'1'},
+          body:JSON.stringify(verb === 'preview' ? {} : {operation_id:state.id,hash:state.preview.hash})};
+        const response = await fetch(scopeWith(project,path),options);
+        const body = await response.json().catch(() => ({}));
+        if (!current()) return;
+        if (verb === 'preview' && response.ok && body.hash && body.operation_id) {
+          state.preview = body;
+          state.site = body.site;
+          state.id = body.operation_id;
+          state.message = '';
+        } else {
+          state.id = body.operation_id || state.id;
+          state.site ??= body.site;
+          state.preview = null;
+          state.message = failed;
+          if (body.outcome === 'no-write' || body.outcome === 'refused' || body.error === 'forbidden' ||
+              (response.status >= 400 && response.status < 500 && body.outcome !== 'uncertain')) state.id = null;
+          if (response.ok && body.outcome === 'succeeded') {
+            state.link = confluencePageLink(state.site, body);
+            if (state.link) state.message = '';
+          }
+        }
+      } catch {
+        if (current()) { state.preview = null; state.message = failed; }
+      } finally {
+        state.busy = false;
+        if (current()) renderNotes(doc);
+      }
+    });
+    li.appendChild(b);
+  }
+  const verifiedLink = (state.id && confluencePageLink(recovery?.site, recovery)) || state.link;
+  if (state.preview) {
+    const p = state.preview;
+    for (const text of [p.title,p.site,'Space ID '+p.space_id,'Parent page ID '+p.parent_page_id,p.audience])
+      li.appendChild(el(doc,'div',text,'evidence'));
+    li.appendChild(el(doc,'pre',p.markdown,'action-payload'));
+    button('Confirm Confluence publication','confirm');
+  } else if (verifiedLink) {
+    const link = el(doc,'a','Open Confluence page','btn');
+    link.setAttribute('href',verifiedLink);
+    li.appendChild(link);
+  } else if (state.id) button('Check Confluence status','status');
+  else if (!recovery) button('Publish to Confluence','preview');
+  if (state.message && !verifiedLink) li.appendChild(el(doc,'div',state.message,'evidence'));
+}
+
 function renderNotes(doc) {
   const panel = doc.getElementById('notes');
   const ul = doc.getElementById('notes-list');
@@ -774,6 +998,18 @@ function renderNotes(doc) {
   const store = notesStoreOf(doc);
   if (store.editing) return; // a poll or a live event must not close an open edit form; Save or Edit renders again
   clear(ul);
+  for (const id of store.confluence.keys()) {
+    if (!store.recovery.some(r => r.set_id === id && r.project_id === projectIds.get(doc)) &&
+        !store.sets.some(set => set.id === id && set.state === 'approved' && set.can_confluence &&
+        set.project?.id === projectIds.get(doc))) store.confluence.delete(id);
+  }
+  for (const entry of store.recovery) {
+    if (!store.canApprove || entry.project_id !== projectIds.get(doc)) continue;
+    const li = el(doc,'li',undefined,'card');
+    li.appendChild(el(doc,'div',entry.title,'action-text'));
+    renderConfluence(doc,li,entry.set_id,store,entry);
+    ul.appendChild(li);
+  }
   for (const set of store.sets) {
     const li = el(doc, 'li', undefined, 'card');
     const proj = set.project ? ` · ${set.project.name || set.project.id}` : '';
@@ -805,6 +1041,9 @@ function renderNotes(doc) {
         const a = el(doc, 'a', 'Download', 'btn');
         a.setAttribute('href', scoped(doc, `/api/notes/${sid}/download`));
         li.appendChild(a);
+        if (store.canApprove && set.can_confluence === true && set.project?.id === projectIds.get(doc))
+          renderConfluence(doc,li,set.id,store);
+        else store.confluence.delete(set.id);
         if (set.can_publish === true) renderPublication(doc, li, set, store);
         else store.pub.delete(set.id);
       } else {
@@ -852,6 +1091,11 @@ async function loadNotes(doc) {
     if (store.seq !== seq) return;
     store.on = true;
     store.canApprove = !!data.can_approve;
+    store.recovery = Array.isArray(data.confluence_recovery) ? data.confluence_recovery : [];
+    for (const entry of store.recovery) {
+      const state = store.confluence.get(entry.set_id);
+      if (state && !state.id && state.recoveryId === entry.operation_id) store.confluence.delete(entry.set_id);
+    }
     store.sets = Array.isArray(data.sets) ? data.sets : [];
     renderNotes(doc);
   } catch { /* panel stays hidden */ }
@@ -862,44 +1106,91 @@ const shareStores = new WeakMap();
 const shareStoreOf = (doc) => { if (!shareStores.has(doc)) shareStores.set(doc, { items: new Map(), canApprove: false }); return shareStores.get(doc); };
 const SHARE_DONE = new Set(['stopped', 'rejected', 'expired', 'failed']); // a failed share is over too (review P3)
 
+function announce(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+const shareStage = { proposed: 'Awaiting approval', approved: 'Starting share', starting: 'Starting share',
+  running: 'Sharing board', stopping: 'Stopping share' };
+
 function renderShare(doc) {
   const store = shareStoreOf(doc);
   const ul = doc.getElementById('share-list');
-  while (ul.firstChild) ul.removeChild(ul.firstChild);
-  for (const s of store.items.values()) {
-    const li = el(doc, 'li', undefined, 'card');
-    const button = (label, fn) => {
-      const b = el(doc, 'button', label, 'btn');
-      b.setAttribute('type', 'button');
-      b.addEventListener('click', fn);
-      return b;
-    };
-    if (s.reason !== undefined && s.state !== 'running') li.appendChild(el(doc, 'span', `Can't share the board right now: ${s.reason}`, 'action-text'));
-    else if (s.state === 'proposed') {
-      li.appendChild(el(doc, 'span', s.approval_text || `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`, 'action-text'));
-      li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
-      if (store.canApprove) {
-        const row = el(doc, 'div', undefined, 'share-buttons');
-        row.appendChild(button('Approve', () => decideShare(doc, `${encodeURIComponent(s.id)}/approve`, s.hash)));
-        row.appendChild(button('Reject', () => decideShare(doc, `${encodeURIComponent(s.id)}/reject`, s.hash)));
-        li.appendChild(row);
-      }
-    } else {
-      const what = s.view === 'log' ? 'investigation log' : 'CFactory board';
-      li.appendChild(el(doc, 'span', s.state === 'running' ? `Sharing: ${what}` : `${s.state}: ${what}`, 'action-text'));
-      const row = el(doc, 'div', undefined, 'share-buttons');
-      row.appendChild(button('Stop', () => decideShare(doc, 'stop', undefined, s.id)));
-      li.appendChild(row);
-    }
-    ul.appendChild(li);
+  const scopedShare = projectIds.has(doc);
+  if (scopedShare) {
+    const stages = [...store.items.values()].filter(s => s.view !== 'log').map(s => shareStage[s.state]);
+    announce(doc.getElementById('share-progress'), store.ready ? [store.notice, ...stages].filter(Boolean).join(' · ') : '');
   }
-  doc.getElementById('share').hidden = !store.items.size;
+  const rows = store.rows ||= new Map();
+  for (const [id, row] of rows) {
+    if (!store.items.has(id) || (scopedShare && !store.ready)) { ul.removeChild(row.li); rows.delete(id); }
+  }
+  for (const s of store.items.values()) {
+    if (scopedShare && !store.ready) break;
+    const key = s.id ?? 'unavailable';
+    let row = rows.get(key);
+    if (!row) {
+      const li = el(doc, 'li', undefined, 'card');
+      row = { stage: li.appendChild(el(doc, 'span', '', 'action-text')),
+        text: li.appendChild(el(doc, 'span', '', 'action-text')),
+        evidence: li.appendChild(el(doc, 'div', '', 'evidence')),
+        controls: li.appendChild(el(doc, 'div', '', 'share-buttons')), li };
+      rows.set(key, row);
+      ul.appendChild(li);
+    }
+    const proposed = s.state === 'proposed';
+    const board = scopedShare && s.view !== 'log';
+    const refusal = !scopedShare && s.reason !== undefined && s.state !== 'running';
+    const card = s.view === 'card' && s.card_key && `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})`;
+    const what = card || (s.view === 'log' ? 'investigation log' : 'CFactory board');
+    announce(row.stage, board ? shareStage[s.state] : '');
+    announce(row.text, refusal ? `Can't share ${card || (s.view === 'card' ? 'a card' : 'the board')} right now: ${s.reason}`
+      : proposed ? s.approval_text || (card ? `Share live ${card}, refreshed every 30 seconds.` : `Share the live CFactory board of ${s.project}, refreshed every 30 seconds.`)
+      : board && !card ? '' : s.state === 'running' ? `Sharing: ${what}` : `${s.state}: ${what}`);
+    announce(row.evidence, proposed && !refusal ? `Proposed by ${s.proposed_by} (display name, not verified)` : '');
+    row.evidence.hidden = !row.evidence.textContent;
+    const actions = refusal ? '' : proposed ? (store.canApprove ? 'decision' : '') : 'stop';
+    if (row.actions === actions) continue;
+    row.actions = actions;
+    clear(row.controls);
+    row.controls.hidden = !actions;
+    for (const label of actions === 'decision' ? ['Approve', 'Reject'] : actions === 'stop' ? ['Stop'] : []) {
+      const button = row.controls.appendChild(el(doc, 'button', label, 'btn'));
+      button.setAttribute('type', 'button');
+      button.addEventListener('click', () => {
+        if (rows.get(key) !== row || row.actions !== actions) return;
+        const current = store.items.get(key);
+        if (label === 'Stop') return decideShare(doc, 'stop', undefined, current.id);
+        return decideShare(doc, encodeURIComponent(current.id) + '/' + label.toLowerCase(), current.hash);
+      });
+    }
+  }
+  doc.getElementById('share').hidden = !rows.size;
 }
 
 function handleShare(doc, event) {
   const s = event.share;
   if (!s || typeof s !== 'object') return;
   const store = shareStoreOf(doc);
+  if (projectIds.has(doc)) {
+    if (!store.generation || [event.project_id, s.project_id].some(id => id !== undefined && id !== projectIds.get(doc)) ||
+        [event.generation, s.generation].some(g => g !== undefined && g !== store.generation)) return;
+    if (s.view !== 'log' && (event.type === 'share-unavailable' || s.state === 'failed')) {
+      const unavailable = event.type === 'share-unavailable';
+      const known = /turned off|disabled|no desktop|too large/i.test(s.reason || '');
+      store.notice = !store.ready ? 'An earlier board share failed or was unavailable. Use the project board if available.'
+        : (unavailable ? 'Board share unavailable.' : 'Board share failed.') + ' Use the project board if available.' +
+          (known ? '' : ' Try again when Factory is ready.');
+      store.items.delete(s.id);
+    } else if (typeof s.id === 'string') {
+      if (SHARE_DONE.has(s.state) || event.type === 'share-unavailable') store.items.delete(s.id);
+      else if (Object.hasOwn(shareStage, s.state)) {
+        store.items.set(s.id, { ...store.items.get(s.id), ...s });
+        if (store.ready && s.state === 'proposed' && s.view !== 'log') store.notice = '';
+      }
+    }
+    return renderShare(doc);
+  }
   const key = typeof s.id === 'string' ? s.id : 'unavailable';
   if (s.state === 'proposed') for (const [k, v] of store.items) if (v.state === 'proposed' || k === 'unavailable') store.items.delete(k);
   if (SHARE_DONE.has(s.state)) store.items.delete(key);
@@ -909,22 +1200,25 @@ function handleShare(doc, event) {
 
 async function decideShare(doc, tail, hash, id) {
   const status = doc.getElementById('share-status');
+  const store = shareStoreOf(doc);
   try {
     const named = projectIds.has(doc) && id ? { id } : {}; // with projects, Stop names the share it was shown for
     const r = await fetch(scoped(doc, `/api/shares/${tail}`), { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, body: JSON.stringify(hash ? { hash } : named) });
     const body = await r.json();
-    status.textContent = decided(r, body);
-  } catch { status.textContent = 'Failed: network'; }
+    if (store === shareStoreOf(doc)) status.textContent = decided(r, body);
+  } catch { if (store === shareStoreOf(doc)) status.textContent = 'Failed: network'; }
 }
 
 async function loadShares(doc) {
+  const store = shareStoreOf(doc);
   try {
     const r = await fetch(scoped(doc, '/api/shares'));
     if (!r.ok) return; // 404 when shares are off: the panel stays hidden
     const data = await r.json();
-    const store = shareStoreOf(doc);
-    store.canApprove = !!data.can_approve;
+    if (store !== shareStoreOf(doc)) return;
+    store.canApprove = data.can_approve === true;
+    if (projectIds.has(doc)) return renderShare(doc);
     for (const s of [...data.pending, ...(data.running ? [data.running] : [])]) store.items.set(s.id, s);
     renderShare(doc);
   } catch { /* panel stays hidden */ }
@@ -1237,7 +1531,7 @@ function wireCall(doc) {
   es.onmessage = (m) => { try { handleCall(doc, JSON.parse(m.data)); } catch { /* drop a malformed event */ } };
 }
 
-// #52: the call on a project's page. /api/call/status says whose call runs; the event stream is opened for this project's only.
+// Project pages observe only the generation confirmed by their scoped status request.
 async function loadMeetings(doc, projectId) {
   const section = doc.getElementById('call-meetings');
   if (!section || !projectId) return;
@@ -1263,7 +1557,7 @@ async function loadMeetings(doc, projectId) {
 }
 
 function wireProjectCall(doc, project) {
-  if (project) wireElevation(doc);
+  wireElevation(doc);
   const get = (id) => doc.getElementById(id);
   const error = get('call-error');
   const providers = validProviders(project?.providers);
@@ -1287,45 +1581,131 @@ function wireProjectCall(doc, project) {
     get('call-projects').appendChild(status);
     providerStatuses.set(doc, status);
   }
-  let stream = null;
-  let generation; // the call this page saw: Leave names it, so it cannot end a later one
-  const close = () => {
-    stream?.close(); stream = null;
-    const status = providerStatuses.get(doc);
-    if (status) status.textContent = '';
-  };
+  let sequence = 0, applied = 0;
+  let stream, generation, state, hearing, notice, ended = '', observed = false, lost = false;
+  const readiness = get('call-readiness');
+  readiness.hidden = get('share-progress').hidden = false;
+  get('call-state').hidden = get('call-hearing').hidden = true;
+  get('call-join').disabled = true;
+  function guidance(code) {
+    if (['lobby-timeout', 'denied'].includes(code)) return 'Ask the host to admit Factory and retry.';
+    if (['auth-required', 'blocked-by-admin'].includes(code)) return 'Ask the host to check guest access or meeting policy.';
+    if (code === 'bad-link') return 'Use a supported meeting link.';
+    if (code === 'stt-not-configured') return 'Rejoin with Captions.';
+    return 'Check the meeting link and retry.';
+  }
+  function describe() {
+    if (lost) return 'Live status unavailable.';
+    if (ended) return ended;
+    if (state === 'lobby') return 'Waiting for admission. Ask the host to admit Factory.';
+    if (state !== 'in-call') return 'Connecting. Wait for Factory to join.';
+    let text = 'Checking hearing. Ask someone to speak briefly.';
+    if (hearing?.state === 'captions-off') text = 'Checking captions. Ask the host to check captions availability.' +
+      (hearing.notConfigured ? '' : ' If unavailable, leave and rejoin with Own transcription.');
+    if (hearing?.state === 'captions') text = 'In call · Captions mode. Try “Hey Factory…”';
+    if (hearing?.state === 'no-audio') text = 'Unable to hear. Check your microphone and speak briefly. If needed, rejoin with Captions.';
+    if (hearing?.state === 'own' && Number.isFinite(hearing.dropped)) text = 'Ready for questions. Own transcription. Try “Hey Factory…”';
+    return text + (notice ? ' Call chat notice failed. Ask the host to relay how to address Factory.' : '');
+  }
+  function close() {
+    if (stream) {
+      stream.close();
+      applied = ++sequence; // In-flight reads belong to the retired stream.
+    }
+    stream = generation = state = hearing = notice = undefined;
+    const store = shareStoreOf(doc);
+    store.items.clear();
+    store.notice = '';
+    renderShare(doc);
+    shareStores.delete(doc);
+    get('call-leave').disabled = get('call-join').disabled = true;
+    const feedback = get('share-status');
+    if (feedback) feedback.textContent = '';
+    const provider = providerStatuses.get(doc);
+    if (provider) provider.textContent = '';
+  }
   async function refresh() {
-    void loadMeetings(doc, project?.id);
-    let status;
+    const seq = ++sequence;
+    void loadMeetings(doc, project.id);
     try {
-      const r = await fetch('/api/call/status');
-      if (!r.ok) return; // calls are off
-      status = await r.json();
-    } catch { return; }
-    const mine = !!project && status.running && status.project?.id === project.id;
-    const busy = status.running && !mine;
-    get('call-busy').textContent = busy ? `A call is already running for ${status.project?.name || 'another project'}` : '';
-    if (mine) {
-      generation = status.generation;
-      if (!stream) open();
-    } else if (busy || !stream) { // an open stream is closed by the server's own 'ended'
+      const r = await fetch(scoped(doc, '/api/call/status'));
+      if (!r.ok) throw Error();
+      const status = await r.json();
+      if (seq < applied) return;
+      applied = seq;
+      if (status.running === true && status.starting === false && status.busy === false && Number.isSafeInteger(status.generation) && status.generation > 0) {
+        if (generation === status.generation) return;
+        close();
+        ended = '';
+        observed = true;
+        generation = status.generation;
+        get('call-listen').disabled = true;
+        announce(readiness, describe());
+        open();
+      } else {
+        close();
+        lost = false;
+        const idle = status.running === false && status.starting === false && status.busy === false;
+        get('call-join').disabled = get('call-listen').disabled = !idle;
+        announce(readiness, status.busy ? 'A call is already running for another project.' : status.starting ? 'A call is starting.'
+          : idle ? (ended || (observed ? 'Call ended.' : 'No call running.')) : 'Live status unavailable.');
+      }
+    } catch {
+      if (seq < applied) return;
+      applied = seq;
       close();
-      get('call-join').disabled = busy || !project;
-      get('call-leave').disabled = true;
+      lost = true;
+      announce(readiness, describe());
     }
   }
   function open() {
-    stream = new EventSource(`/api/call/events?project=${encodeURIComponent(project.id)}`);
-    stream.onmessage = (m) => {
-      try {
-        const event = JSON.parse(m.data);
-        if (['ended', 'busy', 'idle'].includes(event.type)) {
-          grantRefresh.get(doc)?.(event.type);
-          close();
-          refresh();
-        } // or the browser would reconnect for ever
-        else handleCall(doc, event);
-      } catch { /* drop a malformed event */ }
+    const es = stream = new EventSource(scoped(doc, '/api/call/events') + '&generation=' + generation);
+    const store = shareStoreOf(doc);
+    store.generation = generation;
+    loadShares(doc);
+    es.onerror = () => {
+      if (es !== stream) return;
+      lost = true;
+      close();
+      announce(readiness, describe()); // The next poll retries the connection.
+    };
+    es.onmessage = (m) => {
+      if (es !== stream) return;
+      let event;
+      try { event = JSON.parse(m.data); } catch { return; }
+      if (!event || typeof event.type !== 'string') return;
+      if (['ended', 'starting', 'busy', 'idle', 'stale-generation'].includes(event.type)) {
+        grantRefresh.get(doc)?.(event.type);
+        if (event.type === 'ended') ended ||= 'Call ended.';
+        close();
+        announce(readiness, event.type === 'ended' ? ended : 'Checking call status.');
+        refresh();
+        return;
+      }
+      if (event.type === 'replay-complete') {
+        store.ready = true;
+        lost = false;
+        renderShare(doc);
+      } else if (event.type === 'state') {
+        if (!['joining', 'lobby', 'in-call', 'left', 'removed', 'error', 'stopped'].includes(event.state)) return;
+        state = event.state;
+        if (['left', 'removed', 'error', 'stopped'].includes(state)) {
+          if (!ended || event.code) ended = 'Call ended.' + (event.code || state === 'error' ? ' ' + guidance(event.code) : '');
+          store.items.clear();
+          store.notice = '';
+          renderShare(doc);
+        } else ended = '';
+        grantRefresh.get(doc)?.(state);
+        if (state === 'stopped') loadNotes(doc);
+      } else if (event.type === 'hearing') {
+        if (event.state === 'notice-failed') notice = true;
+        else if (['captions', 'captions-off', 'own', 'no-audio'].includes(event.state)) hearing = event;
+      } else {
+        if (ended && event.type.startsWith('share-')) return;
+        try { handleCall(doc, event); } catch { /* drop malformed producer data */ }
+      }
+      get('call-leave').disabled = !store.ready || !!ended;
+      if (store.ready) announce(readiness, describe());
     };
   }
   async function send(method, body) {
@@ -1334,28 +1714,36 @@ function wireProjectCall(doc, project) {
       const r = await fetch('/api/call', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) {
         const code = String((await r.json()).error);
-        error.textContent = code.startsWith('project-') ? UNAVAILABLE
-          : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : `Failed: ${code}`;
+        if (method === 'DELETE') {
+          error.textContent = code === 'stale-generation' ? 'The call changed. Review the refreshed status before leaving.'
+            : 'Could not leave the call. Review the refreshed status.';
+        } else {
+          error.textContent = code.startsWith('project-') ? UNAVAILABLE
+            : code === 'provider-unavailable' ? PROVIDER_UNAVAILABLE : guidance(code);
+        }
       }
     } catch { error.textContent = 'Failed: network'; }
     await refresh();
   }
   get('call-join').addEventListener('click', () => {
-    if (!project) return;
+    if (get('call-join').disabled) return;
     const choice = picker && picker.value !== '' ? providers[Number(picker.value)] : undefined;
     if (picker && !choice) { error.textContent = PROVIDER_UNAVAILABLE; return; }
     return send('POST', { link: get('call-link').value.trim(), listen: get('call-listen').value, project_id: project.id, ...choice });
   });
-  get('call-leave').addEventListener('click', () => send('DELETE', { generation }));
+  get('call-leave').addEventListener('click', () => { if (!get('call-leave').disabled) return send('DELETE', { generation }); });
   setInterval(refresh, 5000);
   return refresh();
 }
 
-function loadPanels(doc) {
-  loadShares(doc);
+function loadPanels(doc, agreedItems = false) {
+  if (!projectIds.has(doc)) loadShares(doc);
   loadInvestigations(doc);
   loadNotes(doc).then((on) => { if (on !== false) setInterval(() => loadNotes(doc), 30000); });
-  loadActions(doc).then(() => setInterval(() => renderActions(doc), 30000));
+  loadActions(doc).then(() => setInterval(() => {
+    renderActions(doc);
+    if (agreedItems || storeOf(doc).agreedDeadlines.size) return loadActions(doc, true);
+  }, 30000));
   doc.getElementById('run').addEventListener('click', () => run(doc));
   return run(doc);
 }
@@ -1363,7 +1751,13 @@ function loadPanels(doc) {
 // /p/<slug> names the page's project; the picker lists the others. Without projects (/api/config), the page of before.
 async function openPage(doc, location, config) {
   const loaded = await config;
-  if (loaded?.source === 'github' || loaded?.source === 'jira') {
+  if (!loaded || loaded.error || typeof loaded.projects !== 'boolean') {
+    doc.getElementById('call').hidden = true;
+    doc.getElementById('run').disabled = true;
+    doc.getElementById('age').textContent = 'Could not load page configuration.';
+    return;
+  }
+  if (['github', 'jira', 'gitlab', 'linear', 'local-git'].includes(loaded?.source)) {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));
@@ -1397,22 +1791,22 @@ async function openPage(doc, location, config) {
   if (!project) {
     get('age').textContent = slug ? UNAVAILABLE : 'Choose a project';
     get('run').disabled = true;
-    return wireProjectCall(doc, null);
+    return;
   }
   projectIds.set(doc, project.id);
   get('project-info').textContent = `${project.name}: ${project.repositories.map((repo) => repo.path).join(', ')}`;
   wireProjectCall(doc, project);
-  return loadPanels(doc);
+  return loadPanels(doc, project.agreed_items_enabled === true);
 }
 
 if (typeof document !== 'undefined') {
   renderFooter(document);
-  const config = fetch('/api/config').then((res) => res.json()).catch(() => null);
+  const config = fetch('/api/config').then((res) => res.ok ? res.json() : null).catch(() => null);
   config.then((value) => {
     if (!value) return;
     renderFooter(document, value.commit);
     document.getElementById('call-listen').value = value.listen || 'auto';
-    if (!value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
+    if (value.projects === false && !value.sttConfigured) document.getElementById('call-hearing').textContent = 'Hearing: captions (own transcription not configured)';
   });
   openPage(document, window.location, config);
 }

@@ -2,7 +2,13 @@
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
-const REF = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
+// CFactory uses path#number for both GitHub repositories and GitLab projects with subgroups.
+function parseIssueRef(ref) {
+  if (typeof ref !== 'string') return null;
+  const match = /^((?:[\w.-]+\/)+[\w.-]+)#([1-9]\d*)$/.exec(ref);
+  if (!match || match[1].split('/').some(segment => segment === '.' || segment === '..')) return null;
+  return { project: match[1], number: match[2] };
+}
 const STATE = { done: 'done', in_progress: 'in_progress', blocked: 'blocked', backlog: 'left', ready: 'left' };
 const FAILED = /^(failed?|failure|error(ed)?)$/i;
 const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
@@ -25,27 +31,29 @@ async function boundedFetch(url, init) {
 // Mirrors CFactory's resolution order: repository_id, then issue_ref's owner/repo (default wins a tie), then the default.
 function repositoryOf(card, repos) {
   if (Number.isInteger(card.repository_id)) return card.repository_id;
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
-  if (m) {
-    const hits = repos.repositories.filter((r) => r.project === `${m[1]}/${m[2]}`);
+  const issue = parseIssueRef(card.issue_ref);
+  if (issue) {
+    const hits = repos.repositories.filter((r) => r.project === issue.project);
     const hit = hits.find((r) => r.is_default) || hits[0];
     if (hit) return hit.id;
   }
   return repos.default_repository_id;
 }
 
-function inScope(card, repos, repositoryId) {
+function inScope(card, repos, repositoryId, { requireIssueMatch = false } = {}) {
   if (!card || card.deleted_at != null) return false;
   const id = repositoryOf(card, repos);
   if (!(Array.isArray(repositoryId) ? repositoryId.includes(id) : id === repositoryId)) return false;
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
+  const issue = parseIssueRef(card.issue_ref);
+  // Historical read views include unparseable references. A write needs a verifiable destination.
+  if (!issue) return card.issue_ref == null || !requireIssueMatch;
   const repo = repos.repositories.find((r) => r.id === id);
-  return !m || `${m[1]}/${m[2]}` === (repo?.intake_project ?? repo?.project);
+  return issue.project === (repo?.intake_project ?? repo?.project);
 }
 
 // Pure. Reads only the kept fields; description, acceptance_criteria and comments never get in.
 function mapCard(card) {
-  const m = typeof card.issue_ref === 'string' ? REF.exec(card.issue_ref) : null;
+  const issue = parseIssueRef(card.issue_ref);
   const state = Object.hasOwn(STATE, card.status) ? STATE[card.status] : 'unknown';
   const evidence = [];
   for (const [stage, run] of Object.entries(card.stage_runs && typeof card.stage_runs === 'object' ? card.stage_runs : {})) {
@@ -55,7 +63,7 @@ function mapCard(card) {
   if (card.status === 'done' && card.issue_state === 'open') evidence.push('board says done but the issue is open');
   return {
     id: str(card.card_key), kind: 'card', title: str(card.title),
-    url: m ? `https://github.com/${m[1]}/${m[2]}/issues/${m[3]}` : undefined,
+    url: issue?.project.split('/').length === 2 ? `https://github.com/${issue.project}/issues/${issue.number}` : undefined,
     state, source_state: str(card.status), rule: 'board', basis: 'observed',
     assignees: typeof card.assignee === 'string' && card.assignee ? [card.assignee] : [],
     updated_at: str(card.updated_at), evidence,
@@ -114,6 +122,7 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
   }
   const repoList = async (deadline, signal) => {
     const r = await call('cfactory_list_git_repositories', deadline, {}, signal);
+    if (r.error) throw new Error('source-error');
     return { repositories: Array.isArray(r.repositories) ? r.repositories : [], default_repository_id: r.default_repository_id };
   };
   const sourceError = (error) => new Error(error?.message === 'source-timeout' ? 'source-timeout' : 'source-error');
@@ -132,7 +141,22 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (inScope(card, repos, ids)) cards.push(card);
       else if (card && card.deleted_at == null && ids.includes(repositoryOf(card, repos))) conflicting++;
     }
-    return { cards, conflicting };
+    return { cards, conflicting, repos };
+  }
+  async function shareCard(key) {
+    try {
+      if (typeof key !== 'string' || key.length > 16 || !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) throw new Error();
+      const { cards, repos } = await scopedCards(Date.now() + timeoutMs);
+      const matches = cards.filter((card) => card.card_key === key);
+      if (matches.length !== 1) throw new Error();
+      const repository_id = repositoryOf(matches[0], repos);
+      if (!Number.isSafeInteger(repository_id) || repository_id <= 0) throw new Error();
+      const repo = repos.repositories.find((r) => r.id === repository_id);
+      const { projectRow } = require('../share/board.js');
+      const card = projectRow(matches[0], repo, ids.length > 1, redactor);
+      if (card?.key !== key) throw new Error();
+      return { repository_id, card };
+    } catch { throw new Error('card-unavailable'); }
   }
   async function freshness(deadline = Date.now() + timeoutMs) {
     try {
@@ -163,6 +187,27 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const repo = (await repoList()).repositories.find((r) => r.id === ids[0]);
       return repo?.intake_project ?? repo?.project;
     },
+    async issueCreationTarget(repositoryId, card) {
+      if (!ids.includes(repositoryId)) return null;
+      const { connections, default_repository_id } = await call('cfactory_list_git_connections');
+      if (!Array.isArray(connections)) return null;
+      // A pending attempt on a default-bound card can still point to an older default.
+      if (card && (card.repository_id == null
+        ? card.issue_create_attempt !== null || default_repository_id !== repositoryId
+        : card.repository_id !== repositoryId)) return null;
+      const code = connections.find(c => c.repositories?.some(r => r.id === repositoryId));
+      const repo = code?.repositories.find(r => r.id === repositoryId);
+      if (!repo || repo.connection_id !== code.id) return null;
+      const mixed = code.work_item_connection_id !== null;
+      const side = mixed ? connections.find(c => c.id === code.work_item_connection_id) : code;
+      const project = mixed ? repo.work_item_project : repo.project;
+      if (!side || !Number.isSafeInteger(side.id) || !['github', 'gitlab'].includes(side.provider) ||
+          typeof project !== 'string' || !parseIssueRef(project + '#1') ||
+          project !== (repo.intake_project ?? repo.project)) return null;
+      const url = URL.parse(side.base_url);
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+      return { project, provider: side.provider, base_url: side.base_url, connection_id: side.id };
+    },
     async snapshot() {
       const deadline = Date.now() + timeoutMs;
       const { cards, conflicting } = await scopedCards(deadline);
@@ -185,6 +230,17 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const [discussion, sync] = await Promise.all([comments(card, deadline), freshness(deadline)]);
       return { found: true, card, discussion, freshness: sync };
     },
+    async resolveShareCard(key) {
+      const { repository_id } = await shareCard(key);
+      return { repository_id, card_key: key };
+    },
+    async cardView(key, expectedRepositoryId, project) {
+      const { repository_id, card } = await shareCard(key);
+      if (repository_id !== expectedRepositoryId || typeof project !== 'string' || Array.from(project).length > 80) throw new Error('card-unavailable');
+      const frame = { project, repository_id, at: new Date().toISOString(), card };
+      if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > require('../share/board.js').LIMIT) throw new Error('card-unavailable');
+      return frame;
+    },
     async boardView() {
       if (typeof redactor?.logSafe !== 'function') throw new Error('board-redactor-required');
       const deadline = Date.now() + timeoutMs;
@@ -200,8 +256,8 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (!legacy && !hasRepo(repos)) throw missingRepo();
       if (card.error || !card.card_key) return { error: str(card.error) || 'unknown card' };
       const repositoryId = repositoryOf(card, repos);
-      const inRepository = inScope(card, repos, ids);
-      return legacy ? { card, inRepository: repositoryId === ids[0] } : { card: inRepository ? card : null, repositoryId, inRepository };
+      const inRepository = inScope(card, repos, ids, { requireIssueMatch: true });
+      return legacy ? { card, inRepository } : { card: inRepository ? card : null, repositoryId, inRepository };
     },
     async lookupCards(signal) {
       const deadline = Date.now() + timeoutMs;
@@ -308,4 +364,4 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
   };
 }
 
-module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, FAILED, boundedFetch };
+module.exports = { createCfactorySource, mapCard, repositoryOf, inScope, parseIssueRef, FAILED, boundedFetch };

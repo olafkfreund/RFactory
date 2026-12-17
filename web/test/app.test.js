@@ -96,6 +96,16 @@ test('call events: hostile caption and answer are text; answer re-renders the bo
   assert.equal(byId.summary.textContent, 'AF-1 is done');
 });
 
+test('action panel attributes an agent key and a matching spoken display name separately', () => {
+  const { doc, byId } = shim();
+  for (const id of ['actions', 'actions-count', 'actions-pending', 'actions-history', 'history']) byId[id] = new Node('div');
+  const action = { id: 'spoken', state: 'pending', action: 'create_card', proposed_by: 'MCP: writer' };
+  handleCall(doc, { type: 'action-pending', action });
+  handleCall(doc, { type: 'action-pending', action: { ...action, id: 'agent', origin: { kind: 'mcp', key_name: 'writer' } } });
+  const labels = byId['actions-pending'].all().filter(n => n.text.startsWith('Proposed by')).map(n => n.text);
+  assert.deepEqual(labels, ['Proposed by MCP: writer (display name, not verified)', 'Proposed by agent key writer']);
+});
+
 test('action events render as text only, deduplicated by id, with the hash in the buttons', () => {
   const { doc, byId } = shim();
   for (const id of ['actions-pending', 'actions-history']) byId[id] = new Node('ul');
@@ -460,31 +470,31 @@ const ALPHA = { id: 'id-a', name: 'Alpha', slug: 'alpha', repositories: [{ id: 1
 const BETA = { id: 'id-b', name: 'Beta <b>', slug: 'beta', repositories: [{ id: 3, path: 'o/b' }] };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function projectPage(t, path, { config = { projects: true }, routes = {}, status = { running: false, starting: false, generation: 0, project: null }, elevation = false } = {}) {
+async function projectPage(t, path, { config = { projects: true }, routes = {}, status = { running: false, starting: false, busy: false }, elevation = false } = {}) {
   const { doc, byId } = shim();
   for (const id of ['run', 'status', 'stale', 'summary-card', 'call', 'call-join', 'call-leave', 'call-link', 'call-listen', 'call-error', 'call-state-text', 'call-log',
     'call-mic', 'call-voice', 'call-projects', 'call-project', 'project-info', 'call-busy', 'actions', 'actions-pending', 'actions-history', 'actions-count', 'history',
-    'share', 'share-list', 'investigation', 'investigation-list', 'notes', 'notes-list', 'notes-status']) byId[id] = new Node('x');
+    'call-readiness', 'call-hearing', 'call-state', 'share-progress', 'project-board-link', 'share', 'share-list', 'investigation', 'investigation-list', 'notes', 'notes-list', 'notes-status']) byId[id] = new Node('x');
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
       'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
-  const page = { doc, byId, requests: [], streams: [], timers: [], assigned: [], headers: [], status };
+  const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
   const answers = { '/api/projects': [200, [ALPHA, BETA]], '/api/projects/resolve?slug=alpha': [200, ALPHA], ...routes };
   const real = { fetch: global.fetch, EventSource: global.EventSource, setInterval: global.setInterval };
   t.after(() => Object.assign(global, real));
   global.fetch = async (url, options = {}) => {
     page.requests.push([options.method || 'GET', url, ...(options.body ? [JSON.parse(options.body)] : [])]);
     page.headers.push(options.headers);
-    const [code, body] = answers[url] || (url === '/api/call/status' ? [200, page.status]
+    const [code, body] = answers[url] || (url === '/api/call/status?project=id-a' ? [200, page.status]
       : url === '/api/call' ? answers.call || [202, { ok: true }] : [403, { error: 'project-not-allowed' }]);
     return { ok: code < 300, status: code, json: async () => body };
   };
   global.EventSource = class { constructor(url) { this.url = url; page.streams.push(this); } close() { this.closed = true; }
     send(event) { this.onmessage({ data: JSON.stringify(event) }); } };
-  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); };
+  global.setInterval = (fn, ms) => { if (ms === 5000) page.timers.push(fn); if (ms === 30000) page.panelTimers.push(fn); };
   await openPage(doc, { pathname: path, assign: (url) => page.assigned.push(url) }, Promise.resolve(config));
   await settle();
   page.urls = () => page.requests.map((r) => r[1]);
@@ -510,7 +520,7 @@ test('elevation controls get generation from grant status, scope mutations and c
       [`${schedules}/meeting${suffix}`]: [200, {}],
     };
     const p = await projectPage(t, path, { config: { projects }, routes, elevation: true,
-      status: { running: true, generation: 3, project: ALPHA } });
+      status: { running: true, starting: false, busy: false, generation: 3 } });
     const get = (id) => p.byId[id];
     const submit = (id) => get(id).listeners.submit({ preventDefault() {} });
     const mutation = (verb, url, body) => {
@@ -519,6 +529,7 @@ test('elevation controls get generation from grant status, scope mutations and c
       assert.equal(p.headers[index]['x-rfactory-action'], '1');
       assert.deepEqual(p.requests[index], [verb, url + suffix, ...(body ? [body] : [])]);
     };
+    assert.ok(p.urls().includes(grants + suffix));
     assert.equal(get('grant-request').hidden, false);
     assert.equal(get('grant-verify').hidden, true);
     get('grant-scope').value = 'tests';
@@ -594,23 +605,24 @@ test('a project page shows its repositories, scopes every read and starts with t
   assert.equal(p.byId['call-projects'].hidden, false);
   assert.equal(p.byId['call-project'].value, 'alpha');
   assert.deepEqual(p.byId['call-project'].children.map((o) => [o.value, o.textContent]), [['', 'Choose a project'], ['alpha', 'Alpha'], ['beta', 'Beta <b>']]);
-  for (const url of ['standup', 'review', 'actions', 'shares', 'investigations', 'notes']) assert.ok(p.urls().includes(`/api/${url}?project=id-a`), url);
+  for (const url of ['standup', 'review', 'actions', 'investigations', 'notes']) assert.ok(p.urls().includes(`/api/${url}?project=id-a`), url);
   await loadReviewCard(p.doc, 'AF-1');
   assert.equal(p.urls().at(-1), '/api/review/AF-1?project=id-a');
   assert.equal(p.streams.length, 0); // no call: no stream
   p.byId['call-link'].value = ' https://meet.google.com/abc-defg-hij ';
   p.byId['call-listen'].value = 'auto';
-  p.status = { running: true, generation: 4, project: { id: 'id-a', name: 'Alpha' } };
+  p.status = { running: true, starting: false, busy: false, generation: 4 };
   await p.click('call-join');
   assert.deepEqual(p.requests.find((r) => r[0] === 'POST' && r[1] === '/api/call')[2], { link: 'https://meet.google.com/abc-defg-hij', listen: 'auto', project_id: 'id-a' });
-  assert.deepEqual(p.streams.map((s) => s.url), ['/api/call/events?project=id-a']);
+  assert.deepEqual(p.streams.map((s) => s.url), ['/api/call/events?project=id-a&generation=4']);
+  p.streams[0].send({ type: 'replay-complete' });
   p.streams[0].send({ type: 'state', state: 'in-call' });
   assert.equal(p.byId['call-leave'].disabled, false);
   await p.poll();
   assert.equal(p.streams.length, 1); // one stream per call
   await p.click('call-leave');
   assert.deepEqual(p.requests.find((r) => r[0] === 'DELETE')[2], { generation: 4 });
-  p.status = { running: false, generation: 4, project: null };
+  p.status = { running: false, starting: false, busy: false };
   p.streams[0].send({ type: 'state', state: 'stopped' });
   p.streams[0].send({ type: 'ended' });
   await settle();
@@ -651,14 +663,14 @@ test('the call form submits only listed provider choices and attributes answers 
 });
 
 test('another project\'s call shows busy and opens no stream, until it is over', async (t) => {
-  const p = await projectPage(t, '/p/alpha', { status: { running: true, generation: 2, project: { id: 'id-b', name: 'Beta <b>' } } });
-  assert.equal(p.byId['call-busy'].textContent, 'A call is already running for Beta <b>');
+  const p = await projectPage(t, '/p/alpha', { status: { running: false, starting: false, busy: true } });
+  assert.equal(p.byId['call-readiness'].textContent, 'A call is already running for another project.');
   assert.equal(p.byId['call-join'].disabled, true);
   assert.equal(p.streams.length, 0);
-  p.status = { running: false, generation: 2, project: null };
+  p.status = { running: false, starting: false, busy: false };
   await p.poll();
   assert.deepEqual([p.byId['call-busy'].textContent, p.byId['call-join'].disabled], ['', false]);
-  p.status = { running: true, generation: 3, project: { id: 'id-a', name: 'Alpha' } };
+  p.status = { running: true, starting: false, busy: false, generation: 3 };
   await p.poll();
   assert.equal(p.streams.length, 1);
 });
@@ -669,7 +681,9 @@ test('unknown, ambiguous and not-allowed links, and a refused start, show the pr
     assert.equal(p.byId['project-info'].textContent, "This project isn't available for calls");
     assert.equal(p.byId['call-join'].disabled, true);
     assert.equal(p.byId.run.disabled, true);
-    assert.deepEqual(p.urls(), ['/api/projects', '/api/projects/resolve?slug=nope', '/api/call/status']);
+    assert.equal(p.timers.length, 0);
+    assert.equal(p.streams.length, 0);
+    assert.deepEqual(p.urls(), ['/api/projects', '/api/projects/resolve?slug=nope']);
   }
   const p = await projectPage(t, '/p/alpha', { routes: { call: [404, { error: 'project-unknown' }] } });
   p.byId['call-link'].value = 'x';
@@ -680,7 +694,9 @@ test('unknown, ambiguous and not-allowed links, and a refused start, show the pr
 test('the front page only offers the picker, which opens the project\'s own page', async (t) => {
   const p = await projectPage(t, '/');
   assert.equal(p.byId.age.textContent, 'Choose a project');
-  assert.deepEqual(p.urls(), ['/api/projects', '/api/call/status']);
+  assert.equal(p.timers.length, 0);
+  assert.equal(p.streams.length, 0);
+  assert.deepEqual(p.urls(), ['/api/projects']);
   p.byId['call-project'].value = 'beta';
   p.byId['call-project'].listeners.change();
   assert.deepEqual(p.assigned, ['/p/beta']);
@@ -702,11 +718,12 @@ test('without a projects block the page asks and streams as before', async (t) =
 
 test('decisions carry the project, a share Stop its id, and a link slug is encoded', async (t) => {
   const denied = [409, { error: 'not-this-project' }];
-  const p = await projectPage(t, '/p/alpha', { routes: {
+  const p = await projectPage(t, '/p/alpha', { status: { running: true, generation: 1, busy: false, starting: false }, routes: {
     '/api/shares/stop?project=id-a': denied, '/api/investigations/stop?project=id-a': denied } });
   const click = async (list, label) => { await p.byId[list].all().find((n) => n.tag === 'button' && n.textContent === label).listeners.click(); await settle(); };
   for (const id of ['actions-status', 'share-status', 'investigation-status']) p.byId[id] = new Node('p');
-  handleCall(p.doc, { type: 'share-updated', share: { id: 's1', state: 'running' } });
+  p.streams[0].send({ type: 'replay-complete' });
+  p.streams[0].send({ type: 'share-updated', share: { id: 's1', state: 'running' } });
   await click('share-list', 'Stop');
   assert.deepEqual(p.requests.at(-1), ['POST', '/api/shares/stop?project=id-a', { id: 's1' }]);
   assert.equal(p.byId['share-status'].textContent, "This belongs to another project's call.");
@@ -1034,13 +1051,77 @@ test('Jira reply in Jira mode renders the five lists, Jira texts, no links, and 
   }
 });
 
+// slice S3 (#2): the page in GitLab mode
+test('GitLab mode: no call panel, no streams, only /api/config-driven standup requests', async (t) => {
+  const p = await projectPage(t, '/', {
+    config: { source: 'gitlab', projects: false },
+    routes: { '/api/standup': [200, { ...base, items: [], unknown: [], summary: 'GitLab group/project: 0 done, 0 in progress, 0 blocked, 0 left, 0 unknown.', destination: 'the server' }] },
+  });
+  assert.equal(p.byId.call.hidden, true);
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  await p.click('run');
+  assert.deepEqual(p.requests, [['POST', '/api/standup'], ['POST', '/api/standup']]);
+  assert.equal(p.streams.length, 0);
+});
+
+test('GitLab reply in GitLab mode renders the five lists, hostile titles as text, and links only strict gitlab.com URLs', async (t) => {
+  const reply = {
+    ...base,
+    items: [
+      { id: 'group/project#1', title: '<img src=x onerror=1>', url: 'https://gitlab.com/group/project/-/issues/1', state: 'done', source_state: 'closed', evidence: [] },
+      { id: 'org/sub/team/project!42', title: 'nested MR', url: 'https://gitlab.com/org/sub/team/project/-/merge_requests/42', state: 'in_progress', source_state: 'opened', evidence: [] },
+      { id: 'group/project#2', title: 'js url', url: 'javascript:alert(1)', state: 'blocked', source_state: 'blocked', evidence: [] },
+      { id: 'group/project#3', title: 'http url', url: 'http://gitlab.com/group/project/-/issues/3', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#4', title: 'query url', url: 'https://gitlab.com/group/project/-/issues/4?x=1', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#5', title: 'foreign url', url: 'https://evil.example/group/project/-/issues/5', state: 'left', source_state: 'opened', evidence: [] },
+      { id: 'group/project#6', title: 'github url', url: 'https://github.com/o/r/issues/6', state: 'unknown', source_state: 'status::weird', evidence: [] },
+    ],
+    unknown: [
+      { id: 'group/project#6', title: 'github url', url: 'https://github.com/o/r/issues/6', state: 'unknown', source_state: 'status::weird', evidence: [] },
+    ],
+    counts: {},
+    truncated: false,
+    summary: 'GitLab group/project: 1 done, 1 in progress, 1 blocked, 3 left, 1 unknown.',
+    summary_error: null,
+    destination: 'the server',
+  };
+
+  const glPage = await projectPage(t, '/', {
+    config: { source: 'gitlab', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  for (const s of ['done', 'in_progress', 'blocked', 'left', 'unknown']) {
+    assert.ok(glPage.byId[s].all().some((n) => n.tag === 'li' && n.textContent !== 'None'), s);
+  }
+  for (const s of ['now', 'missing', 'next', 'issues']) assert.equal(glPage.byId[s].hidden, true, s);
+  assert.equal(glPage.byId.summary.textContent, reply.summary);
+  assert.ok(!glPage.byId.done.all().some((n) => n.tag === 'img'));
+  assert.ok(glPage.byId.done.textContent.includes('<img src=x onerror=1>'));
+
+  const hrefs = ['done', 'in_progress', 'blocked', 'left', 'unknown']
+    .flatMap((s) => glPage.byId[s].querySelector('ul').all().filter((n) => n.tag === 'a').map((n) => n.attrs.href));
+  assert.deepEqual(hrefs, [
+    'https://gitlab.com/group/project/-/issues/1',
+    'https://gitlab.com/org/sub/team/project/-/merge_requests/42',
+  ]);
+
+  // Outside GitLab mode, GitLab URLs stay inert and only GitHub issue URLs link.
+  const ghPage = await projectPage(t, '/', {
+    config: { source: 'github', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  const ghHrefs = ['done', 'in_progress', 'blocked', 'left', 'unknown']
+    .flatMap((s) => ghPage.byId[s].querySelector('ul').all().filter((n) => n.tag === 'a').map((n) => n.attrs.href));
+  assert.deepEqual(ghHrefs, ['https://github.com/o/r/issues/6']);
+});
+
 test('notes repository publication: capability gate, explicit selection, preview, duplicate-click guard, outcomes, HTTPS link validation, and stale project guard', async (t) => {
   const { doc, byId } = notesShim();
   for (const id of [
     'status', 'call-project', 'call-projects', 'call-join', 'call-leave', 'call-state-text', 'call-mic',
     'call-voice', 'call-error', 'call-log', 'call-link', 'call-listen', 'project-info', 'run',
     'actions', 'actions-pending', 'actions-history', 'actions-count', 'history',
-    'share', 'share-list', 'investigation', 'investigation-list', 'stale', 'summary-card',
+    'call-readiness', 'call-hearing', 'call-state', 'share-progress', 'project-board-link', 'share', 'share-list', 'investigation', 'investigation-list', 'stale', 'summary-card',
   ]) byId[id] = new Node('x');
   const list = byId['notes-list'];
   const hostile = '<img src=x onerror=alert(1)>';
@@ -1060,7 +1141,7 @@ test('notes repository publication: capability gate, explicit selection, preview
   let confirmResult = { ok: true, status: 200, body: { outcome: 'unconfirmed', text: `Pending check ${hostile}` } };
   let statusResult = { ok: true, status: 200, body: { outcome: 'succeeded', pull_request_url: 'https://github.com/org/repo/pull/42', text: 'PR #42 opened.' } };
   let activeSlug = 'alpha';
-  let existingPublication;
+  let existingPublication, cfConfirm, cfStatus;
 
   const realFetch = global.fetch;
   const realInterval = global.setInterval;
@@ -1081,6 +1162,12 @@ test('notes repository publication: capability gate, explicit selection, preview
       return { ok: false, status: 404, json: async () => ({}) };
     }
     if (url.startsWith('/api/notes?')) return { ok: true, status: 200, json: async () => notesResponse };
+    if (url.includes('/set-pub/confluence/preview')) return Response.json({operation_id:'op',hash:'hash',
+      title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net',space_id:'20',parent_page_id:'10',
+      markdown:hostile,audience:'Readers follow Confluence permissions. RFactory has not verified the audience.'});
+    if (url.includes('/set-pub/confluence/confirm')) return cfConfirm || Response.json({outcome:'uncertain'});
+    if (url.includes('/set-pub/confluence/status')) return cfStatus || Response.json({outcome:'succeeded',page_id:'30',
+      link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'});
     if (url.startsWith('/api/notes/set-pub/publication?')) {
       return { ok: true, status: 200, json: async () => ({ repositories: [{ id: 'r1', name: 'org/repo' }, { id: 'r2', name: `org/second ${hostile}` }] }) };
     }
@@ -1118,6 +1205,71 @@ test('notes repository publication: capability gate, explicit selection, preview
   assert.ok(list.all().some((n) => n.tag === 'a' && n.textContent === 'Download' && n.attrs.href === '/api/notes/set-pub/download?project=proj-a'));
   assert.ok(btnTexts().includes('Discard'));
 
+  const cfButton = label => list.all().find(n => n.tag === 'button' && n.textContent === label);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true,project:{id:'proj-b'}}];
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.sets = [{...approvedBase,can_confluence:true}];
+  await loadNotes(doc);
+  notesResponse.can_approve = false;
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence'));
+  notesResponse.can_approve = true;
+  await loadNotes(doc);
+  for (const [status,body] of [[403,{error:'forbidden'}],[409,{outcome:'refused'}]]) {
+    await cfButton('Publish to Confluence').listeners.click();
+    cfConfirm = Response.json(body,{status});
+    await cfButton('Confirm Confluence publication').listeners.click();
+    assert.ok(cfButton('Publish to Confluence'));
+    assert.ok(!cfButton('Check Confluence status'));
+  }
+  cfConfirm = null;
+  await cfButton('Publish to Confluence').listeners.click();
+  await cfButton('Confirm Confluence publication').listeners.click();
+  cfStatus = Response.json({error:'not-found'},{status:404});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.ok(cfButton('Publish to Confluence'));
+  cfStatus = null;
+  await cfButton('Publish to Confluence').listeners.click();
+  assert.ok(list.all().some(n => n.tag === 'pre' && n.textContent === hostile));
+  for (const text of ['Standup 2026-11-29 set-pub','https://example.atlassian.net','Space ID 20','Parent page ID 10',
+    'Readers follow Confluence permissions. RFactory has not verified the audience.']) assert.ok(list.textContent.includes(text));
+  assert.deepEqual(calls.at(-1).body,{});
+  await cfButton('Confirm Confluence publication').listeners.click();
+  assert.ok(list.textContent.includes('Confluence publication could not be confirmed.'));
+  assert.deepEqual(calls.at(-1).body,{operation_id:'op',hash:'hash'});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=op&project=proj-a');
+  assert.ok(list.all().some(n => n.tag === 'a' && n.attrs.href === 'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'));
+
+  notesResponse = {sets:[],can_approve:true,confluence_recovery:[{set_id:'set-pub',project_id:'proj-a',operation_id:'restored',
+    title:'Standup 2026-11-29 set-pub',site:'https://example.atlassian.net'}]};
+  await loadNotes(doc);
+  assert.ok(!cfButton('Publish to Confluence') && !cfButton('Confirm Confluence publication'));
+  cfStatus = Response.json({outcome:'refused'},{status:403});
+  await cfButton('Check Confluence status').listeners.click();
+  assert.ok(!cfButton('Check Confluence status'));
+  await loadNotes(doc);
+  assert.ok(cfButton('Check Confluence status'), 'a fresh owner listing restores status after 403');
+
+  let finishStatus;
+  cfStatus = new Promise(resolve => { finishStatus = resolve; });
+  const checking = cfButton('Check Confluence status').listeners.click();
+  assert.equal(calls.at(-1).method,'GET');
+  assert.equal(calls.at(-1).url,'/api/notes/set-pub/confluence/status?operation_id=restored&project=proj-a');
+  const verified = {page_id:'30',link:'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30'};
+  Object.assign(notesResponse.confluence_recovery[0], verified);
+  await loadNotes(doc);
+  const hasVerifiedLink = () => list.all().some(n => n.tag === 'a' && n.attrs.href === verified.link);
+  assert.ok(hasVerifiedLink(), 'poll after journal success shows the verified link while status is in flight');
+  finishStatus(Response.json({outcome:'succeeded',...verified}));
+  await checking;
+  await loadNotes(doc);
+  assert.ok(hasVerifiedLink());
+  notesResponse.confluence_recovery = [];
+  await loadNotes(doc);
+  assert.ok(!hasVerifiedLink());
   // With can_publish:true, Repository publication appears and loads repositories on click
   notesResponse = { sets: [{ ...approvedBase, can_publish: true }], can_approve: true };
   await loadNotes(doc);
@@ -1247,4 +1399,757 @@ test('project meeting links show only workspace URLs and hide when unavailable',
   fetch.mock.mockImplementation(async () => ({ ok: false }));
   await loadMeetings(doc, 'repo:1');
   assert.equal(byId['call-meetings'].hidden, true);
+});
+
+test('card share panel names the approved key, project and repository while running', () => {
+  const { doc, byId } = shareShim();
+  handleCall(doc, { type: 'share-updated', share: { id: 's', view: 'card', state: 'running',
+    project: 'Alpha', repository_id: 2, card_key: 'FCT-12' } });
+  assert.match(byId['share-list'].textContent, /CFactory card FCT-12 in Alpha \(repository #2\)/);
+});
+
+test('Jira follow-ups: note controls appear only for opted-in eligible notes, and action previews render exact targets, distinct approvers, member view, and safe results', async (t) => {
+  const realFetch = global.fetch;
+  t.after(() => { global.fetch = realFetch; });
+
+  const hostile = '<img src=x onerror=alert(1)>';
+  const baseSet = {
+    id: 'set-jira',
+    generation: 1,
+    project: { id: 'p-jira', name: 'Alpha' },
+    jira_project: 'RFT',
+    writable: true,
+    intake: true,
+    started_at: '2026-12-12T09:00:00Z',
+    ended_at: null,
+    state: 'open',
+    notes: [
+      { id: 'n-act', kind: 'action', text: 'Write a guide.', cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-done', kind: 'decision', text: 'RFT-9 is done.', cards: [], unknown_cards: ['RFT-9'], redacted: false },
+      { id: 'n-foreign', kind: 'decision', text: 'RFX-9 is done.', cards: [], unknown_cards: ['RFX-9'], redacted: false },
+      { id: 'n-ambig', kind: 'decision', text: 'RFT-9 might be done.', cards: [], unknown_cards: ['RFT-9'], redacted: false },
+      { id: 'n-multi', kind: 'decision', text: 'RFT-9 is done.', cards: [], unknown_cards: ['RFT-9', 'RFT-8'], redacted: false },
+      { id: 'n-email', kind: 'action', text: 'Ask user@example.test', cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-long', kind: 'action', text: 'A'.repeat(201), cards: [], unknown_cards: [], redacted: false },
+      { id: 'n-red', kind: 'action', text: 'Check [redacted]', cards: [], unknown_cards: [], redacted: true },
+    ],
+    proposals: [
+      { id: 'pr-1', note_id: 'n-act', what: 'jira', action: 'jira_create', state: 'done', issue_key: 'RFT-12' },
+      { id: 'pr-2', note_id: 'n-done', what: 'jira', action: 'jira_transition', state: 'failed', issue_key: 'https://evil.example/RFT-9' },
+    ],
+  };
+
+  // Foreign / non-opted-in project has no Jira controls
+  const foreign = notesShim();
+  const foreignLabels = () => foreign.byId['notes-list'].all().filter((n) => n.tag === 'button').map((n) => n.textContent);
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ sets: [{ ...baseSet, jira_project: undefined }], can_approve: true }) });
+  await loadNotes(foreign.doc);
+  assert.ok(!foreignLabels().some((l) => l.includes('Jira')));
+
+  // Member on opted-in project sees notes and zero buttons
+  const member = notesShim();
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ sets: [baseSet], can_approve: false }) });
+  await loadNotes(member.doc);
+  assert.deepEqual(member.byId['notes-list'].all().filter((n) => n.tag === 'button'), []);
+
+  // Approver on opted-in project sees Jira controls only on eligible notes, and clicking sends exact 2-key propose payload
+  const approver = notesShim();
+  const list = approver.byId['notes-list'];
+  const posted = [];
+  global.fetch = async (url, options = {}) => {
+    if (options.method === 'POST') {
+      posted.push([url, options.headers, JSON.parse(options.body)]);
+      return { ok: true, status: 202, json: async () => ({ text: 'Proposed.' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ sets: [baseSet], can_approve: true }) };
+  };
+  await loadNotes(approver.doc);
+  const jiraButtons = list.all().filter((n) => n.tag === 'button' && n.textContent.includes('Jira'));
+  assert.deepEqual(jiraButtons.map((b) => b.textContent), ['Propose Jira transition', 'Propose Jira issue']);
+  assert.ok(list.textContent.includes('jira_create RFT-12: done'));
+  assert.ok(!list.textContent.includes('https://evil.example/RFT-9'));
+  assert.equal(list.all().filter((n) => n.tag === 'a').length, 0);
+
+  await jiraButtons.find((b) => b.textContent === 'Propose Jira issue').listeners.click();
+  await jiraButtons.find((b) => b.textContent === 'Propose Jira transition').listeners.click();
+  assert.deepEqual(posted, [
+    ['/api/notes/set-jira/n-act/propose', { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, { what: 'jira', operation: 'create' }],
+    ['/api/notes/set-jira/n-done/propose', { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' }, { what: 'jira', operation: 'transition' }],
+  ]);
+
+  // Ended, non-writable, or closed-intake sets show zero Jira propose buttons
+  for (const closed of [
+    { ...baseSet, ended_at: '2026-12-12T09:30:00Z' },
+    { ...baseSet, writable: false },
+    { ...baseSet, intake: false },
+  ]) {
+    handleCall(approver.doc, { type: 'notes', set: closed });
+    assert.ok(!list.all().some((n) => n.tag === 'button' && n.textContent.includes('Jira')));
+  }
+
+  // Action previews for create and transition, two distinct approvers, member vs approver, hostile text, and traps
+  const createAction = {
+    id: 'ja-create',
+    action: 'jira_create',
+    operation: 'create',
+    args: {
+      cloud_id: '11111111-2222-3333-4444-555555555555',
+      project: 'RFT',
+      issue_type_id: '10001',
+      transition_id: '31',
+      destination_status_id: '10002',
+      summary: `Ship docs ${hostile}`,
+      url: 'https://evil.example/create',
+      token: 'jira-secret-token',
+    },
+    effects: { stages: [], startsWork: false, github: false, jira: true, text: 'Create a Jira issue in RFT.' },
+    attribution_prefix: 'Approved in RFactory by ',
+    attribution_placement: 'description',
+    proposed_by: 'olivia@example.test',
+    proposed_at: '2026-12-12T09:05:00Z',
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+    state: 'pending',
+    description: 'Create a Jira issue in RFT. Approve it on the RFactory page.',
+  };
+  const transitionAction = {
+    id: 'ja-trans',
+    action: 'jira_transition',
+    operation: 'transition',
+    args: {
+      cloud_id: '11111111-2222-3333-4444-555555555555',
+      project: 'RFT',
+      issue_type_id: '10001',
+      transition_id: '31',
+      destination_status_id: '10002',
+      key: 'RFT-9',
+      issue_id: '100',
+      updated: '2026-12-12T01:00:00Z',
+      status_id: '7',
+      status: `Ready ${hostile}`,
+      transition: `Complete ${hostile}`,
+      destination_status: `Done ${hostile}`,
+      url: 'https://evil.example/trans',
+    },
+    effects: { stages: [], startsWork: false, github: false, jira: true, text: 'Transition RFT-9 to Done.' },
+    attribution_prefix: 'Approved in RFactory by ',
+    attribution_placement: 'comment',
+    proposed_by: 'olivia@example.test',
+    proposed_at: '2026-12-12T09:06:00Z',
+    expires_at: new Date(Date.now() + 600000).toISOString(),
+    state: 'pending',
+    description: 'Transition RFT-9 to Done. Approve it on the RFactory page.',
+  };
+
+  function actionShim() {
+    const s = shim();
+    for (const id of ['actions-pending', 'actions-history']) s.byId[id] = new Node('ul');
+    s.byId['actions-count'] = new Node('span');
+    s.byId.actions = new Node('section');
+    s.byId.history = new Node('section');
+    s.byId['actions-status'] = new Node('p');
+    return s;
+  }
+
+  // Two distinct approvers see their own attribution line and post only their own decision hash
+  const olivia = actionShim();
+  const sam = actionShim();
+  const decisions = [];
+  for (const [view, name, hash] of [
+    [olivia, `Olivia ${hostile}`, 'hash-olivia'],
+    [sam, 'Sam', 'hash-sam'],
+  ]) {
+    const pending = [
+      { ...createAction, attribution: `Approved in RFactory by ${name}`, hash: `${hash}-c` },
+      { ...transitionAction, attribution: `Approved in RFactory by ${name}`, hash: `${hash}-t` },
+    ];
+    global.fetch = async () => ({ ok: true, json: async () => ({ pending, history: [], can_approve: true }) });
+    await loadActions(view.doc);
+    const box = view.byId['actions-pending'];
+    const text = box.textContent;
+    assert.ok(!text.includes('new card'));
+    assert.ok(!text.includes('jira-secret-token'));
+    assert.ok(!text.includes('https://evil.example'));
+    assert.ok(!box.all().some((n) => ['img', 'script', 'a', 'pre'].includes(n.tag)));
+    assert.ok(text.includes('11111111-2222-3333-4444-555555555555'));
+    assert.ok(text.includes('RFT'));
+    assert.ok(text.includes('10001'));
+    assert.ok(text.includes(`Ship docs ${hostile}`));
+    assert.ok(text.includes('RFT-9'));
+    assert.ok(text.includes(`Ready ${hostile}`));
+    assert.ok(text.includes(`Complete ${hostile} (31)`));
+    assert.ok(text.includes(`Done ${hostile} (10002)`));
+    assert.ok(text.includes(`Attribution (description): Approved in RFactory by ${name}`));
+    assert.ok(text.includes(`Attribution (comment): Approved in RFactory by ${name}`));
+
+    global.fetch = async (url, options) => {
+      decisions.push([url, JSON.parse(options.body)]);
+      return { ok: true, status: 200, json: async () => ({ text: 'Updated Jira issue RFT-12.' }) };
+    };
+    const approveBtns = box.all().filter((n) => n.tag === 'button' && n.textContent === 'Approve');
+    const rejectBtns = box.all().filter((n) => n.tag === 'button' && n.textContent === 'Reject');
+    assert.equal(approveBtns.length, 2);
+    assert.equal(rejectBtns.length, 2);
+    await approveBtns[0].listeners.click();
+    await rejectBtns[1].listeners.click();
+  }
+  assert.deepEqual(decisions, [
+    ['/api/actions/ja-create/approve', { hash: 'hash-olivia-c' }],
+    ['/api/actions/ja-trans/reject', { hash: 'hash-olivia-t' }],
+    ['/api/actions/ja-create/approve', { hash: 'hash-sam-c' }],
+    ['/api/actions/ja-trans/reject', { hash: 'hash-sam-t' }],
+  ]);
+
+  // Member sees exact target/operation as text, no attribution line, and no buttons
+  const memberView = actionShim();
+  global.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      pending: [{ ...createAction, hash: null }],
+      history: [
+        { ...createAction, id: 'ja-done', state: 'done', issue_key: 'RFT-12', detail: 'raw-body-leak', url: 'https://evil.example/done' },
+        { ...transitionAction, id: 'ja-fail', state: 'failed', detail: 'HTTP 500 raw upstream jira-secret-token', url: 'https://evil.example/fail' },
+        { ...transitionAction, id: 'ja-unc', state: 'uncertain', detail: 'raw-timeout-body' },
+      ],
+      can_approve: false,
+    }),
+  });
+  await loadActions(memberView.doc);
+  assert.deepEqual(memberView.byId['actions-pending'].all().filter((n) => n.tag === 'button'), []);
+  assert.ok(!memberView.byId['actions-pending'].textContent.includes('Approved in RFactory by'));
+  assert.ok(memberView.byId['actions-pending'].textContent.includes('10001'));
+  const histText = memberView.byId['actions-history'].textContent;
+  assert.ok(histText.includes('RFT-12'));
+  assert.ok(histText.includes('failed'));
+  assert.ok(histText.includes('uncertain'));
+  assert.ok(!histText.includes('raw-body-leak'));
+  assert.ok(!histText.includes('HTTP 500 raw upstream'));
+  assert.ok(!histText.includes('jira-secret-token'));
+  assert.ok(!histText.includes('raw-timeout-body'));
+  assert.ok(!histText.includes('https://evil.example'));
+  assert.equal(memberView.byId['actions-history'].all().filter((n) => n.tag === 'a').length, 0);
+
+  // Approver without a configured display name (hash: null) gets no Approve/Reject buttons
+  const noName = actionShim();
+  global.fetch = async () => ({ ok: true, json: async () => ({ pending: [{ ...createAction, hash: null }], history: [], can_approve: true }) });
+  await loadActions(noName.doc);
+  assert.deepEqual(noName.byId['actions-pending'].all().filter((n) => n.tag === 'button'), []);
+  assert.ok(noName.byId['actions-pending'].textContent.includes('display name'));
+});
+
+test('unavailable or unauthorized config leaves all panels unwired and shows an error', async (t) => {
+  for (const config of [null, { error: 'unauthorized' }]) {
+    const p = await projectPage(t, '/', { config });
+    assert.deepEqual(p.urls(), []);
+    assert.equal(p.streams.length, 0);
+    assert.equal(p.byId.call.hidden, true);
+    assert.equal(p.byId.run.disabled, true);
+    assert.match(p.byId.age.textContent, /configuration/i);
+  }
+});
+
+test('elevated actions: refused code_card/run_card proposals and approvals show "Needs elevation" with no Approve button', async (t) => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history']) byId[id] = new Node('ul');
+  for (const id of ['actions-count']) byId[id] = new Node('span');
+  for (const id of ['actions-status']) byId[id] = new Node('p');
+  for (const id of ['actions', 'history']) byId[id] = new Node('section');
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    json: async () => ({ pending: [], history: [], can_approve: true }),
+  }));
+  await loadActions(doc);
+  const detail = 'Needs elevation: active branch-write grant required.';
+  handleCall(doc, {
+    type: 'action-updated',
+    action: { id: 'e1', action: 'code_card', card_key: 'C-1', state: 'refused', detail, proposed_by: 'user' },
+  });
+  assert.equal(byId['actions-pending'].textContent, 'None');
+  assert.ok(byId['actions-history'].textContent.includes('Needs elevation'));
+  assert.equal(byId['actions-history'].all().filter((n) => n.tag === 'button').length, 0);
+
+  handleCall(doc, {
+    type: 'action-pending',
+    action: {
+      id: 'e2', action: 'run_card', card_key: 'C-2', state: 'pending', hash: 'h2',
+      expires_at: new Date(Date.now() + 600000).toISOString(), proposed_by: 'user',
+    },
+  });
+  const approveBtn = byId['actions-pending'].all().find((n) => n.tag === 'button' && n.textContent === 'Approve');
+  assert.ok(approveBtn);
+  fetchMock.mock.mockImplementation(async () => ({
+    ok: false,
+    status: 403,
+    json: async () => ({ text: detail }),
+  }));
+  await approveBtn.listeners.click();
+  assert.equal(byId['actions-status'].textContent, detail);
+});
+
+test('initial and live description previews show literal complete texts before approval', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const action = { id: 'update', state: 'pending', action: 'update_card', hash: 'reviewed-hash',
+    prior_description: ' Old\n\t<b>body</b> ', args: { description: ' New\n\t<script>text</script> ' },
+    issue_ref: 'team/project#9', effects: { text: 'CFactory can update the linked issue if GitHub or GitLab sync is enabled.' },
+    expires_at: new Date(Date.now() + 600000).toISOString() };
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = async () => ({ ok: true, json: async () => ({ history: [], pending: [action], can_approve: true }) });
+  await loadActions(doc);
+  for (const live of [false, true]) {
+    if (live) handleCall(doc, { type: 'action-pending', action });
+    const box = byId['actions-pending'];
+    const nodes = box.all();
+    const button = nodes.find(n => n.textContent === 'Approve' && n.tag === 'button');
+    for (const value of [action.prior_description, action.args.description]) {
+      const index = nodes.findIndex(n => n.tag === 'pre' && n.textContent === value);
+      assert.ok(index >= 0 && index < nodes.indexOf(button));
+    }
+    for (const label of ['Current description', 'Proposed description', action.issue_ref, 'whole visible issue body', '90 days', action.effects.text])
+      assert.ok(box.textContent.includes(label));
+    assert.ok(!nodes.some(n => ['b', 'script'].includes(n.tag)));
+    let body;
+    global.fetch = async (_url, opts) => { body = JSON.parse(opts.body); return { ok: true, json: async () => ({}) }; };
+    await button.listeners.click();
+    assert.deepEqual(body, { hash: action.hash });
+  }
+  handleCall(doc, { type: 'action-pending', action: { ...action, prior_description: null } });
+  assert.ok(byId['actions-pending'].textContent.includes('(empty)'));
+});
+
+
+test('Linear standalone page shows workflow names as text, source, issue freshness and truncation', async t => {
+  const items = ['done', 'in_progress', 'left', 'unknown'].map((state, n) => ({
+    id: 'LIN-' + n, state, source_state: '<b>Status ' + n + '</b>', title: '<img src=x>',
+    url: 'https://github.com/o/r/issues/1', evidence: [],
+  }));
+  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z',
+    truncated: true, summary: 'Linear team: 1 done. The team has more issues than were read.' };
+  const p = await projectPage(t, '/', { config: { source: 'linear', projects: false },
+    routes: { '/api/standup': [200, reply] } });
+  assert.equal(p.byId.call.hidden, true);
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  assert.equal(p.streams.length, 0);
+  assert.match(p.byId.destination.textContent, /Counts are taken from Linear issue workflow states/);
+  for (const item of items) {
+    const list = p.byId[item.state];
+    assert.ok(list.textContent.includes(item.source_state));
+    assert.ok(list.textContent.includes(item.title));
+    assert.ok(!list.all().some(n => ['a', 'b', 'img'].includes(n.tag)));
+  }
+  assert.match(p.byId.age.textContent, /newest issue update/);
+  assert.equal(p.byId.summary.textContent, reply.summary);
+  render(p.doc, { ...reply, newest_update: null, summary: null, summary_error: 'unavailable' });
+  assert.match(p.byId.age.textContent, /no issue updates/);
+  assert.match(p.byId.summary.textContent, /issue list/);
+});
+
+test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
+  const { doc, byId } = notesShim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const note = { id: 'note', kind: 'action', text: 'Exact title' };
+  const set = { id: 'set', state: 'approved', ended_at: '2026-12-12', notes: [note], proposals: [] };
+  const action = { id: 'action', state: 'pending', origin: 'approved_note', args: { title: note.text }, hash: 'decision',
+    repository_path: 'owner/board', effects: { text: 'Opens its GitHub issue.' } };
+  let canApprove = true, pending = [];
+  const posts = [];
+  t.mock.method(global, 'fetch', async (url, opts) => {
+    if (opts) {
+      posts.push([url, JSON.parse(opts.body)]);
+      pending = url.includes('/propose') ? [action] : [];
+    }
+    return { ok: true, json: async () => url === '/api/actions' ? { can_approve: true, pending, history: [] } :
+      { can_approve: canApprove, sets: [set] } };
+  });
+  const button = () => byId['notes-list'].all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  note.can_propose_agreed_card = true;
+  canApprove = false;
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  canApprove = true;
+  set.state = 'open';
+  await loadNotes(doc);
+  assert.equal(button(), undefined);
+  set.state = 'approved';
+  await loadNotes(doc);
+  await button().listeners.click();
+  assert.deepEqual(posts, [['/api/notes/set/note/propose', { what: 'agreed_card' }]]);
+  const preview = byId['actions-pending'];
+  for (const value of ['Exact title', 'owner/board', 'Opens its GitHub issue.']) assert.ok(preview.textContent.includes(value));
+  await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
+  assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
+  assert.equal(preview.textContent, 'None');
+});
+
+test('actions timer refreshes remotely only on an agreed-items page and renders the countdown otherwise', async t => {
+  const url = '/api/actions?project=id-a';
+  for (const enabled of [false, true]) {
+    const page = await projectPage(t, '/p/alpha', { routes: {
+      '/api/projects/resolve?slug=alpha': [200, { ...ALPHA, agreed_items_enabled: enabled }],
+      [url]: [200, { pending: [], history: [] }],
+    } });
+    page.byId['actions-count'].textContent = 'unrendered';
+    for (const tick of page.panelTimers) await tick();
+    assert.equal(page.urls().filter(u => u === url).length, enabled ? 2 : 1);
+    assert.equal(page.byId['actions-count'].textContent, '0');
+  }
+});
+
+test('post-call action refresh removes stale approved-note rows and preserves live call updates', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history']) byId[id] = new Node('div');
+  const stale = { id: 'stale', origin: 'approved_note', state: 'pending', args: { title: 'Stale approved note' } };
+  let pending = [stale], history = [{ ...stale, id: 'old-result', state: 'done', args: { title: 'Old approved result' } }];
+  t.mock.method(global, 'fetch', async () => ({ ok: true, json: async () => ({ pending, history }) }));
+  await loadActions(doc);
+  const live = { id: 'live', state: 'pending', args: { title: 'Live call update' } };
+  handleCall(doc, { type: 'action-pending', action: live });
+  assert.match(byId['actions-pending'].textContent, /Stale approved note/);
+  assert.match(byId['actions-history'].textContent, /Old approved result/);
+  pending = [{ ...live, args: { title: 'Older call snapshot' } }];
+  history = [{ ...stale, state: 'done', args: { title: 'Fresh approved result' } }];
+  await loadActions(doc, true);
+  assert.match(byId['actions-pending'].textContent, /Live call update/);
+  assert.doesNotMatch(byId['actions-pending'].textContent, /Stale approved note|Older call snapshot/);
+  assert.match(byId['actions-history'].textContent, /Fresh approved result/);
+  assert.doesNotMatch(byId['actions-history'].textContent, /Old approved result/);
+});
+
+for (const outcome of ['terminal result', 'deadline']) {
+  test('a project that lost its repository polls through an empty snapshot until the ' + outcome, async t => {
+    const url = '/api/actions?project=id-a';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60000;
+    const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' },
+      expires_at: new Date(deadline).toISOString() };
+    const snapshot = { pending: [card], history: [], can_approve: true };
+    const page = await projectPage(t, '/p/alpha', { routes: { [url]: [200, snapshot] } });
+    const pending = page.byId['actions-pending'];
+    const tick = async () => { for (const timer of page.panelTimers) await timer(); };
+    const requests = () => page.urls().filter(u => u === url).length;
+    assert.ok(pending.all().some(n => n.tag === 'button' && n.textContent === 'Approve'));
+    snapshot.pending = [];
+    await tick();
+    assert.equal(requests(), 2);
+    assert.equal(pending.textContent, 'None');
+    if (outcome === 'terminal result') {
+      snapshot.history.push({ ...card, state: 'done' });
+      await tick();
+      assert.equal(requests(), 3);
+      assert.match(page.byId['actions-history'].textContent, /done/);
+    } else {
+      await tick();
+      assert.equal(requests(), 3);
+      now = deadline;
+      await tick();
+      assert.equal(requests(), 4);
+    }
+    await tick();
+    assert.equal(requests(), outcome === 'deadline' ? 4 : 3);
+  });
+}
+
+for (const firstRefresh of ['failed request', 'late pending response']) {
+  test('an agreed card reaches its expired result after a ' + firstRefresh, async t => {
+    const url = '/api/actions?project=id-a';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60000;
+    const card = { id: 'agreed', origin: 'approved_note', state: 'pending', hash: 'hash', args: { title: 'Check logs' },
+      expires_at: new Date(deadline).toISOString() };
+    const pendingSnapshot = { pending: [card], history: [], can_approve: true };
+    const response = [200, pendingSnapshot];
+    const page = await projectPage(t, '/p/alpha', { routes: { [url]: response } });
+    const pending = page.byId['actions-pending'];
+    const tick = async () => { for (const timer of page.panelTimers) await timer(); };
+    const requests = () => page.urls().filter(u => u === url).length;
+    assert.deepEqual(pending.all().filter(n => n.tag === 'button').map(n => n.textContent), ['Approve', 'Reject']);
+    if (firstRefresh === 'failed request') {
+      now = deadline + 1000;
+      response[0] = 502;
+      await tick();
+    } else {
+      now = deadline - 1000;
+      let release;
+      response[1] = new Promise(resolve => { release = resolve; });
+      const refresh = tick();
+      await settle();
+      assert.equal(requests(), 2);
+      now = deadline + 1000;
+      release(pendingSnapshot);
+      await refresh;
+    }
+    assert.equal(requests(), 2);
+    assert.match(pending.textContent, /Check logs/);
+    assert.equal(pending.all().filter(n => n.tag === 'button').length, 0);
+    response[0] = 200;
+    response[1] = { pending: [], history: [{ ...card, state: 'expired' }], can_approve: true };
+    await tick();
+    assert.equal(requests(), 3);
+    assert.equal(pending.textContent, 'None');
+    assert.match(page.byId['actions-history'].textContent, /expired/);
+    await tick();
+    assert.equal(requests(), 3);
+  });
+}
+
+test('busy retires Stop despite late share reads and retired stream messages', async (t) => {
+  let finish;
+  const share = { id: 'old', state: 'running' };
+  const p = await projectPage(t, '/p/alpha', { status: { running: true, starting: false, busy: false, generation: 1 },
+    routes: { '/api/shares?project=id-a': [200, new Promise(resolve => { finish = resolve; })] } });
+  const stream = p.streams[0];
+  stream.send({ type: 'share-updated', share });
+  stream.send({ type: 'replay-complete' });
+  assert.match(p.byId['share-list'].textContent, /Stop/);
+  p.status = { running: false, starting: false, busy: true };
+  await p.poll();
+  assert.doesNotMatch(p.byId['share-list'].textContent, /Stop/);
+  stream.send({ type: 'share-updated', share });
+  finish({ running: share, pending: [], can_approve: true });
+  await settle();
+  assert.doesNotMatch(p.byId['share-list'].textContent, /Stop/);
+  assert.equal(stream.closed, true);
+});
+
+test('stale-generation closes A before replay and B requires fresh confirmation', async (t) => {
+  const p = await projectPage(t, '/p/alpha', { status: { running: true, starting: false, busy: false, generation: 1 } });
+  const a = p.streams[0];
+  p.status = { ...p.status, generation: 2 };
+  a.send({ type: 'stale-generation' });
+  assert.equal(a.closed, true);
+  await settle();
+  const b = p.streams[1];
+  assert.equal(b.url, '/api/call/events?project=id-a&generation=2');
+  a.send({ type: 'hearing', state: 'own', dropped: 0 });
+  b.send({ type: 'state', state: 'in-call' });
+  b.send({ type: 'share-updated', share: { id: 'b', state: 'running' } });
+  assert.equal(p.byId['call-leave'].disabled, true);
+  assert.doesNotMatch(p.byId['share-list'].textContent, /Stop/);
+  b.send({ type: 'replay-complete' });
+  assert.match(p.byId['call-readiness'].textContent, /Checking hearing/);
+  assert.equal(p.byId['call-leave'].disabled, false);
+  assert.match(p.byId['share-list'].textContent, /Stop/);
+});
+
+test('project admission uses hearing evidence from its stream in either order', async t => {
+  for (const replay of [false, true]) for (const seed of ['own', 'captions', 'captions-off']) {
+    const p = await projectPage(t, '/p/alpha', { status: { running: true, starting: false, busy: false, generation: 1 } });
+    const send = e => p.streams[0].send(e);
+    const text = () => p.byId['call-readiness'].textContent;
+    assert.equal(p.streams[0].url, '/api/call/events?project=id-a&generation=1');
+    if (!replay) send({ type: 'replay-complete' });
+    if (replay) send({ type: 'hearing', state: seed });
+    send({ type: 'state', state: 'in-call' });
+    if (!replay) send({ type: 'hearing', state: seed });
+    if (replay) send({ type: 'replay-complete' });
+    assert.match(text(), { own: /Checking hearing.*speak/, captions: /Captions mode.*Hey Factory/, 'captions-off': /Checking captions.*Own transcription/ }[seed]);
+    const admitted = text();
+    for (const e of [{ type: 'mic', muted: false }, { type: 'greeting', result: 'done' }, { type: 'hearing', state: 'bad' }]) send(e);
+    assert.equal(text(), admitted);
+    send({ type: 'hearing', state: 'captions-off', notConfigured: true });
+    assert.doesNotMatch(text(), /Own transcription/);
+    send({ type: 'hearing', state: 'no-audio' });
+    assert.match(text(), /Unable to hear.*microphone.*Captions/);
+    send({ type: 'hearing', state: 'own', dropped: 0 });
+    send({ type: 'hearing', state: 'notice-failed' });
+    assert.match(text(), /Ready for questions.*notice failed/);
+    send({ type: 'state', state: 'lobby' });
+    assert.match(text(), /Waiting for admission/);
+    send({ type: 'state', state: 'joining' });
+    assert.match(text(), /Connecting/);
+    send({ type: 'state', state: 'error', code: 'blocked-by-admin' });
+    send({ type: 'state', state: 'stopped' });
+    p.status = { running: false, starting: false, busy: false };
+    send({ type: 'ended' });
+    await settle();
+    assert.match(text(), /Call ended.*guest access/);
+  }
+});
+
+test('share replay retains a historical failure alongside pending B in either live order', async t => {
+  for (const failureLast of [false, true]) {
+    const p = await projectPage(t, '/p/alpha', { status: { running: true, starting: false, busy: false, generation: 1 },
+      routes: { '/api/shares?project=id-a': [200, { can_approve: true }] } });
+    const text = () => p.byId['share-progress'].textContent;
+    const share = (stream, id, state, extra) => stream.send({ type: 'share-updated', share: { id, state, ...extra } });
+    const a = p.streams[0];
+    a.send({ type: 'replay-complete' });
+    share(a, 'A', 'proposed');
+    if (failureLast) share(a, 'B', 'proposed');
+    share(a, 'A', 'failed', { reason: 'no desktop' });
+    if (!failureLast) share(a, 'B', 'proposed');
+    assert.equal(text().includes('Board share failed'), failureLast);
+    a.onerror();
+    assert.match(p.byId['call-readiness'].textContent, /unavailable/);
+    await p.poll();
+    const b = p.streams[1];
+    share(b, 'A', 'failed');
+    share(b, 'B', 'proposed', { hash: 'h' });
+    b.send({ type: 'state', state: 'in-call' });
+    b.send({ type: 'hearing', state: 'notice-failed' });
+    b.send({ type: 'replay-complete' });
+    assert.match(p.byId['call-readiness'].textContent, /Checking hearing.*notice failed/);
+    assert.match(text(), /An earlier board share failed or was unavailable.*Awaiting approval/);
+    assert.deepEqual(buttons(p.byId), ['Approve', 'Reject']);
+    for (const extra of [{ generation: 17 }, { project_id: BETA.id }]) share(b, 'other', 'running', extra);
+    assert.deepEqual(buttons(p.byId), ['Approve', 'Reject']);
+    share(b, 'B', 'proposed', { hash: 'h' });
+    assert.equal(text(), 'Awaiting approval');
+    for (const [state, label] of [['approved', 'Starting share'], ['starting', 'Starting share'], ['running', 'Sharing board'], ['stopping', 'Stopping share'], ['stopped', '']]) {
+      share(b, 'B', state);
+      assert.equal(text(), label);
+    }
+    b.send({ type: 'share-unavailable', share: { reason: 'temporary' } });
+    assert.match(text(), /Board share unavailable.*Try again/);
+  }
+});
+
+test('a reservation holds both controls until the next scoped status', async t => {
+  for (const running of [true, false]) {
+    const p = await projectPage(t, '/p/alpha', { status: { running: false, starting: true, busy: false } });
+    assert.match(p.byId['call-readiness'].textContent, /A call is starting/);
+    assert.deepEqual([p.byId['call-join'].disabled, p.byId['call-leave'].disabled], [true, true]);
+    assert.equal(p.streams.length, 0);
+    p.status = { running, starting: false, busy: false, ...(running && { generation: 2 }) };
+    await p.poll();
+    assert.equal(p.byId['call-join'].disabled, running);
+    assert.equal(p.streams.length, Number(running));
+  }
+});
+
+test('a superseded status poll cannot reopen the old generation', async t => {
+  const p = await projectPage(t, '/p/alpha');
+  let release;
+  p.status = new Promise(resolve => { release = resolve; });
+  const slow = p.poll();
+  await settle();
+  p.status = { running: false, starting: false, busy: true };
+  await p.poll();
+  release({ running: true, starting: false, busy: false, generation: 1 });
+  await slow;
+  assert.match(p.byId['call-readiness'].textContent, /another project/);
+  assert.equal(p.streams.length, 0);
+});
+
+test('only a successful project board read exposes the shortcut', async t => {
+  const reply = [200, { ...base, items: [], unknown: [] }];
+  const p = await projectPage(t, '/p/alpha', { routes: { '/api/standup?project=id-a': reply } });
+  assert.equal(p.byId['project-board-link'].hidden, false);
+  reply[0] = 403;
+  await p.click('run');
+  assert.equal(p.byId['project-board-link'].hidden, true);
+});
+
+test('scoped approver decisions use the latest hash and members retain Stop only', async t => {
+  for (const can_approve of [true, false]) {
+    const p = await projectPage(t, '/p/alpha', { status: { running: true, starting: false, busy: false, generation: 1 },
+      routes: { '/api/shares?project=id-a': [200, { can_approve }] } });
+    p.byId['share-status'] = new Node('p');
+    const stream = p.streams[0];
+    const share = (state, hash) => stream.send({ type: 'share-updated', share: { id: 's', state, hash } });
+    stream.send({ type: 'replay-complete' });
+    share('proposed', 'old');
+    share('proposed', 'latest');
+    assert.deepEqual(buttons(p.byId), can_approve ? ['Approve', 'Reject'] : []);
+    for (const button of p.byId['share-list'].all().filter(n => n.tag === 'button')) {
+      await button.listeners.click();
+      assert.deepEqual(p.requests.at(-1), ['POST', '/api/shares/s/' + button.textContent.toLowerCase() + '?project=id-a', { hash: 'latest' }]);
+    }
+    share('approved');
+    const stop = p.byId['share-list'].all().find(n => n.tag === 'button');
+    share('running');
+    assert.equal(stop, p.byId['share-list'].all().find(n => n.tag === 'button'));
+    await stop.listeners.click();
+    assert.deepEqual(p.requests.at(-1), ['POST', '/api/shares/stop?project=id-a', { id: 's' }]);
+  }
+});
+
+test('a status response slower than the polling interval still enables Join', async t => {
+  const p = await projectPage(t, '/p/alpha', { status: { running: false, starting: true, busy: false } });
+  let releaseFirst, releaseSecond;
+  p.status = new Promise(resolve => { releaseFirst = resolve; });
+  const first = p.poll();
+  await settle();
+  p.status = new Promise(resolve => { releaseSecond = resolve; });
+  const second = p.poll();
+  await settle();
+  const idle = { running: false, starting: false, busy: false };
+  releaseFirst(idle);
+  await first;
+  assert.equal(p.byId['call-join'].disabled, false);
+  releaseSecond(idle);
+  await second;
+});
+
+test('SSE loss retires controls and attempts reconnection only on a poll tick', async t => {
+  const running = { running: true, starting: false, busy: false, generation: 7 };
+  const p = await projectPage(t, '/p/alpha', { status: running });
+  for (let i = 0; i < 3; i++) {
+    const stream = p.streams[i];
+    stream.send({ type: 'replay-complete' });
+    assert.equal(p.byId['call-leave'].disabled, false);
+    let release;
+    p.status = new Promise(resolve => { release = resolve; });
+    const pending = p.poll();
+    await settle();
+    const before = p.urls().filter(url => url.startsWith('/api/call/status')).length;
+    p.status = running;
+    stream.onerror();
+    assert.equal(stream.closed, true);
+    assert.equal(p.byId['call-leave'].disabled, true);
+    release(running);
+    await pending;
+    assert.equal(p.urls().filter(url => url.startsWith('/api/call/status')).length, before);
+    assert.equal(p.streams.length, i + 1);
+    await p.poll();
+    assert.equal(p.streams.length, i + 2);
+  }
+});
+
+test('stale Leave explains the changed call and refreshes its generation', async t => {
+  const status = { running: true, starting: false, busy: false, generation: 7 };
+  const p = await projectPage(t, '/p/alpha', { status, routes: { call: [409, { error: 'stale-generation' }] } });
+  p.streams[0].send({ type: 'replay-complete' });
+  p.status = { ...status, generation: 8 };
+  await p.click('call-leave');
+  assert.match(p.byId['call-error'].textContent, /call changed.*review.*status/i);
+  assert.equal(p.streams.at(-1).url, '/api/call/events?project=id-a&generation=8');
+});
+
+test('local Git renders inert branch text and runs only the standup', async t => {
+  const item = { id: 'branch:x', kind: 'branch', title: '<img src=x>', url: 'https://github.com/o/r/issues/1',
+    evidence: ['<script>tip</script>'], state: 'done' };
+  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z',
+    summary: 'Branches: 1 done. No tracker data. Branch activity is inferred.' };
+  const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
+    routes: { '/api/standup': [200, reply] } });
+  assert.deepEqual(p.requests, [['POST', '/api/standup']]);
+  await p.click('run');
+  assert.deepEqual(p.requests, [['POST', '/api/standup'], ['POST', '/api/standup']]);
+  assert.equal(p.byId.call.hidden, true);
+  assert.equal(p.streams.length, 0);
+  assert.match(p.byId.age.textContent, /newest branch update/);
+  assert.equal(p.byId['done-count'].textContent, '1');
+  for (const state of ['in_progress', 'left', 'blocked', 'unknown']) assert.equal(p.byId[state + '-count'].textContent, '0');
+  assert.match(p.byId.destination.textContent, /inferred/);
+  assert.equal(p.byId.summary.textContent, reply.summary);
+  assert.match(p.byId.done.textContent, /<img src=x>/);
+  assert.match(p.byId.done.textContent, /<script>tip<\/script>/);
+  assert.ok(!p.byId.done.all().some(n => ['a', 'script', 'img'].includes(n.tag)));
+});
+
+test('local Git shows branch freshness without updates and fixed source errors', async t => {
+  const response = [200, { ...base, items: [], unknown: [] }];
+  const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
+    routes: { '/api/standup': response } });
+  assert.match(p.byId.age.textContent, /no branch updates/);
+  for (const error of ['source-error', 'source-timeout']) {
+    response.splice(0, 2, 502, { error });
+    await p.click('run');
+    assert.equal(p.byId.status.textContent, 'Failed: ' + error);
+  }
 });

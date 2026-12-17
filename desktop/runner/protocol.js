@@ -20,16 +20,24 @@ const exact = (v, keys) => !!v && typeof v === 'object' && !Array.isArray(v) &&
   Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));
 const columns = ['backlog', 'ready', 'in_progress', 'blocked', 'done'];
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
+const CARD_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
+const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+function isoTimestamp(value) {
+  if (!string(value) || !ISO_AT.test(value) || Number.isNaN(Date.parse(value))) return false;
+  // Date.parse rolls a nonexistent day into the next month.
+  const day = value.slice(0, 10);
+  return new Date(day).toISOString().startsWith(day);
+}
+const cardRow = (c) => exact(c, ['key', 'title', 'column', 'priority', 'tier', 'stages']) &&
+  string(c.key) && Array.from(c.key).length <= 16 && string(c.title) && Array.from(c.title).length <= 120 &&
+  columns.includes(c.column) && (c.priority === null || Number.isSafeInteger(c.priority)) &&
+  (c.tier === null || ['low', 'medium', 'hard'].includes(c.tier)) &&
+  exact(c.stages, ['plan', 'code', 'test']) && Object.values(c.stages).every((stage) =>
+    ['none', 'queued', 'running', 'done', 'failed', 'unknown'].includes(stage));
 const board = (v) => exact(v, ['project', 'at', 'columns', 'cards']) && string(v.project) && Array.from(v.project).length <= 80 &&
   string(v.at) && !Number.isNaN(Date.parse(v.at)) && exact(v.columns, columns) &&
   columns.every((key) => exact(v.columns[key], ['total', 'shown', 'omitted']) &&
-    Object.values(v.columns[key]).every(count)) && Array.isArray(v.cards) && v.cards.every((card) =>
-    exact(card, ['key', 'title', 'column', 'priority', 'tier', 'stages']) &&
-    string(card.key) && Array.from(card.key).length <= 16 && string(card.title) && Array.from(card.title).length <= 120 &&
-    columns.includes(card.column) && (card.priority === null || Number.isSafeInteger(card.priority)) &&
-    (card.tier === null || ['low', 'medium', 'hard'].includes(card.tier)) &&
-    exact(card.stages, ['plan', 'code', 'test']) && Object.values(card.stages).every((stage) =>
-      ['none', 'queued', 'running', 'done', 'failed', 'unknown'].includes(stage))) &&
+    Object.values(v.columns[key]).every(count)) && Array.isArray(v.cards) && v.cards.every(cardRow) &&
   Buffer.byteLength(JSON.stringify(v)) <= 48 * 1024;
 const log = (v) => !!v && typeof v === 'object' && !Array.isArray(v) &&
   Object.keys(v).every((key) => ['repo', 'sha', 'at', 'lines', 'stale'].includes(key)) &&
@@ -37,7 +45,17 @@ const log = (v) => !!v && typeof v === 'object' && !Array.isArray(v) &&
   string(v.at) && !Number.isNaN(Date.parse(v.at)) &&
   Array.isArray(v.lines) && v.lines.length <= 200 && v.lines.every((line) => string(line) && Array.from(line).length <= 400) &&
   optional(boolean)(v.stale) && Buffer.byteLength(JSON.stringify(v)) <= 48 * 1024;
-const viewData = (v) => board(v) || log(v);
+const card = (v) => exact(v, ['project', 'repository_id', 'at', 'card']) &&
+  string(v.project) && Array.from(v.project).length <= 80 &&
+  Number.isSafeInteger(v.repository_id) && v.repository_id > 0 &&
+  isoTimestamp(v.at) &&
+  cardRow(v.card) && CARD_KEY.test(v.card.key) &&
+  Buffer.byteLength(JSON.stringify(v)) <= 48 * 1024;
+const views = { board, log, card };
+const legacyViewData = (v) => board(v) || log(v);
+const knownView = (v) => string(v) && Object.hasOwn(views, v);
+// The message-level check below validates data against its sibling view tag.
+const present = (v) => v !== undefined;
 const schemas = Object.freeze({
   heartbeat: {},
   'call-end': {},
@@ -63,8 +81,8 @@ const schemas = Object.freeze({
   'call-out': { chunk: string, end: boolean },
   'share-start': { share_id: string, url: string, hosts, action_id: optional(string) },
   'share-stop': { share_id: string, action_id: optional(string) },
-  'view-open': { share_id: string, nonce: string, view: (v) => ['board', 'log'].includes(v), data: viewData, action_id: optional(string) },
-  'view-data': { share_id: string, view: optional((v) => ['board', 'log'].includes(v)), data: viewData, stale: optional(boolean), action_id: optional(string) },
+  'view-open': { share_id: string, nonce: string, view: knownView, data: present, action_id: optional(string) },
+  'view-data': { share_id: string, view: optional(knownView), data: present, stale: optional(boolean), action_id: optional(string) },
   'view-close': { share_id: string, action_id: optional(string) },
   'view-closed': { share_id: string, action_id: optional(string) },
 });
@@ -84,11 +102,18 @@ function safe(value) {
   return true;
 }
 
+function validViewData(view, data) {
+  return knownView(view) && safe(data) && views[view](data);
+}
+
 function valid(message) {
-  if (!message || Array.isArray(message) || typeof message !== 'object' || !safe(message)) return false;
+  if (!message || Array.isArray(message) || typeof message !== 'object' || !string(message.type) || !safe(message)) return false;
   const schema = Object.hasOwn(schemas, message.type) && schemas[message.type];
-  return !!schema && (!['view-open', 'view-data'].includes(message.type) || !message.view ||
-    (message.view === 'board' ? board(message.data) : log(message.data))) &&
+  const viewOk = !['view-open', 'view-data'].includes(message.type) ||
+    (message.view === undefined
+      ? message.type === 'view-data' && legacyViewData(message.data)
+      : knownView(message.view) && views[message.view](message.data));
+  return !!schema && viewOk &&
     Object.entries(schema).every(([key, check]) => check(message[key])) &&
     Object.keys(message).every((key) => key === 'type' || identity.has(key) || Object.hasOwn(schema, key));
 }
@@ -156,4 +181,4 @@ function tag(message, socketPath, map) {
   return { ...clean, call_id: owner.call_id, scope: owner.scope, desktop_id: owner.desktop_id };
 }
 
-module.exports = { MAX, LANGUAGE, encode, createDecoder, tag };
+module.exports = { MAX, LANGUAGE, encode, createDecoder, tag, validViewData };

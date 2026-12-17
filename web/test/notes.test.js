@@ -660,3 +660,267 @@ test('legacy note access fails closed when the persisted meeting binding is unre
   const [legacy] = manager.list(OWNER, 'p1').sets;
   assert.equal(manager.allowedOnLegacyRoute(legacy.id, 'p1', OWNER), true);
 });
+
+test('Jira note proposal reaches the action list before any mutation', async () => {
+  const { createActionManager } = require('../actions.js');
+  const rows = [], writes = [];
+  const project = { id: 'repo:1', name: 'Factory' };
+  const binding = { projectId: project.id, writable: true, repositories: [] };
+  const destination = { project: 'RFT', cloud_id: '12345678-1234-1234-1234-123456789abc',
+    issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  let name = 'Olivia';
+  const actions = createActionManager({ enabled: true, scope: { writes_enabled: true, notes_enabled: true },
+    roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: OWNER, RFACTORY_APPROVERS: OWNER }),
+    rebind: async () => binding, displayName: () => name,
+    jiraFor: () => ({ destination, apply: async (...args) => { writes.push(args); return { outcome: 'done', key: 'RFT-9', id: '9' }; } }),
+    redactor: makeRedactor([KEY]), record: { append: async row => rows.push(row), unfinished: () => [] } });
+  await actions.recover();
+  await actions.startCall(1, { binding });
+  const f = setup({ actions });
+  f.manager.startCall(1, { project, writable: true });
+  say(f, { kind: 'action', text: 'Write a guide.' });
+  const set = sets(f, project.id)[0];
+  const propose = () => f.manager.propose(set.id, set.notes[0].id, OWNER, { what: 'jira', operation: 'create' }, project.id);
+  assert.equal((await propose()).status, 202);
+  assert.equal((await propose()).status, 409);
+  const [item] = actions.list(false, OWNER).pending;
+  assert.equal(item.args.summary, 'Write a guide.');
+  assert.deepEqual(item.effects.stages, []);
+  assert.equal(item.attribution, 'Approved in RFactory by Olivia');
+  assert.equal(writes.length, 0);
+  name = 'Robin';
+  assert.equal((await actions.approve(item.id, OWNER, item.hash)).status, 409);
+  const hash = actions.list(false, OWNER).pending[0].hash;
+  const results = await Promise.all([actions.approve(item.id, OWNER, hash), actions.approve(item.id, OWNER, hash)]);
+  assert.deepEqual(results.map(r => r.status), [200, 409]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][2].displayName, name);
+  assert.equal(sets(f, project.id)[0].proposals[0].issue_key, 'RFT-9');
+  assert.deepEqual(rows.map(row => row.state), ['proposed', 'approved', 'executing', 'done']);
+  assert.ok(rows.every(row => row.hash === rows[0].hash));
+  assert.equal(rows.at(-1).decision_hash, hash);
+});
+
+function confluenceHarness() {
+  const f = require('../../core/test/fixtures/confluence-notes-rest.json');
+  const binding = {...f.binding,approver_email:OWNER};
+  const projectId = 'repo:2', setId = 'fixture-id';
+  const set = {id:setId, project:{id:projectId},state:'approved', started_at:'2026-12-12T00:00:00Z',
+    frozen:'<ac:macro>& hello', confluence:binding};
+  set.hash = notesHash({text:set.frozen,setId,projectId});
+  const rows = new Map(), calls = [];
+  let value;
+  const h = { set, rows, calls, request:{projectId,setId,email:OWNER,resolveProject:async () => ({projectId})} };
+  const writer = require('../../core/src/sinks/confluence-write.js').createConfluenceWriter({binding,token:'synthetic-token',
+    permission:f.allow.operations[0], fetch:async (url,opts) => {
+      calls.push(opts.method);
+      if (opts.method === 'POST') {
+        let body = ''; for await (const chunk of opts.body) body += chunk;
+        value = JSON.parse(body).body.value;
+        assert.equal(value,'<pre>&lt;ac:macro&gt;&amp; hello</pre>');
+        h.storage = value;
+        h.existing = true;
+        throw Error('lost response');
+      }
+      if (url.endsWith('/10')) return Response.json(f.parent);
+      if (url.endsWith('/operations')) return Response.json(h.withdrawn ? f.deny : f.allow);
+      await h.lookup?.();
+      return Response.json({results:h.existing ? [{...f.created,title:new URL(url).searchParams.get('title'),body:{storage:{value:value ?? h.storage}}}] : []});
+    }});
+  h.manager = (record) => require('../notes-publication.js').createConfluencePublications({
+    confluenceFor:() => ({binding,writer}), find:() => h.set, isApprover:() => true, redactor:makeRedactor([KEY]),
+    record:record ?? {confluencePublications:() => [...rows.values()], append:async row => { await h.append?.(row); rows.set(row.id,row); }}});
+  h.open = async () => {
+    const manager = h.manager(), preview = await manager.preview(h.request);
+    assert.equal(preview.status,200);
+    return {manager, request:{...h.request,operationId:preview.operation_id,hash:preview.hash}};
+  };
+  return h;
+}
+test('Confluence approval-only restart cannot adopt a matching page; lost POST reconciles without replay', async t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const {createRecord} = require('../actions-record.js');
+  for (const stage of ['approved','dispatch']) {
+    const h = confluenceHarness(), dir = fs.mkdtempSync(path.join(os.tmpdir(),'confluence-journal-'));
+    t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+    const reopen = () => createRecord({dir,redactor:makeRedactor([])});
+    const record = reopen(), append = record.append;
+    record.append = row => {
+      // Preserve exactly the journal prefix that survives interruption.
+      if (record.confluencePublications()[0]?.state === stage) throw Error('power loss');
+      return append(row);
+    };
+    const manager = h.manager(record), preview = await manager.preview(h.request);
+    const request = {...h.request,operationId:preview.operation_id,hash:preview.hash};
+    if (stage === 'approved') { h.existing = true; h.storage = '<pre>&lt;ac:macro&gt;&amp; hello</pre>'; }
+    assert.notEqual((await manager.confirm(request)).outcome,'succeeded');
+    assert.equal(reopen().confluencePublications()[0].state,stage);
+    h.set = null;
+    const restarted = h.manager(reopen());
+    const expected = stage === 'approved' ? 'no-write' : 'succeeded';
+    assert.equal((await restarted.status(request)).outcome,expected);
+    const listing = await restarted.recovery(request);
+    if (stage === 'dispatch') {
+      assert.deepEqual(listing.map(({operation_id,page_id,link}) => [operation_id,page_id,link]),
+        [[request.operationId,'30','https://example.atlassian.net/wiki/pages/viewpage.action?pageId=30']]);
+      assert.deepEqual(await restarted.recovery({...request,email:'other@example.org'}),[]);
+    } else assert.deepEqual(listing,[]);
+    assert.equal((await restarted.confirm(request)).outcome,expected);
+    assert.equal(h.calls.filter(x=>x==='POST').length,stage === 'approved' ? 0 : 1);
+    assert.equal(h.storage,'<pre>&lt;ac:macro&gt;&amp; hello</pre>');
+  }
+});
+test('Confluence retry in the same process reconciles a lost create response', async () => {
+  const h = confluenceHarness(), {manager,request} = await h.open();
+  assert.equal((await manager.confirm(request)).outcome,'uncertain');
+  h.withdrawn = true;
+  assert.equal((await manager.confirm(request)).page_id,'30');
+  assert.equal(h.calls.filter(x=>x==='POST').length,1);
+});
+test('Confluence rejects stale approval after final lookup or marker; concurrent confirmation shares the claim', async () => {
+  for (const when of ['discard','expire','marker']) {
+    const h = confluenceHarness(), entered = deferred(), released = deferred();
+    const {manager,request} = await h.open();
+    h.lookup = () => { entered.resolve(); return released.promise; };
+    const pending = manager.confirm(request);
+    await entered.promise;
+    assert.notEqual((await manager.confirm(request)).outcome,'succeeded');
+    if (when === 'discard') h.set.state = 'discarded';
+    if (when === 'expire') h.set = null;
+    if (when === 'marker') h.append = row => { if (row.state === 'dispatch') h.set.frozen += '!'; };
+    released.resolve();
+    assert.equal((await pending).outcome,'no-write');
+    assert.ok(!h.calls.includes('POST'));
+  }
+});
+test('Confluence rejects divergent approval, invalid XML, changed redaction, and append failures', async () => {
+  for (const text of ['different','bad\x00',KEY]) {
+    const h = confluenceHarness();
+    h.set.frozen = text;
+    if (text !== 'different') h.set.hash = notesHash({text,setId:h.set.id,projectId:h.request.projectId});
+    assert.equal((await h.manager().preview(h.request)).status,409);
+    assert.deepEqual(h.calls,[]);
+  }
+  for (const state of ['approved','dispatch']) {
+    const h = confluenceHarness(), {manager,request} = await h.open();
+    h.append = row => { if (row.state === state) throw new Error('journal unavailable'); };
+    assert.notEqual((await manager.confirm(request)).outcome,'succeeded');
+    assert.ok(!h.calls.includes('POST'));
+  }
+});
+
+test('Confluence recovery batches meeting lookups and authorizes each journal entry', async t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'confluence-meeting-scan-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({dir,redactor});
+  const binding = {...require('../../core/test/fixtures/confluence-notes-rest.json').binding,approver_email:OWNER};
+  const projectId = 'repo:2';
+  const binding_hash = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  for (const id of ['legacy','mine','foreign','deleted']) {
+    await record.append({id,kind:'notes',meeting_id:id === 'legacy' ? null : id});
+    await record.append({id:'op-'+id,set_id:id,kind:'confluence-publication',state:'dispatch',by:OWNER,
+      project_id:projectId,binding_hash,title:'Standup '+id});
+  }
+  const notes = createNotesManager({record,redactor,roles:{has:() => true},confluenceFor:() => ({binding}),
+    mayUseMeeting:() => true,meetings:{get:id => ({mine:{projectId},foreign:{projectId:'repo:9'}})[id]}});
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs,'readFileSync', (file,...args) => {
+    if (path.dirname(file) === dir) reads++;
+    return read(file,...args);
+  });
+  const listing = await notes.confluence.recovery({projectId,email:OWNER,resolveProject:async () => ({projectId})});
+  assert.deepEqual(listing.map(entry => entry.set_id),['legacy','mine']);
+  assert.ok(reads > 0 && reads <= 2, 'expected at most two reads of one daily journal, saw '+reads);
+});
+
+async function prunedNotesFixture(t) {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'confluence-pruned-notes-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({dir,redactor});
+  const binding = {...require('../../core/test/fixtures/confluence-notes-rest.json').binding,approver_email:OWNER};
+  const projectId = 'repo:2';
+  const binding_hash = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  // A legacy set keeps its notes row without a meeting; the pruned set's notes row is gone.
+  await record.append({id:'legacy',kind:'notes',state:'approved',project_id:projectId});
+  for (const id of ['legacy','pruned']) {
+    await record.append({id:'op-'+id,set_id:id,kind:'confluence-publication',state:'succeeded',page_id:'30',by:OWNER,
+      project_id:projectId,binding_hash,title:'Standup '+id});
+  }
+  const notes = createNotesManager({record,redactor,roles:{has:() => true},confluenceFor:() => ({binding}),
+    mayUseMeeting:() => true,meetings:{get:() => undefined}});
+  return {notes, projectId, request:{projectId,email:OWNER,resolveProject:async () => ({projectId})}};
+}
+test('Confluence recovery listing omits a set whose notes journal row was pruned, keeps a retained row with no meeting', async t => {
+  const {notes,request} = await prunedNotesFixture(t);
+  assert.deepEqual((await notes.confluence.recovery(request)).map(entry => entry.set_id),['legacy']);
+});
+test('Confluence status denies a set whose notes journal row was pruned, keeps a retained row with no meeting', async t => {
+  const {notes,projectId,request} = await prunedNotesFixture(t);
+  assert.equal((await notes.confluence.status({...request,setId:'legacy',operationId:'op-legacy'})).outcome,'succeeded');
+  assert.equal(notes.allowedOnLegacyRoute('legacy',projectId,OWNER),true);
+  const denied = await notes.confluence.status({...request,setId:'pruned',operationId:'op-pruned'});
+  assert.equal(denied.link,undefined);
+  assert.equal(denied.status,403);
+  assert.equal(notes.allowedOnLegacyRoute('pruned',projectId,OWNER),false);
+});
+
+test('post-call source eligibility follows in-call create results, retry state, retention and switch', async () => {
+  for (const state of ['done', 'uncertain', 'failed', 'refused', 'rejected', 'expired']) {
+    const f = setup();
+    const project = { id: 'project', repositories: [{ id: 2, path: 'owner/board' }] };
+    let repo = 2, source;
+    f.fake.agreedRepository = () => repo;
+    f.fake.submitAgreedCard = async (note, email, context) => {
+      source = context;
+      return { status: 202, action: { id: 'post' } };
+    };
+    f.manager.startCall(1, { project, writable: true });
+    say(f, { kind: 'action', text: 'Title' });
+    const [set] = sets(f, project.id);
+    const note = set.notes[0].id;
+    const propose = what => f.manager.propose(set.id, note, OWNER, { what }, project.id);
+    assert.equal((await propose('card')).status, 202);
+    f.fake.emit({ type: 'action-updated', action: { id: 'a1', state } });
+    f.manager.endCall();
+    assert.equal((await approveFor(f, set, OWNER, project.id)).status, 200);
+    const eligible = () => sets(f, project.id)[0].notes[0].can_propose_agreed_card === true;
+    const retry = ['refused', 'rejected', 'expired'].includes(state);
+    assert.equal(eligible(), retry);
+    repo = null;
+    assert.equal(eligible(), false);
+    assert.equal((await propose('agreed_card')).status, 409);
+    repo = 9;
+    assert.equal(eligible(), false);
+    repo = 2;
+    assert.equal((await propose('agreed_card')).status, retry ? 202 : 409);
+    if (!retry) continue;
+    assert.equal(eligible(), false);
+    assert.equal(source.current(OWNER), true);
+    if (state === 'expired') await f.clock.advance(DAY);
+    else await f.manager.discard(set.id, OWNER, project.id);
+    assert.equal(source.current(OWNER), false);
+  }
+});
+
+test('a decision delivered before agreed-card staging returns stays on the note', async () => {
+  const f = setup();
+  const project = { id: 'project', repositories: [{ id: 2, path: 'owner/board' }] };
+  f.fake.agreedRepository = () => 2;
+  const set = await ended(f, { project });
+  const noteId = set.notes.find(n => n.kind === 'action').id;
+  await approveFor(f, set, OWNER, project.id);
+  f.fake.submitAgreedCard = async () => {
+    const action = { id: 'early', origin: 'approved_note', set_id: set.id, note_id: noteId };
+    f.fake.emit({ type: 'action-pending', action });
+    f.fake.emit({ type: 'action-updated', action: { ...action, state: 'done', card: { card_key: 'CARD-1' } } });
+    return { status: 202, action };
+  };
+  assert.equal((await f.manager.propose(set.id, noteId, OWNER, { what: 'agreed_card' }, project.id)).status, 202);
+  const [proposal] = sets(f, project.id)[0].proposals;
+  assert.deepEqual([proposal.id, proposal.state, proposal.card_key], ['early', 'done', 'CARD-1']);
+});

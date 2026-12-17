@@ -7,6 +7,7 @@ const { FAILED } = require('./sources/cfactory.js');
 const KINDS = new Set(['decision', 'action', 'blocker', 'discussed']);
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 const KEY = /^[\w.-]{1,128}$/;
+const JIRA_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9]\d*$/;
 
 function checkNote(raw, { snapshotKeys, redactor }) {
   const refuse = () => ({ ok: false });
@@ -100,11 +101,19 @@ function toMarkdown(set, { approver, redactor }) {
     });
     blocks.push(`## ${title}\n${lines.length ? lines.join('\n') : '- None'}`);
   }
-  const proposals = set.proposals.map((proposal) => {
+  const cardProposals = [];
+  const jiraProposals = [];
+  for (const proposal of set.proposals || []) {
     const action = typeof proposal.action === 'string' ? proposal.action : proposal.action?.action ?? proposal.what;
-    return `- ${escape(action)} ${escape(proposal.card_key || proposal.title || '')}: ${escape(proposal.state)}`;
-  });
-  blocks.push(`## Cards created or closed from the notes\n${proposals.length ? proposals.join('\n') : '- None'}`);
+    if (proposal.what === 'jira' || String(action).startsWith('jira_')) {
+      const key = typeof proposal.issue_key === 'string' && JIRA_KEY.test(proposal.issue_key) ? proposal.issue_key : '';
+      jiraProposals.push(`- ${escape(action)}${key ? ` ${escape(key)}` : ''}: ${escape(proposal.state)}`);
+    } else {
+      cardProposals.push(`- ${escape(action)} ${escape(proposal.card_key || proposal.title || '')}: ${escape(proposal.state)}`);
+    }
+  }
+  blocks.push(`## Cards created or closed from the notes\n${cardProposals.length ? cardProposals.join('\n') : '- None'}`);
+  if (jiraProposals.length) blocks.push(`## Jira follow-ups from the notes\n${jiraProposals.join('\n')}`);
   return `${blocks.join('\n\n')}\n`.toWellFormed();
 }
 

@@ -7,13 +7,13 @@ const os = require('node:os');
 const nodePath = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { build, hashOf, compare, compareAfter, main } = require('../bin/e2e-inventory.js');
+const { build, hashOf, compare, compareAfter, main, takeInventory } = require('../bin/e2e-inventory.js');
 
 const keptId = '5d78d4b9-35f9-4445-92c1-78f3ff60a494';
 const comment = 'https://github.com/olafkfreund/RFactory/issues/60#issuecomment-123';
 const path = (id) => `olafkfreund/e2e-20261127-P1-${id}`;
 const project = (id, ids = [id]) => ({ id: `p${id}`, name: `Project ${id}`, slug: `p${id}`, repository_ids: ids });
-const repo = (full_name) => ({ node_id: `node-${full_name}`, full_name, visibility: 'private', archived: false,
+const repo = (full_name) => ({ node_id: `node-${full_name}`, full_name, visibility: 'private', archived: false, forks_count: 0,
   pushed_at: '2026-11-27', updated_at: '2026-11-27', branches: [{ name: 'main', sha: 'a' }],
   issues: [{ number: 1, pull: false, state: 'open', updated_at: '2026-11-27' }], hooks: [{ id: 1, host: 'example.com' }] });
 const clone = (value) => structuredClone(value);
@@ -297,7 +297,7 @@ function world(ids = [10, 11, 12]) {
 }
 
 const ghRow = (fullName) => ({ node_id: `node-${fullName}`, full_name: fullName, name: fullName.split('/')[1],
-  owner: { login: fullName.split('/')[0] }, visibility: 'private', archived: false, pushed_at: 'p', updated_at: 'u' });
+  owner: { login: fullName.split('/')[0] }, visibility: 'private', archived: false, forks_count: 0, pushed_at: 'p', updated_at: 'u' });
 
 // answers by endpoint; a value is JSON-encoded, an Error is a spawn error, { exit } a failing exit code
 function ghFake(f, over = {}) {
@@ -528,4 +528,40 @@ test('main: bad arguments return 2', async () => {
     assert.equal(r.code, 2, args.join(' '));
     assert.equal(r.gh.calls.length, 0);
   }
+});
+
+test('takeInventory returns a redacted, hash-bound record using only read calls', async () => {
+  const f = world();
+  const { env } = setup(f);
+  f.cfactory.projects[0].name = KEY;
+  const gh = ghFake(f);
+  const src = sourceFake(f);
+  const record = await takeInventory({ holds: f.holds, factories: f.factories, env,
+    spawn: gh.spawn, sourceFactory: src.sourceFactory });
+  assert.equal(record.hash, hashOf(record));
+  assert.ok(!JSON.stringify(record).includes(KEY));
+  assert.deepEqual(src.calls, ['start', 'inventory', 'close']);
+  assert.deepEqual(gh.calls.map(c => c.args[5]), endpointsOf([10, 11, 12]));
+  assert.ok(gh.calls.every(c => c.command === 'gh' && c.args[2] === 'GET'));
+});
+
+test('occupied original name produces a tombstone-orphan inventory and preserves unrelated targets', async () => {
+  const f = world();
+  const t = setup(f);
+  const original = path(10);
+  const tombstone = original + '-rfx-del-' + 'c'.repeat(32);
+  const listing = f.github.known.map(ghRow);
+  listing.find(r => r.full_name === original).node_id = 'replacement';
+  listing.push({ ...ghRow(tombstone), node_id: 'saved-node' });
+  const { code, lines } = await go(t, ['--holds', t.file('holds.json'), '--factories', t.file('factories.json'),
+    '--out', t.file('orphan.json')], { f, over: { '/user/repos?affiliation=owner&per_page=100': [listing] } });
+  assert.equal(code, 0, lines.join('\n'));
+  const list = JSON.parse(fs.readFileSync(t.file('orphan.json')));
+  const orphan = set(list, 10);
+  assert.equal(orphan.state, 'tombstone-orphan');
+  assert.equal(orphan.github.node_id, 'replacement');
+  assert.deepEqual(orphan.tombstones, [{ full_name: tombstone, node_id: 'saved-node' }]);
+  assert.deepEqual(orphan.actions, []);
+  assert.ok(lines.join('\n').includes('tombstone-orphan'));
+  assert.ok(set(list, 11).actions.length);
 });

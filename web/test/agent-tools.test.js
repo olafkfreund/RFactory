@@ -122,6 +122,7 @@ test('all seven answers redact loaded and patterned secrets', async () => {
 test('record keeps named fields for lookup, share and investigation', async () => {
   const report = { findings: KEY, refs: [{ file: 'src/a.js', line: 4, approved_by: KEY }], tests: [{ command: SECRET, passed: 1, approved_by: KEY }], sha: 'abc', approved_by: KEY };
   const entries = [
+    { kind: 'confluence-publication', project_id: 'repo:1', by: KEY, state: 'dispatch' },
     { kind: 'lookup', question_id: KEY, reads: [{ tool: 'get_card', ok: true, approved_by: KEY }], project_id: 'repo:1', proposed_by: KEY },
     { kind: 'share', id: KEY, title: SECRET, project_id: 'repo:1', approved_by: KEY },
     { kind: 'investigation', id: KEY, report, project_id: 'repo:1', approved_by: KEY },
@@ -180,4 +181,129 @@ test('the real shared reads pass through the field lists, without stage detail o
   assert.deepEqual(one.stages, [{ stage: 'code', service: 'aifactory', status: 'failed', dispatched_at: '2026-11-27T09:00:00Z' }]);
   const text = JSON.stringify([standup, one, await result(tools, 'review', args)]);
   for (const hidden of ['DETAILTEXT', 'REFTEXT', '_by', 'person@example.test']) assert.ok(!text.includes(hidden), hidden);
+});
+
+test('agent record excludes workspace Jira rows before pagination with writes on or off', async () => {
+  const project_id = 'repo:1';
+  const jira = { operation: 'transition', action: 'jira_transition', project_id, effects: { text: 'Transition RFT-42 to Done.' } };
+  const entries = [
+    { ...jira, meeting_id: 'workspace' },
+    { ...jira, set_id: 'legacy-set' }, // no explicit non-workspace origin
+    ...Array.from({ length: 499 }, (_, n) => ({ id: String(n), project_id })),
+    { ...jira, effects: { text: 'Public transition' }, meeting_id: null, id: 'public' },
+    { id: 'last', project_id },
+  ].map((entry, n) => ({ entry, line: n + 1 }));
+  const record = { readDay: async (_day, after) => entries.filter(row => row.line > after) };
+  for (const actions of [null, { list: () => ({ pending: [], history: [] }) }]) {
+    const { tools } = setup({ actions, record });
+    const first = await result(tools, 'record', { project: project_id });
+    assert.equal(first.lines.some(row => row.effects?.text === jira.effects.text), false);
+    assert.equal(first.lines.length, 500);
+    assert.equal(first.lines.at(-1).id, 'public');
+    assert.equal(first.next, 502);
+    const next = await result(tools, 'record', { project: project_id, after: first.next });
+    assert.deepEqual(next.lines, [{ id: 'last', project_id }]);
+    assert.equal(next.next, undefined);
+  }
+});
+
+async function liveGrant() {
+  const { createGrantManager } = require('../grants.js');
+  const email = 'owner@example.test';
+  let now = clock.now();
+  const ctx = { sessionId: 'session', linkHash: 'link', projectId: 'repo:1', inCall: true, scope: 'tests' };
+  const grants = createGrantManager({
+    clock: { now: () => now, setTimeout() {}, clearTimeout() {} },
+    schedule: { match: () => ({ id: 'slot', ends_at: clock.now() + 60000 }) },
+    roles: { has: (actor, role) => actor === email && role === 'approver' },
+    record: { async append() {} },
+  });
+  const call = { running: true, project: { id: ctx.projectId }, grantStatus: () => grants.status(ctx) };
+  const { tools } = setup({ call, readGrant: () => call.grantStatus() });
+  const read = () => result(tools, 'grant_status');
+  const { code } = await grants.requestCode(email, ctx);
+  const pending = await read();
+  const { status, grant } = await grants.verifyCode(email, { ...ctx, code, isLive: () => true });
+  assert.equal(status, 200);
+  assert.deepEqual(await read(), { grant: { scope: 'tests', expires_at: grant.expires_at } });
+  assert.deepEqual(pending, { grant: null });
+  return { read, ctx, expire: () => { now = grant.expires_at; }, revoke: () => grants.revoke(email, { grantId: grant.grant_id }) };
+}
+
+test('grant status is empty when expired', async () => {
+  const { expire, read } = await liveGrant();
+  expire();
+  assert.deepEqual(await read(), { grant: null });
+});
+
+test('grant status is empty when revoked', async () => {
+  const { revoke, read } = await liveGrant();
+  assert.equal((await revoke()).status, 200);
+  assert.deepEqual(await read(), { grant: null });
+});
+
+test('grant status hides cross-project calls', async () => {
+  const call = { running: false, project: { id: 'repo:1' } };
+  const slot = { starting: false };
+  let reads = 0;
+  const { tools } = setup({ call, slot, readGrant() { reads++; return { grant: null }; } });
+  const hidden = { tool: 'grant_status', project: '-', result: { grant: null } };
+  async function checkHidden(identity = agent) {
+    assert.deepEqual(await tools.call(identity, 'grant_status', {}), hidden);
+    assert.equal(reads, 0);
+  }
+  await checkHidden();
+  call.running = true;
+  slot.starting = true;
+  await checkHidden();
+  slot.starting = false;
+  call.project = null;
+  await checkHidden();
+  call.project = { id: 'repo:2' };
+  await checkHidden();
+  call.project = { id: 'repo:3' };
+  await checkHidden({ ...agent, projects: ['repo:3'] });
+  call.project = { id: 'repo:1' };
+  assert.deepEqual(await result(tools, 'grant_status'), hidden.result);
+  assert.equal(reads, 1);
+  const live = await liveGrant();
+  live.ctx.sessionId = 'replacement';
+  assert.deepEqual(await live.read(), hidden.result);
+});
+
+test('grant status hides other-user grant details', async () => {
+  const grant = { scope: 'tests', expires_at: clock.now(), grant_id: 'grant-private', granted_by: 'other@example.test' };
+  const { tools } = setup({ call: { running: true, project: { id: 'repo:1' } },
+    readGrant: () => ({ grant, code: 'ABC234', pending: true, scheduled: true, can_verify: true }),
+    record: { readDay: async () => [{ line: 1, entry: { kind: 'grant', project_id: 'repo:1', ...grant } }] } });
+  assert.deepEqual(await result(tools, 'grant_status'), { grant: { scope: 'tests', expires_at: clock.now() } });
+  assert.deepEqual((await result(tools, 'record', { project: 'repo:1' })).lines, []);
+});
+
+test('proposal checks both project allowlists and call state before submission', async () => {
+  const call = { running: true, generation: 1, project: { id: 'repo:1' } };
+  const slot = { starting: false };
+  const submissions = [];
+  const actions = { submitAgent(...args) { submissions.push(args); } };
+  const { tools, reads, seen } = setup({ actions, call, slot });
+  const writer = { ...agent, scope: 'write' };
+  const propose = (args, principal = writer) => tools.call(principal, 'propose_action', args);
+  const proposal = { action: 'create_card', args: { title: 'Create' } };
+  assert.deepEqual(await propose(proposal, agent), { tool: 'unknown', project: '-', error: 'bad-request' });
+  const unavailable = { tool: 'propose_action', project: '-', error: 'action-unavailable' };
+  call.running = false;
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.running = true;
+  slot.starting = true;
+  assert.deepEqual(await propose(proposal), unavailable);
+  slot.starting = false;
+  call.project = null;
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.project = { id: 'repo:2' };
+  assert.deepEqual(await propose(proposal), unavailable);
+  call.project.id = 'repo:1';
+  reads.allowed.delete('repo:1');
+  assert.deepEqual(await propose(proposal), unavailable);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(submissions, []);
 });

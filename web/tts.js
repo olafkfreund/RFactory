@@ -36,6 +36,7 @@ function createTts({ piperBin = 'piper', voicePath, espeakBin = 'espeak-ng', spa
     }
   } catch { rate = 0; }
   let piper = Number.isInteger(rate) && rate > 0;
+  const piperVoice = piper ? `piper:${path.basename(voicePath, '.onnx')}` : null;
   let first = true;
   const clean = (s) => String(s).replace(/\s+/g, ' ').trim(); // Piper reads one sentence per stdin line
   async function say(sentence) {
@@ -45,15 +46,17 @@ function createTts({ piperBin = 'piper', voicePath, espeakBin = 'espeak-ng', spa
         // --output-raw: Piper 1.8.0 streams raw int16 PCM to stdout, no temp file.
         const pcm = await run(spawn, piperBin, ['-m', voicePath, '-c', `${voicePath}.json`, '--output-raw'], `${text}\n`, timeoutMs);
         first = false;
-        return Buffer.concat([wavHeader(rate, pcm.length - (pcm.length % 2)), pcm.subarray(0, pcm.length - (pcm.length % 2))]);
+        const wav = Buffer.concat([wavHeader(rate, pcm.length - (pcm.length % 2)), pcm.subarray(0, pcm.length - (pcm.length % 2))]);
+        return { wav, voice: piperVoice };
       } catch (error) {
         if (error.code !== 'ENOENT' && !(first && /^tts exit [1-9]/.test(error.message))) throw error;
         piper = false;
       }
     }
-    return run(spawn, espeakBin, ['--stdout'], `${text}\n`, timeoutMs);
+    const wav = await run(spawn, espeakBin, ['--stdout'], `${text}\n`, timeoutMs);
+    return { wav, voice: 'espeak-ng' };
   }
-  return { get voice() { return piper ? `piper:${path.basename(voicePath, '.onnx')}` : 'espeak-ng'; }, say };
+  return { get voice() { return piper ? piperVoice : 'espeak-ng'; }, say };
 }
 
 module.exports = { createTts };

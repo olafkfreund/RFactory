@@ -12,7 +12,7 @@ const { toSpeech } = require('@rfactory/core/src/call/speech.js');
 const { checkFacts, checkFactsDetailed } = require('@rfactory/core/src/facts.js');
 const { FACTORY, GITHUB, JIRA } = require('@rfactory/core/src/lookups.js');
 const { summarise } = require('@rfactory/core/src/items.js');
-const { buildStandup, speakStandupHeadline } = require('@rfactory/core/src/standup.js');
+const { buildStandup, speakStandupHeadline, speakNextCards } = require('@rfactory/core/src/standup.js');
 const { createShareDesktop } = require('./share-desktop.js');
 const { createStt } = require('./stt.js');
 const { hashLink } = require('./schedule.js');
@@ -30,7 +30,7 @@ const usd = (n) => Math.round(n * 1e6) / 1e6;
 const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
-const firstSentences = (text, count) => text.split(/(?<=[.!?])\s+/).slice(0, count).join(' ');
+const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
 function spoken(text, jiraBound) {
@@ -76,7 +76,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (event.type === 'action-pending' || event.type === 'action-updated') actionEvents.set(event.action.id, event);
     if (event.type.startsWith('share-')) shareEvents.set(event.share.id || 'unavailable', event);
     if (event.type === 'investigation-updated') investigationEvents.set(event.investigation.id, event);
-    for (const fn of listeners) fn(event);
+    const publicEvent = event.type === 'answer' && event.snapshot
+      ? { ...event, snapshot: redactor.toModel(event.snapshot) } : event;
+    for (const fn of listeners) fn(publicEvent);
   };
   // #52: in a project's call, a manager's late event from another call is neither delivered, replayed nor spoken
   let bound = false;
@@ -84,20 +86,20 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   // the page of a deployment without projects gets the events as before
   const outgoing = (event) => { if (bound) return event; const { generation, ...plain } = event; return plain; };
   if (actions) actions.subscribe((event) => {
-    if (foreign(event)) return;
+    if (event.action?.origin === 'approved_note' || foreign(event)) return;
     if (event.type === 'action-result') {
       if (call && callCount === event.action.generation && !call.stopping) queueSpeech(call, event.action.text);
     } else emit(outgoing(event));
   });
-  const failed = (reason) => `I can't share the board right now: ${reason}.`;
+  const shareName = (s) => s.view === 'card' ? `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})` : 'the board';
   if (shares) shares.subscribe((event) => {
     if (foreign(event)) return;
     emit(outgoing(event));
     const c = call;
     if (!c || c.stopping || !c.shares.has(event.share.id)) return; // spoken only in the call that asked
     const { state, reason } = event.share;
-    if (event.type === 'share-unavailable') queueSpeech(c, failed(reason));
-    else if (state === 'running' && !c.announced.has(event.share.id)) { c.announced.add(event.share.id); queueSpeech(c, 'Sharing the board.'); } // once: refreshes also say running (review P2)
+    if (event.type === 'share-unavailable') queueSpeech(c, `I can't share ${shareName(event.share)} right now: ${reason}.`);
+    else if (state === 'running' && !c.announced.has(event.share.id)) { c.announced.add(event.share.id); queueSpeech(c, `Sharing ${shareName(event.share)}.`); } // once: refreshes also say running (review P2)
     else if (state === 'stopped' && reason !== 'restart') queueSpeech(c, 'Stopped sharing.');
   });
   // server-written sentences for an investigation's states; the result of a completed one arrives as its own event
@@ -215,10 +217,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (!c) return;
     if (c.stopping) return c.stopping;
     c.inCall = false;
+    cancelWatch(c);
     c.closed = true;
     grants?.endCall(c.sessionId, reason);
     c.lookupTurn?.controller.abort();
-    clock.clearTimeout(c.turn?.timer);
+    for (const turn of c.turns) clock.clearTimeout(turn.timer);
     if (c.listen === 'audio') log(`stt pending=${c.requests.size} dropped=${c.dropped}`);
     c.parts.clear();
     for (const controller of c.requests) controller.abort();
@@ -233,6 +236,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.waiters.clear();
     c.stopping = (async () => {
       log(`stopping: ${reason}`);
+      const endingShares = shares && (async () => {
+        try { await shares.endCall(); }
+        catch (error) { logFor(c, `shares end failed: ${error.message}`); }
+      })();
       if (actions) await Promise.resolve().then(() => actions.endCall()).catch((error) => logFor(c, `actions end failed: ${error.message}`));
       if (c.meetingId) {
         try { meetings.finish(c.meetingId, meetingOutcomes()); }
@@ -241,7 +248,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       notes?.endCall(); // after the proposals expired above, so their notes hear it
       // not awaited: a slow CFactory must not keep the bot in the call; the manager holds its slot until the stop is confirmed
       if (investigations) Promise.resolve().then(() => investigations.endCall()).catch((error) => logFor(c, `investigations end failed: ${error.message}`));
-      if (shares) await Promise.resolve().then(() => shares.endCall()).catch((error) => logFor(c, `shares end failed: ${error.message}`));
+      if (endingShares) await endingShares;
       send(c, { type: 'leave' });
       let timer = clock.setTimeout(() => killGroup(c, 'SIGTERM'), 10000);
       let force = clock.setTimeout(() => killGroup(c, 'SIGKILL'), 15000);
@@ -256,9 +263,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     return c.stopping;
   }
 
-  function speak(c, seq, wav) {
+  function speak(c, seq, wav, watch) {
     if (call !== c || c.stopping) return Promise.resolve('cancelled');
     return new Promise((resolve) => {
+      if (watch) c.watchPlayback = seq;
       c.waiters.set(seq, resolve);
       if (!send(c, { type: 'speak', seq, wav: wav.toString('base64') })) {
         c.waiters.delete(seq);
@@ -267,27 +275,25 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     });
   }
 
-  async function say(c, text, generation = c.generation, cancelled = () => false) {
+  async function say(c, text, generation = c.generation, { cancelled = () => false, watch, aborted } = {}) {
     if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
     const sentences = toSpeech(text);
     if (!sentences.length) return;
     const synthesise = (sentence) => Promise.resolve().then(() => c.tts.say(sentence))
-      .then((wav) => {
-        if (call === c && c.tts.voice !== c.voice) { c.voice = c.tts.voice; emit({ type: 'voice', voice: c.voice }); }
-        return { wav };
-      }, (error) => ({ error }));
+      .catch((error) => ({ error }));
     let next = synthesise(sentences[0]);
     for (let i = 0; i < sentences.length; i++) {
-      const { wav, error } = await next;
+      const { wav, voice, error } = await (aborted ? Promise.race([next, aborted]) : next);
       if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
       if (error) { log(`tts failed: ${error.message}`); if (c.seq === 0) emit({ type: 'greeting', result: 'failed' }); return; }
+      if (voice !== c.voice) { c.voice = voice; emit({ type: 'voice', voice }); }
       next = i + 1 < sentences.length ? synthesise(sentences[i + 1]) : null;
-      await speak(c, c.seq++, wav);
+      await speak(c, c.seq++, wav, watch);
     }
   }
 
-  function queueSpeech(c, text, generation = c.generation, cancelled) {
-    const playing = c.speech.then(() => say(c, text, generation, cancelled));
+  function queueSpeech(c, text, generation = c.generation, options) {
+    const playing = c.speech.then(() => say(c, text, generation, options));
     c.speech = playing.catch((error) => logFor(c, `speech failed: ${error.message}`));
     return playing;
   }
@@ -388,16 +394,20 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.lookupTurn = ctx;
     if (stale()) controller.abort();
     let expired = false;
-    const cue = (text) => { if (!privateTurn && !signal.aborted) queueSpeech(c, text, generation, () => signal.aborted); };
+    const aborted = new Promise((_, reject) => {
+      const fail = () => reject(new Error('aborted'));
+      if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
+    });
+    const cue = (text) => {
+      if (!privateTurn && !signal.aborted) queueSpeech(c, text, generation, {
+        cancelled: () => signal.aborted, aborted: aborted.catch((error) => ({ error })),
+      });
+    };
     const timers = [
       clock.setTimeout(() => cue('One moment.'), 3000),
       clock.setTimeout(() => cue('Still looking.'), 25000),
       clock.setTimeout(() => { expired = true; controller.abort(); }, Math.max(0, deadline - now())),
     ];
-    const aborted = new Promise((_, reject) => {
-      const fail = () => reject(new Error('aborted'));
-      if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
-    });
     const attributed = !privateTurn && (c.providerSelection || !!question.providerRequest);
     const responses = [];
     let interrupted = false;
@@ -540,8 +550,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       }
     }
     const timer = clock.setTimeout(() => { queueSpeech(c, 'One moment.', generation); }, 3000);
+    const standup = question.kind === 'standup' || question.kind === 'next';
     let snap;
-    try { snap = await (question.kind === 'standup' ? standupView(c) : snapshot(c)); }
+    try { snap = await (standup ? standupView(c) : snapshot(c)); }
     catch (error) {
       clock.clearTimeout(timer);
       if (c.generation !== generation || c.stopping) return;
@@ -550,9 +561,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       return;
     }
     if (c.generation !== generation || c.stopping) { clock.clearTimeout(timer); return; }
-    if (question.kind === 'standup') {
+    if (standup) {
       clock.clearTimeout(timer);
-      const text = speakStandupHeadline(snap, redactor);
+      const text = question.kind === 'next' ? speakNextCards(snap, redactor) : speakStandupHeadline(snap, redactor);
       emit({ type: 'answer', text, counts: snap.counts });
       await queueSpeech(c, text, generation);
       return;
@@ -609,15 +620,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
 
   async function requestShare(c, item, generation) {
     let result;
-    try { result = shares ? await shares.request(item.text, item.speaker) : { status: 403, text: 'Sharing is turned off here.' }; }
+    try { result = shares ? await shares.request(item.target ?? item.text, item.speaker) : { status: 403, text: 'Sharing is turned off here.' }; }
     catch (error) {
       if (c.generation === generation && !c.stopping) log(`share failed: ${error.message}`);
       result = { status: 500, text: "Sorry, I can't do that right now." };
     }
-    if (c.generation !== generation || c.stopping) return;
+    if (c.generation !== generation || c.stopping || result.superseded) return;
     if (result.share) c.shares.add(result.share.id);
-    if (result.status === 403 || result.text.startsWith("I can't share the board right now: ")) {
-      emit({ type: 'share-unavailable', share: { reason: result.text.replace(/^I can't share the board right now: /, '').replace(/\.$/, '') } });
+    if (result.status === 403 || result.text.startsWith("I can't share the board right now: ") || item.target?.view === 'card' && result.status !== 202) {
+      emit({ type: 'share-unavailable', share: { ...(item.target?.view === 'card' ? { view: 'card' } : {}), reason: result.text.replace(/^I can't share (?:the board|a card) right now: /, '').replace(/\.$/, '') } });
     }
     await queueSpeech(c, result.text, generation);
   }
@@ -639,21 +650,100 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.working = true;
     const question = c.queue.shift();
     c.runningBatch = question.batch;
+    c.workingShareSlot = question.target?.slot;
     const generation = c.generation;
     if (question.requester) typedResult(c, question, generation, 'working');
-    (question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+    (question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
       if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
       else logFor(c, `answer failed: ${error.message}`);
     }).finally(() => {
       c.working = false;
+      c.workingShareSlot = undefined;
       drain(c);
     });
   }
 
+  // One immutable origin per live presence and retained project, shared by caption edits and audio chunks.
+  function watchOrigin(c) {
+    if (!scope?.test_watch_enabled || !isLive(c) || c.watchClosed || !c.binding || !c.view?.lookupCard) return null;
+    const projectId = c.binding.projectId;
+    if (projectId !== c.projectId) return null;
+    if (!c.origin || c.origin.presence !== c.presence || c.origin.generation !== c.generation) {
+      c.origin = { sessionId: c.sessionId, projectId, presence: c.presence, generation: c.generation, view: c.view };
+    }
+    return c.origin;
+  }
+
+  function retireWatch(c, watch) {
+    if (!watch || c.watch !== watch) return;
+    c.watch = null;
+    clock.clearTimeout(watch.timer);
+    watch.controller.abort();
+  }
+
+  function cancelWatch(c) {
+    retireWatch(c, c.watch);
+    if (c.waiters.has(c.watchPlayback)) send(c, { type: 'cancel' });
+    c.watchPlayback = null;
+  }
+
+  function requestWatch(c, { origin, key }) {
+    if (c.watch && c.watch.origin !== watchOrigin(c)) cancelWatch(c);
+    if (!origin || watchOrigin(c) !== origin) return;
+    if (c.watch) {
+      if (c.watch.key !== key) c.watch.speak('Already watching another card.');
+      return;
+    }
+    const watch = c.watch = { origin, key, controller: new AbortController(), timer: null };
+    const cancelled = () => {
+      if (c.watch !== watch) return true;
+      if (watchOrigin(c) === origin) return false;
+      cancelWatch(c);
+      return true;
+    };
+    watch.speak = (text) => queueSpeech(c, text, origin.generation, { cancelled, watch });
+    let established = false;
+    async function read() {
+      if (cancelled()) return;
+      let message;
+      try {
+        const card = await origin.view.lookupCard(key, watch.controller.signal);
+        if (cancelled()) return;
+        if (card?.card_key !== key) throw new Error('card-out-of-scope');
+        established = true;
+        const raw = card.stage_runs?.test?.status;
+        const status = typeof raw === 'string' && raw.trim().toLowerCase();
+        if (['passed', 'failed', 'done', 'error', 'failure'].includes(status)) {
+          message = `The recorded test status for ${key} is ${status}.`;
+        }
+      } catch (error) {
+        if (cancelled()) return;
+        if (!established) message = 'The test status is unavailable.';
+        else if (['card-out-of-scope', 'source-error: repository-missing'].includes(error?.message)) {
+          retireWatch(c, watch);
+          return;
+        }
+      }
+      if (message) {
+        try { await watch.speak(message); }
+        finally { retireWatch(c, watch); }
+      } else if (!cancelled()) watch.timer = clock.setTimeout(read, 15000);
+    }
+    read();
+  }
+
   function addressed(c, item) {
     if (c.stopping) return;
+    if (item.kind === 'watch') {
+      requestWatch(c, item);
+      return;
+    }
+    if (item.kind === 'leave') {
+      c.watchClosed = true;
+      retireWatch(c, c.watch);
+    }
     const question = { ...item, id: redactor.toModel(item.id), text: redactor.toModel(item.text), speaker: redactor.toModel(item.speaker) };
-    question.desktop = !!desktop && !['share', 'investigate', 'note', 'notes'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
+    question.desktop = !!desktop && !['share', 'share-clarify', 'investigate', 'note', 'notes', 'next'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
     if (question.desktop) question.kind = 'action';
     // no write path here: 1b behaviour
     if (question.kind === 'action' && !actions && !question.desktop) question.kind = 'question';
@@ -665,6 +755,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     }
     question.batch = c.batch;
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });
+    if (question.target?.view === 'card' && c.workingShareSlot === question.target.slot) {
+      // Resolve immediately: a corrected caption can supersede a read still in flight.
+      void requestShare(c, question, c.generation).catch(() => {});
+      return;
+    }
     if (question.kind === 'leave') {
       c.lookupTurn?.controller.abort();
       c.generation++;
@@ -681,7 +776,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     else if (!question.batch.queued && c.working && c.queue.length >= 2) log('dropped question: queue full');
     else {
       // a newer question replaces the lookup that is still running (it records 'aborted' and says nothing), unless both came in one batch
-      if (['question', 'standup'].includes(question.kind) && c.runningBatch !== question.batch) c.lookupTurn?.controller.abort();
+      if (['question', 'standup', 'next'].includes(question.kind) && c.runningBatch !== question.batch) c.lookupTurn?.controller.abort();
       question.batch.queued++;
       c.queue.push(question); drain(c);
     }
@@ -694,13 +789,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (text) {
         logFor(c, `turn ms=${now() - turn.lastPiece} segments=${turn.segments.length}`);
         c.hearing.heard({ id: `audio-${turn.segments[0].seg}`, speaker: 'Participant',
-          text, final: true, source: 'audio', settled: true });
+          text, final: true, source: 'audio', settled: true, origin: turn.origin });
       }
     }
   }
 
-  function armQuiet(c) {
-    const turn = c.turn;
+  function armQuiet(c, turn = c.turn) {
     clock.clearTimeout(turn.timer);
     turn.timer = clock.setTimeout(() => {
       for (const [seg, pending] of c.parts) {
@@ -708,7 +802,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         pending.segment.done = true; c.parts.delete(seg); c.seen.add(seg); c.dropped++;
       }
       turn.quiet = true;
-      c.turn = null;
+      if (c.turn === turn) c.turn = null;
       settle(c);
     }, 1000);
   }
@@ -724,10 +818,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const bytes = Buffer.from(msg.data, 'base64');
     if (!bytes.length || bytes.length > 32768 || bytes.length % 2 || bytes.toString('base64') !== msg.data) { c.dropped++; return; }
     if (c.seen.has(msg.seg)) { c.dropped++; return; }
+    const origin = watchOrigin(c);
     let part = c.parts.get(msg.seg);
+    if (part && part.turn.origin !== origin) { c.dropped++; return; }
     if (!part) {
       if (msg.i !== 0 || c.parts.size >= 2) { c.dropped++; return; }
-      if (!c.turn) { c.turn = { segments: [], quiet: false, timer: null, lastPiece: now() }; c.turns.push(c.turn); }
+      if (!c.turn || c.turn.origin !== origin) {
+        c.turn = { origin, segments: [], quiet: false, timer: null, lastPiece: now() };
+        c.turns.push(c.turn);
+      }
       const segment = { seg: msg.seg, done: false, text: '' };
       part = { n: msg.n, at: msg.at, end: msg.end, stream: msg.stream, chunks: [], bytes: 0, segment, turn: c.turn };
       c.parts.set(msg.seg, part);
@@ -737,7 +836,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       part.bytes + bytes.length > 800000) { c.dropped++; return; }
     part.chunks.push(bytes); part.bytes += bytes.length;
     part.turn.lastPiece = now();
-    armQuiet(c);
+    armQuiet(c, part.turn);
     if (part.chunks.length !== part.n) return;
     c.parts.delete(msg.seg); c.seen.add(msg.seg);
     if (c.requests.size >= 2) { part.segment.done = true; c.dropped++;
@@ -781,6 +880,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       c.inCall = msg.state === 'in-call';
       if (wasInCall && !c.inCall) {
         c.presence++;
+        cancelWatch(c);
         grants?.endCall(c.sessionId, msg.state);
       }
       emit({ type: 'state', state: msg.state, ...(msg.code ? { code: safeCallText(msg.code) } : {}) });
@@ -798,7 +898,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       c.delivery.finish(msg.displayed === true);
     } else if (msg.type === 'heard' && c.listen === 'platform' && (typeof msg.id === 'string' || typeof msg.id === 'number') && typeof msg.text === 'string') {
       if (c.holdGreeting && c.inCall) captionSeen(c);
-      c.hearing.heard({ id: msg.id, speaker: msg.speaker, text: msg.text });
+      c.hearing.heard({ id: msg.id, speaker: msg.speaker, text: msg.text, origin: watchOrigin(c) });
     } else if (msg.type === 'captions' && c.holdGreeting && c.inCall && typeof msg.on === 'boolean') {
       logFor(c, `captions ${msg.on ? 'on' : 'off'} ms=${now() - c.inCallAt}`);
       emit({ type: 'hearing', state: msg.on ? 'captions' : 'captions-off', ...(!sttConfigured ? { notConfigured: true } : {}) });
@@ -881,8 +981,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
     child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
     try {
-      c.hearing = createHearing({ quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
-        selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
+      c.hearing = createHearing({ onCardCorrection: (slot) => {
+        c.queue = c.queue.filter((item) => item.target?.slot !== slot);
+        shares?.invalidateCard?.(slot);
+      }, quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
+        testWatch: scope?.test_watch_enabled === true, selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');
@@ -905,7 +1008,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       // startCall sets its generation synchronously; the returned promise only expires old pending items
       const generation = ++callCount;
       bound = !!binding;
-      if (actions) Promise.resolve(actions.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `actions start failed: ${error.message}`));
+      if (actions) Promise.resolve(actions.startCall(generation, { ...target,
+        grantCtx: { sessionId: c.sessionId, linkHash: c.linkHash, projectId: c.projectId, isLive: () => isLive(c) } })).catch((error) => logFor(c, `actions start failed: ${error.message}`));
       // a VM call (runner given) shares through its desktop; the VM's id is known once spawn has created it
       const shareDesktop = runner ? createShareDesktop({ runner, desktopId: () => c.child.desktop_id, clock }) : null;
       c.showLog = !!(shares && shareDesktop); // the log can only be shown through a share on this call's desktop

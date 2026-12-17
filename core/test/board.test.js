@@ -130,3 +130,66 @@ test('fixed fields over the cap return too-large', () => {
   const result = projectBoard([], repos, 2, 'owner/board', redactor, 'x'.repeat(49 * 1024));
   assert.deepEqual(result, { error: 'too-large' });
 });
+
+function shareFixture(cards, repositoryList = structuredClone(repos), guard = redactor) {
+  const client = { async callTool({ name }) {
+    const result = name === 'cfactory_list_cards' ? { cards } : repositoryList;
+    return { content: [{ text: JSON.stringify(result) }] };
+  } };
+  return createCfactorySource({ client, repositoryId: 2, redactor: guard });
+}
+
+test('cardView shares exactly the selected scoped row even when the full board trims it', async () => {
+  const selected = card('FCT-12', 'done', { repository_id: null, issue_ref: 'owner/board#12',
+    description: 'MEMBER-ONLY-MARKER', title: 'Fix build', priority: 2, tier: 'hard',
+    stage_runs: { plan: { status: 'succeeded' }, code: [{ status: 'dispatched' }], test: { status: 'constructor' } } });
+  const cards = [selected, card('FCT-12', 'ready', { deleted_at: 'today' }),
+    card('FCT-12', 'ready', { issue_ref: 'owner/default#12' }), card('FCT-12', 'ready', { repository_id: 1 }),
+    ...Array.from({ length: 160 }, (_, i) => card('OTHER-' + i, 'ready', { title: '😀'.repeat(120) }))];
+  const legacy = shareFixture(cards);
+  for (const source of [legacy, legacy.forRepositories([2], { name: 'Current metadata' })]) {
+    const key = 'FCT-12';
+    assert.deepEqual(await source.resolveShareCard(key), { repository_id: 2, card_key: key });
+    const project = 'Approved label 😀';
+    const frame = await source.cardView(key, 2, project);
+    assert.equal(new Date(frame.at).toISOString(), frame.at);
+    assert.deepEqual(frame, { project, repository_id: 2, at: frame.at, card: { key, title: 'Fix build',
+      column: 'done', priority: 2, tier: 'hard', stages: { plan: 'done', code: 'queued', test: 'unknown' } } });
+    assert.ok(!JSON.stringify(frame).includes('MEMBER-ONLY-MARKER'));
+  }
+  assert.ok(!view(cards.filter((row) => row === selected || row.card_key !== 'FCT-12')).cards.some((row) => row.key === 'FCT-12'));
+});
+
+test('card reads recheck exact key, uniqueness, repository and safe projection', async () => {
+  const key = 'FCT-12';
+  const selected = card(key, 'ready', { title: 'x'.repeat(120) + ' password: private' });
+  const cards = [selected];
+  const repositories = structuredClone(repos);
+  const legacy = shareFixture(cards, repositories);
+  const source = legacy.forRepositories([1, 2]);
+  const read = () => source.cardView(key, 2, 'Both');
+  assert.equal((await read()).card.title, '[board] [title hidden]');
+  selected.repository_id = 1;
+  await assert.rejects(read, /^Error: card-unavailable$/);
+  cards.push(card(key));
+  await assert.rejects(read, /^Error: card-unavailable$/);
+  await assert.rejects(source.resolveShareCard(key), /^Error: card-unavailable$/);
+  cards.shift();
+  cards[0].status = 'removed';
+  await assert.rejects(read, /^Error: card-unavailable$/);
+  cards[0].status = 'ready';
+  cards[0].card_key += '0';
+  await assert.rejects(read, /^Error: card-unavailable$/);
+  cards[0].card_key = key;
+  repositories.repositories.shift();
+  await assert.rejects(read, /^Error: card-unavailable$/);
+  repositories.repositories.pop();
+  await assert.rejects(legacy.resolveShareCard(key), /^Error: card-unavailable$/);
+});
+
+test('redaction that changes the selected key makes it unavailable', async () => {
+  const key = 'FACTORY-12';
+  const source = shareFixture([card(key)], repos, makeRedactor([key]));
+  await assert.rejects(source.resolveShareCard(key), /^Error: card-unavailable$/);
+  await assert.rejects(source.cardView(key, 2, 'Board'), /^Error: card-unavailable$/);
+});

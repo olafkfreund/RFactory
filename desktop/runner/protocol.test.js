@@ -10,6 +10,12 @@ const { MAX, encode, createDecoder, tag } = require('./protocol');
 const board = () => ({ project: 'factory', at: '2026-11-19T00:00:00.000Z',
   columns: Object.fromEntries(['backlog', 'ready', 'in_progress', 'blocked', 'done'].map((key) => [key, { total: 0, shown: 0, omitted: 0 }])), cards: [] });
 const log = (over = {}) => ({ repo: 'notes-api', sha: 'a'.repeat(40), at: '2026-11-19T00:00:00.000Z', lines: ['test passed'], ...over });
+const card = (over = {}, cardOver = {}) => ({
+  project: 'factory', repository_id: 2, at: '2026-11-19T00:00:00.000Z',
+  card: { key: 'FCT-12', title: 'Fix build', column: 'in_progress', priority: 2, tier: 'hard',
+    stages: { plan: 'done', code: 'running', test: 'none' }, ...cardOver },
+  ...over,
+});
 
 test('view schemas accept their exact fields and refuse malformed board data', () => {
   for (const message of [
@@ -149,4 +155,68 @@ test('call-config listen and language: valid values pass, anything else is dropp
   }
   assert.deepEqual(messages.map((m) => [m.listen, m.language]), [['audio', 'en-GB']]);
   assert.equal(drops.length, 6);
+});
+
+test('card view round-trips tagged open/update and refuses missing tags, bad fields, extra fields and oversize', () => {
+  const seen = [], drops = [];
+  const decoder = createDecoder((m) => seen.push(m), (r) => drops.push(r));
+  const openMsg = { type: 'view-open', share_id: 's1', nonce: 'n1', view: 'card', data: card() };
+  const updateMsg = { type: 'view-data', share_id: 's1', view: 'card', data: card(
+    { project: '😀'.repeat(80), at: '2026-11-19T10:00:00+02:00' },
+    { key: 'ABCDEF123456-789', title: '😀'.repeat(120), priority: null, tier: null, stages: { plan: 'queued', code: 'failed', test: 'unknown' } },
+  ) };
+  decoder.write(encode(openMsg));
+  decoder.write(encode(updateMsg));
+  assert.deepEqual(seen, [openMsg, updateMsg]);
+  assert.deepEqual(drops, []);
+
+  // Legacy untagged board/log updates remain valid; untagged card updates are refused.
+  assert.doesNotThrow(() => encode({ type: 'view-data', share_id: 'b', data: board() }));
+  assert.doesNotThrow(() => encode({ type: 'view-data', share_id: 'l', data: log() }));
+  assert.throws(() => encode({ type: 'view-data', share_id: 's1', data: card() }), /invalid protocol/);
+
+  // Mismatched or bad view tags.
+  for (const msg of [
+    { type: 'view-open', share_id: 's1', nonce: 'n1', view: 'board', data: card() },
+    { type: 'view-open', share_id: 's1', nonce: 'n1', view: 'log', data: card() },
+    { type: 'view-open', share_id: 's1', nonce: 'n1', view: 'card', data: board() },
+    { type: 'view-open', share_id: 's1', nonce: 'n1', view: 'card', data: log() },
+    { type: 'view-data', share_id: 's1', view: 'board', data: card() },
+    { type: 'view-data', share_id: 's1', view: 'log', data: card() },
+    { type: 'view-data', share_id: 's1', view: 'card', data: board() },
+    { type: 'view-data', share_id: 's1', view: 'card', data: log() },
+    { type: ['view-data'], share_id: 's1', data: card() },
+    { type: 'view-data', share_id: 's1', view: ['card'], data: card() },
+    { type: 'view-data', share_id: 's1', view: '', data: card() },
+    { type: 'view-data', share_id: 's1', view: null, data: card() },
+  ]) assert.throws(() => encode(msg), /invalid protocol/, JSON.stringify(msg.view));
+
+  // Invalid card frame shapes, lengths, enums, timestamp, key and repository_id.
+  const without = (obj, k) => { const copy = { ...obj }; delete copy[k]; return copy; };
+  for (const bad of [
+    card({ extra: 1 }), card({ stale: true }),
+    without(card(), 'project'), without(card(), 'repository_id'), without(card(), 'at'), without(card(), 'card'),
+    card({ project: 'a'.repeat(81) }), card({ project: 7 }),
+    card({ repository_id: 0 }), card({ repository_id: -1 }), card({ repository_id: 1.5 }),
+    card({ repository_id: '2' }), card({ repository_id: null }), card({ repository_id: Number.MAX_SAFE_INTEGER + 1 }),
+    card({ at: '2026-11-19' }), card({ at: 'Tue, 19 Nov 2026 00:00:00 GMT' }),
+    card({ at: 'not-a-date' }), card({ at: '2026-13-01T00:00:00Z' }), card({ at: '2026-02-30T00:00:00Z' }), card({ at: '' }), card({ at: 123 }),
+    card({}, { description: 'MEMBER-ONLY' }),
+    card({}, { key: 'fct-12' }), card({}, { key: 'FCT12' }), card({}, { key: 'A-1' }),
+    card({}, { key: 'FCT-12 ' }), card({}, { key: 'ABCDEFGHIJKLM-123' }), card({}, { key: '' }),
+    card({}, { title: 'a'.repeat(121) }), card({}, { title: 42 }),
+    card({}, { column: 'archived' }), card({}, { priority: 1.5 }), card({}, { priority: '2' }),
+    card({}, { tier: 'urgent' }),
+    card({}, { stages: { plan: 'done', code: 'none' } }),
+    card({}, { stages: { plan: 'done', code: 'none', test: 'none', deploy: 'done' } }),
+    card({}, { stages: { plan: 'pending', code: 'none', test: 'none' } }),
+  ]) {
+    assert.throws(() => encode({ type: 'view-open', share_id: 's1', nonce: 'n1', view: 'card', data: bad }), /invalid protocol/);
+    assert.throws(() => encode({ type: 'view-data', share_id: 's1', view: 'card', data: bad }), /invalid protocol/);
+  }
+
+  // Prototype pollution and 64 KiB wire limit.
+  decoder.write(raw(JSON.stringify({ type: 'view-open', share_id: 's1', nonce: 'n1', view: 'card', data: card() }).replace('"project"', '"__proto__":{},"project"')));
+  assert.deepEqual(drops, ['wrong-schema-or-unknown-type']);
+  assert.throws(() => encode({ type: 'view-open', share_id: 's'.repeat(MAX), nonce: 'n1', view: 'card', data: card() }), /too large/);
 });

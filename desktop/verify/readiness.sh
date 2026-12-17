@@ -7,6 +7,8 @@ set -euo pipefail
 # shellcheck source=desktop/verify/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 trap verify_exit EXIT
+need_env VERIFY_SERVER_URL
+VERIFY_SERVER_URL=$(verify_origin -- "$VERIFY_SERVER_URL") || die "invalid VERIFY_SERVER_URL"
 trap 'exit 130' INT TERM
 
 GEN='' STOP_SENT='' EVPID='' OBSPID='' SWITCH_START=''
@@ -34,7 +36,7 @@ extra_cleanup() {
 }
 
 need_cmds curl jq node
-need_env VERIFY_SERVER_URL VERIFY_APPROVER_COOKIE VERIFY_MEET_LINK VERIFY_PROJECT_ID CHROME_PATH
+need_env VERIFY_APPROVER_COOKIE VERIFY_MEET_LINK VERIFY_PROJECT_ID CHROME_PATH
 [ -x "$CHROME_PATH" ] || die 'CHROME_PATH is not executable'
 [ -d "$ROOT/bot/node_modules/@vibeconferencing/calls" ] || die 'install bot/node_modules first'
 [ -z "${VERIFY_CONFIRM_DIR:-}" ] || die 'VERIFY_CONFIRM_DIR must be unset: the owner answers on this terminal'
@@ -220,23 +222,34 @@ for mode in platform audio; do
   : >"$EV"; : >"$OBS"
   body=$(jq -nc --arg l "$VERIFY_MEET_LINK" --arg m "$mode" --arg p "$VERIFY_PROJECT_ID" '{link:$l,listen:$m,project_id:$p}')
   JOIN_START=$SECONDS
-  transport=
-  r=$(approver POST /api/call "$body") || transport=1
-  if [ -n "$transport" ] || ! jq -e . >/dev/null 2>&1 <<<"$r"; then die 'check the call page; a call may be running'; fi
+  rc=0
+  approver POST /api/call "$body" >"$WORK/start.json" || rc=$?
+  r=$(<"$WORK/start.json")
+  if [ "$rc" = 22 ] && [[ $WEB_STATUS == [45][0-9][0-9] ]] && error=$(jq -er '.error | strings | select(length > 0)' <<<"$r" 2>/dev/null); then
+    fail "readiness-$mode-start" "error $error"
+    continue
+  fi
+  if [ "$rc" != 0 ] || ! jq -es 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 <<<"$r"; then die 'check the call page; a call may be running'; fi
   if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$r"; then
     error=$(jq -r '.error // "unknown"' <<<"$r")
     fail "readiness-$mode-start" "error $error"
     continue
   fi
   pass "readiness-$mode-start"
-  r=$(approver GET /api/call/status) || true
-  if ! jq -e --arg p "$VERIFY_PROJECT_ID" '.running == true and .project.id == $p and (.generation | type == "number" and . >= 0 and . == floor)' >/dev/null 2>&1 <<<"$r"; then
+  status_base=${WEB_BASE:-$VERIFY_SERVER_URL}
+  project_query=$(jq -nr --arg p "$VERIFY_PROJECT_ID" '$p | @uri')
+  if ! http_code=$(printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -sS --max-time "$WEB_MAX" -X GET -H @- \
+      -o "$WORK/status.json" -w '%{http_code}' "${status_base%/}/api/call/status?project=$project_query") ||
+    [ "$http_code" != 200 ] ||
+    ! validated=$(jq -ser 'select(length == 1) | .[0] |
+      select(keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false) |
+      .generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' "$WORK/status.json"); then
     die 'check the call page; a call may be running'
   fi
-  GEN=$(jq -r '.generation' <<<"$r")
+  GEN=$validated
   pass "readiness-$mode-generation"
 
-  node "$ROOT/desktop/verify/callevents.js" "$VERIFY_PROJECT_ID" --full >"$EV" 2>"$EV.err" &
+  VERIFY_SERVER_URL=$status_base node "$ROOT/desktop/verify/callevents.js" "$VERIFY_PROJECT_ID" "$GEN" --full >"$EV" 2>"$EV.err" &
   EVPID=$!
   if wait_event 0 '.' "$((SECONDS + 15))"; then pass "readiness-$mode-stream"
   else

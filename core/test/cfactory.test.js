@@ -528,3 +528,43 @@ test('inventory fails closed on any bad read or row', async () => {
     await assert.rejects(src(invClient(invWith(edit))).inventory(), /^Error: inventory-read-failed$/, name);
   }
 });
+
+test('review: nested issue references match the entire bound intake path on action reads', async () => {
+  const repositories = [{ id: 2, project: 'org/repo', intake_project: 'org/team/repo' }];
+  for (const issue_ref of ['org/team/repo#9', 'org/other/repo#9', 'invalid']) {
+    const card = { card_key: 'FCT-1', repository_id: 2, issue_ref };
+    const source = src(boardClient({ cfactory_list_git_repositories: { repositories }, cfactory_get_card: card }));
+    for (const view of [source, source.forRepositories([2])]) {
+      const result = await view.getCard(card.card_key);
+      assert.equal(result.inRepository, issue_ref === 'org/team/repo#9', issue_ref);
+    }
+  }
+});
+
+test('re-review: issue creation follows the connection work-item side and checks its project against the binding', async () => {
+  const repo = { id: 2, connection_id: 7, project: 'code/repo', work_item_project: null, intake_project: null };
+  const code = { id: 7, provider: 'github', base_url: 'https://api.github.com', work_item_connection_id: null, repositories: [repo] };
+  const issues = { id: 8, provider: 'gitlab', base_url: 'https://gitlab.example', repositories: [] };
+  const source = src(boardClient({ cfactory_list_git_connections: { connections: [code, issues] } }));
+  assert.equal((await source.issueCreationTarget(2)).project, 'code/repo');
+  repo.intake_project = 'other/intake';
+  assert.equal(await source.issueCreationTarget(2), null);
+  code.work_item_connection_id = 8;
+  repo.work_item_project = repo.intake_project;
+  assert.deepEqual(await source.issueCreationTarget(2), { project: 'other/intake', provider: 'gitlab', base_url: issues.base_url, connection_id: 8 });
+  repo.work_item_project = null;
+  assert.equal(await source.issueCreationTarget(2), null);
+});
+
+test('re-review: an inherited default cannot prove a hidden pending issue target', async () => {
+  const repo = { id: 2, connection_id: 7, project: 'code/repo' };
+  const response = { default_repository_id: 2, connections: [{ id: 7, provider: 'github',
+    base_url: 'https://api.github.com', work_item_connection_id: null, repositories: [repo] }] };
+  const source = src(boardClient({ cfactory_list_git_connections: response }));
+  const inherited = { repository_id: null, issue_ref: null };
+  assert.equal(await source.issueCreationTarget(2, inherited), null);
+  inherited.issue_create_attempt = null;
+  assert.equal((await source.issueCreationTarget(2, inherited)).project, 'code/repo');
+  response.default_repository_id = 3;
+  assert.equal(await source.issueCreationTarget(2, inherited), null);
+});
