@@ -236,7 +236,7 @@ function makeRedactor(secrets) {
     return result + text.slice(cursor);
   }
 
-  function redactString(input) {
+  function redactString(input, withLinear = true) {
     // main's chain, unchanged: its order matters (a later scan sees an earlier replacement).
     let result = input;
     const spans = Array.from(pwdSpans(input), ({ value }) => value);
@@ -254,13 +254,13 @@ function makeRedactor(secrets) {
       for (const secret of values) result = result.split(secret).join('[redacted]');
     }
     for (const pattern of PATTERNS) result = result.replace(pattern, '[redacted]');
-    result = maskSpans(result, [...legacyPemSpans(result)]);
+    for (const [start, end] of [...legacyPemSpans(result)].reverse()) result = result.slice(0, start) + '[redacted]' + result.slice(end); // one per match, as on main
     // bearer first: otherwise "authorization: Bearer <tok>" redacts only the word "Bearer" (plan D7)
     result = result.replace(BEARER, '[redacted]');
     result = result.replace(KEY_VALUE, (_, key, separator) => `${key}${separator}[redacted]`);
     // #2: then Linear keys left in that output, wrapped or not, and any dotted token one touches.
     // Applied to main's output, this only ever adds masks.
-    const linear = mergeSpans([...linearSpans(result)]);
+    const linear = withLinear ? mergeSpans([...linearSpans(result)]) : [];
     if (!linear.length) return result;
     const extra = linear.map(span => [...span]);
     let k = 0;
@@ -271,28 +271,32 @@ function makeRedactor(secrets) {
     return maskSpans(result, extra);
   }
 
-  function toModel(value) {
-    if (typeof value === 'string') return redactString(value);
-    if (Array.isArray(value)) return value.map(toModel);
+  // withLinear false: main's chain only, for callers whose own scan finds Linear keys (logSafeWindow).
+  function redact(value, withLinear) {
+    const again = item => redact(item, withLinear);
+    if (typeof value === 'string') return redactString(value, withLinear);
+    if (Array.isArray(value)) return value.map(again);
     if (value instanceof Error) {
       return {
-        ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toModel(item)])),
-        name: toModel(value.name),
-        message: toModel(value.message),
-        stack: toModel(value.stack),
-        ...(value.cause === undefined ? {} : { cause: toModel(value.cause) }),
+        ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, again(item)])),
+        name: again(value.name),
+        message: again(value.message),
+        stack: again(value.stack),
+        ...(value.cause === undefined ? {} : { cause: again(value.cause) }),
       };
     }
     if (value && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toModel(item)]));
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, again(item)]));
     }
     return value;
   }
+  const toModel = value => redact(value, true);
+
 
   function logSafeWindow(value, options = {}) {
     if (Array.isArray(value)) return value.length && value.every((item) => typeof item === 'string') // joining [] would give ['']
       ? logSafeWindow(value.join('\n'), options).split('\n') : value.map((item) => logSafeWindow(item));
-    if (value instanceof Error) return logSafeWindow(toModel(value));
+    if (value instanceof Error) return logSafeWindow(redact(value, false));
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, logSafeWindow(item)]));
     if (typeof value !== 'string') return value;
     const lines = value.split('\n');

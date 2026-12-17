@@ -589,3 +589,10 @@ test('model and log text keep main order: no credential suffix escapes (Codex b2
   const out = makeRedactor([end + 'abcdefgh']).toModel(`-----BEGIN PRIVATE KEY-----\n${end}abcdefgh\nsensitive\n${end}`);
   assert.ok(!out.includes('sensitive'), out);
 });
+
+test('error windows scan the text main scans, then find Linear keys (Codex 7ab7a3a8)', () => {
+  const out = makeRedactor([]).logSafeWindow(new Error('lin_api_' + 'A'.repeat(40) + '+privateTail'));
+  assert.ok(!JSON.stringify(out).includes('privateTail') && !JSON.stringify(out).includes('A'.repeat(8)), JSON.stringify(out));
+  const pem = '-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----';
+  assert.equal(makeRedactor([]).toModel(pem + pem), '[redacted][redacted]');
+});
