@@ -7,9 +7,10 @@ const DAY = 86400000;
 const RETAIN_DAYS = 90;
 
 // Append-only daily JSONL of action state changes. Never rewrites or deletes inside a day's file.
-function createRecord({ dir, clock = Date, redactor }) {
+function createRecord({ dir, clock = Date, redactor, io = fs.promises }) {
   const now = () => (typeof clock.now === 'function' ? clock.now() : Date.now());
   const today = () => new Date(now()).toISOString().slice(0, 10);
+  let durableDailyFile;
   let queue = Promise.resolve(); // appends run in call order
 
   function append(entry, cardDisplay) {
@@ -23,17 +24,22 @@ function createRecord({ dir, clock = Date, redactor }) {
     const line = `${JSON.stringify(row)}\n`;
     const file = path.join(dir, `${today()}.jsonl`);
     const run = async () => {
-      await fs.promises.mkdir(dir, { recursive: true });
-      const fh = await fs.promises.open(file, 'a+', 0o600);
+      await io.mkdir(dir, { recursive: true });
+      const fh = await io.open(file, 'a+', 0o600);
       try {
         const { size } = await fh.stat();
         if (size) {
           const last = Buffer.alloc(1);
           await fh.read(last, 0, 1, size - 1);
           if (last[0] !== 10) await fh.appendFile('\n');
-        }
+        } else durableDailyFile = undefined;
         await fh.appendFile(line);
         await fh.sync();
+        if (durableDailyFile !== file) {
+          const directory = await io.open(dir, 'r');
+          try { await directory.sync(); } finally { await directory.close(); }
+          durableDailyFile = file;
+        }
       } finally { await fh.close(); }
     };
     const result = queue.then(run);
@@ -92,8 +98,11 @@ function createRecord({ dir, clock = Date, redactor }) {
     ['starting', 'running', 'stopping', 'uncertain'].includes(e.state)); }
 
   return { append, prune, readDay, unfinished, unfinishedShares, unfinishedInvestigations,
+    confluencePublications: () => lastEntries('confluence-publication'),
     notePublications: () => lastEntries('notes-publication'),
-    meetingForNote: (setId) => lastEntries('notes').find((entry) => entry.id === setId)?.meeting_id,
+    // null: a retained notes row with no meeting; undefined: no notes row (unknown or pruned).
+    meetingsForNotes: () => new Map(lastEntries('notes').map(entry => [entry.id, entry.meeting_id ?? null])),
+    meetingForNote: (setId) => { const entry = lastEntries('notes').find((e) => e.id === setId); return entry && (entry.meeting_id ?? null); },
     meetingApproval: (meeting, pending) => lastEntries('notes').some((entry) => entry.state === 'approved' &&
       entry.meeting_id === meeting.id && entry.project_id === meeting.projectId &&
       entry.id === pending.setId && entry.hash === pending.hash) };
