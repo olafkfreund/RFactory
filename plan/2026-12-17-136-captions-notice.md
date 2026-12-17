@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 136
 tiers:
   1: "standard — new branch in bot/run.js's 1 s captions-dialog watcher that writes to the Meet page, with a new regression test in bot/test/run.test.js"
