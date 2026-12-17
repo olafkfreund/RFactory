@@ -459,3 +459,140 @@ test('GitLab tokens are redacted in model text, logs and wrapped log windows', (
   assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 15), token.slice(15) + ' end']),
     [lead + '[redacted]', '[redacted] end']);
 });
+
+test('Linear PATs are redacted inline and wrapped', () => {
+  const r = makeRedactor([]);
+  const token = 'lin_api_' + 'a1B2'.repeat(8);
+  const lead = 'context '.repeat(6);
+  assert.equal(r.toModel(token.slice(0, 4) + '\n' + token.slice(4)), '[redacted]');
+  assert.equal(r.logSafe(token), '[redacted]');
+  assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 16), token.slice(16) + ' end']),
+    [lead + '[redacted]', '[redacted] end']);
+});
+
+for (const split of [4, 8, 23]) test('registered Linear PAT split across short lines at ' + split, () => {
+  const key = 'lin_api_' + 'a1B2'.repeat(8);
+  const r = makeRedactor([key]);
+  const lines = ['key ' + key.slice(0, split), '  ' + key.slice(split) + ' end'];
+  assert.deepEqual(r.logSafeWindow(lines), ['key [redacted]', '  [redacted] end']);
+});
+
+for (const registered of [true, false]) {
+  test('adjacent wrapped Linear keys are both redacted, registered=' + registered, () => {
+    const first = 'lin_api_' + 'a1B2'.repeat(8);
+    const next = 'lin_api_' + 'z9Y8'.repeat(10);
+    const r = makeRedactor(registered ? [first, next] : []);
+    const lines = [first, 'lin_', next.slice(4)];
+    assert.deepEqual(r.logSafeWindow(lines), lines.map(() => '[redacted]'));
+    assert.match(r.logSafe(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+  });
+
+  test('a wrapped Linear key is masked on both lines, registered=' + registered, () => {
+    const diagnostics = ['ERROR', 'retrying', 'connected'];
+    for (const size of registered ? [25, 40, 55] : [40]) {
+      const key = 'lin_api_' + 'a'.repeat(size);
+      const r = makeRedactor(registered ? [key] : []);
+      for (const split of [4, 18]) {
+        const lines = [key.slice(0, split), key.slice(split), ...diagnostics];
+        const out = r.logSafeWindow(lines); // the line after may be masked too, as on main
+        assert.deepEqual(out.slice(0, 2), ['[redacted]', '[redacted]']);
+        assert.ok(!out.join('\n').includes('a'.repeat(4)) && !r.logSafe(lines.join('\n')).includes('a'.repeat(4)));
+      }
+    }
+  });
+}
+
+for (const [name, credential] of Object.entries({
+  github: 'ghp_' + 'G'.repeat(36),
+  aws: 'AKIA' + 'A'.repeat(16),
+  bearer: 'Bearer ' + 'b'.repeat(24),
+  jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJmaXh0dXJlIn0', 'SyntheticSignature'].join('.'),
+})) test('model and log redact the full ' + name + ' credential after a Linear PAT', () => {
+  const r = makeRedactor([]);
+  const lines = ['lin_api_' + 'L'.repeat(32), credential];
+  for (const redact of [r.toModel, r.logSafe]) assert.match(redact(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+});
+
+for (const [lead, diagnostic] of [['', 'api.linear.app timed out'], ['context '.repeat(5) + 'Authorization: ', 'ERROR']]) {
+  test('joined log scans mask a wrapped Linear key and later credentials: ' + diagnostic, () => {
+    const lines = [lead + 'lin_', 'api_' + 'a'.repeat(40), diagnostic, 'password=fixture'];
+    const out = makeRedactor([]).logSafeWindow(lines);
+    assert.deepEqual([out[0], out[1], out[3]], [lead + '[redacted]', '[redacted]', 'password=[redacted]']);
+    assert.ok(!out.join('\n').includes('a'.repeat(12))); // the line after may be masked too, as on main
+  });
+}
+
+test('joined credential scans resume after a completed Linear key', () => {
+  const r = makeRedactor([]);
+  const context = 'context '.repeat(6);
+  const next = ['g'.repeat(16), 'h'.repeat(16), 'j'.repeat(16)].join('.');
+  const lines = ['lin_', 'api_' + 'L'.repeat(40), context + next.slice(0, 18), next.slice(18),
+    context + 'Authoriza', 'tion: fixture-value'];
+  const out = r.logSafeWindow(lines);
+  assert.deepEqual([out[0], out[1], out[3], out[5]], ['[redacted]', '[redacted]', '[redacted]', 'tion: [redacted]']);
+  assert.ok(!out.join('\n').includes('g'.repeat(8)) && !out.join('\n').includes('L'.repeat(8)));
+});
+
+test('a wrapped Bearer Linear key masks the next token run, as on main', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'syntheticTail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['context '.repeat(5) + 'Authorization: Bearer ' + key, 'ERROR: failed'])[0].includes('lin_api_'), false);
+});
+
+test('model text keeps dotted diagnostics that do not overlap a Linear key', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const diagnostic = 'Connection to customer-integration-gateway.production.example timed out';
+  assert.equal(makeRedactor([]).toModel(key + '\n' + diagnostic), '[redacted]\n' + diagnostic);
+});
+
+test('short log lines survive a complete GitLab token', () => {
+  const lines = ['glpat-' + 'g'.repeat(20), 'ERROR', 'request failed'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', 'ERROR', 'request failed']);
+});
+
+test('a GitLab token split across short log lines stays masked', () => {
+  assert.deepEqual(makeRedactor([]).logSafeWindow(['glpat-abcdefghij', 'klmnopqrst']), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer value with a Linear-shaped substring stays masked', () => {
+  const lines = ['Bearer prefix-lin_api_' + 'a'.repeat(40), '.synthetic-tail'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer suffix after a Linear-shaped prefix stays masked', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, '.synthetic-tail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer', key, '.synthetic-tail']).slice(1), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'xyz.synthetic-tail']), ['[redacted]', '[redacted]']);
+});
+
+test('joined credential scans cross a complete Linear key, as on main', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['password=prefix' + key, 'SecretTail'])[1], '[redacted]');
+  assert.deepEqual(logSafeWindow([key, '.part.signature'])[1], '[redacted]');
+});
+
+test('a Linear key never weakens other log-window masking, as on main', () => {
+  assert.equal(makeRedactor([]).logSafeWindow(['lin_api_' + 'g'.repeat(32), '+secretTail'])[1], '[redacted]');
+  const secret = 'prefix-lin_api_' + 'g'.repeat(24);
+  assert.equal(makeRedactor([secret]).logSafeWindow([' ' + secret, '.secretTail'])[1], '[redacted]');
+});
+
+test('model and log text keep main order: no credential suffix escapes (Codex b252c45e)', () => {
+  assert.equal(makeRedactor([]).toModel('authorization: Bearer abcdefghijklmnop:private-tail'), 'authorization: [redacted]');
+  assert.equal(makeRedactor(['abcdefghijklmnoX']).logSafe('Bearer abcdefghijklmnoXBearer secondCredentialValue'),
+    'Bearer [redacted][redacted]');
+  const end = '-----END PRIVATE KEY-----';
+  const out = makeRedactor([end + 'abcdefgh']).toModel(`-----BEGIN PRIVATE KEY-----\n${end}abcdefgh\nsensitive\n${end}`);
+  assert.ok(!out.includes('sensitive'), out);
+});
+
+test('error windows scan the text main scans, then find Linear keys (Codex 7ab7a3a8)', () => {
+  const out = makeRedactor([]).logSafeWindow(new Error('lin_api_' + 'A'.repeat(40) + '+privateTail'));
+  assert.ok(!JSON.stringify(out).includes('privateTail') && !JSON.stringify(out).includes('A'.repeat(8)), JSON.stringify(out));
+  const pem = '-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----';
+  assert.equal(makeRedactor([]).toModel(pem + pem), '[redacted][redacted]');
+});

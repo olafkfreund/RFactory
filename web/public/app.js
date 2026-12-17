@@ -51,14 +51,14 @@ function renderItem(doc, item) {
   const kind = sourceKinds.get(doc);
   const linkable = typeof item.url === 'string' && (
     kind === 'gitlab' ? GITLAB_ITEM_URL.test(item.url)
-    : kind !== 'jira' && kind !== 'local-git' && ISSUE_URL.test(item.url)
+    : kind !== 'jira' && kind !== 'linear' && kind !== 'local-git' && ISSUE_URL.test(item.url)
   );
   if (linkable) {
     const a = el(doc, 'a', title, 'card-title');
     a.setAttribute('href', item.url);
     li.appendChild(a);
   } else li.appendChild(el(doc, 'span', title, 'card-title'));
-  if (item.state === 'unknown' && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
+  if ((item.state === 'unknown' || kind === 'linear') && item.source_state) li.appendChild(el(doc, 'div', `state shown as: ${item.source_state}`, 'evidence'));
   for (const line of item.evidence || []) li.appendChild(el(doc, 'div', line, 'evidence'));
   return li;
 }
@@ -148,8 +148,9 @@ function render(doc, data, now = Date.now()) {
   }
   fill(doc, 'unknown', data.unknown);
   const jira = sourceKinds.get(doc) === 'jira';
+  const linear = sourceKinds.get(doc) === 'linear';
   const localGit = sourceKinds.get(doc) === 'local-git';
-  const noun = localGit ? 'branch' : jira ? 'issue' : 'card';
+  const noun = localGit ? 'branch' : jira || linear ? 'issue' : 'card';
   const newest = data.newest_update
     ? `newest ${noun} update ${day(data.newest_update)}, ${ago(data.newest_update, now)}`
     : `no ${noun} updates`;
@@ -157,8 +158,8 @@ function render(doc, data, now = Date.now()) {
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${jira || localGit ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = localGit ? 'Branch counts are inferred from the local clone.' : jira
+  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
@@ -167,7 +168,7 @@ function render(doc, data, now = Date.now()) {
 
 // #52: one project per page load (the picker navigates), so nothing on the page ever has to be reset
 const projectIds = new WeakMap();
-const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'local-git'): no review, no call, no approval lists
+const sourceKinds = new WeakMap(); // standalone source kind per document ('github' | 'jira' | 'gitlab' | 'linear' | 'local-git'): no review, no call, no approval lists
 const scoped = (doc, url) => (projectIds.has(doc)
   ? `${url}${url.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectIds.get(doc))}`
   : url);
@@ -1743,7 +1744,7 @@ async function openPage(doc, location, config) {
     doc.getElementById('age').textContent = 'Could not load page configuration.';
     return;
   }
-  if (['github', 'jira', 'gitlab', 'local-git'].includes(loaded.source)) {
+  if (['github', 'jira', 'gitlab', 'linear', 'local-git'].includes(loaded?.source)) {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));
