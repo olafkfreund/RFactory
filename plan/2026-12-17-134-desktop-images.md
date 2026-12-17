@@ -53,8 +53,11 @@ None.
 
 ## Evidence
 
-Pending.
+- 1: pre-checks `{"running":false,"starting":false}`, no VMIs; bus post. `deploy/k3d/import-images.sh image-runner guest-kubevirt-boot-image guest-kubevirt-disk-image` exit 0 (first attempt failed only on an unwritable OUT dir, nothing built):
+  - runner `lb60qa67gpmjcjx941iv7w8afw0i92dl`: server-0 `sha256:9e45ad1d…`, agent-0 `sha256:ea3f4db8…` (script warned the digests differ; the runner's nodeSelector is server-0, so server-0's is pinned);
+  - guest boot `sha256:8c3c095e…` and disk `sha256:f62c11de…`, the same on both nodes; new cmdline `yzxzqgg5…-nixos-system-desktop-guest-26.11.20260917.e554fab`.
+- 2: `node --test desktop/runner/*.test.js` 137 passed, 0 failed; pin diff 4 values, no old pins left.
 
 ## Review triage
 
-Pending.
+- Codex 2bab9719 (pin diff against the import output): no findings.
