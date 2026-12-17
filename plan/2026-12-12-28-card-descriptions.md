@@ -119,6 +119,9 @@ The bounded-carry review gives PEM labels one definition with a 64-character lim
 - O2: web/test/app.test.js
 - O3: web/test/actions.test.js
 
+- Lead reruns of the last rounds (red = the previous commit's sources with the new tests): 4c3f0ec→086aad1 3 failed, then 70 passed (full suites 1168 passed, 0 failed); 086aad1→27069f0 (including the partial WIP 4aba23f) 5 failed, then 78 passed; both full suites 1176 passed, 0 failed, 1 skipped.
+- Not checked: a live share against a desktop; the two doubled-carriage-return cases in #128 (reported by Codex, not reproduced).
+
 ## Review triage
 
 - codex r1: 6 findings
@@ -128,3 +131,11 @@ The bounded-carry review gives PEM labels one definition with a 64-character lim
 - codex r1 F4 Conditional effects summary => fixed (Step 1 includes the shared formatter and its tests)
 - codex r1 F5 Whitespace and issue reference hash coverage => fixed (Step 1 adds three independent tampering cases)
 - codex r1 F6 Pre-redacted description => fixed (Step 1 rejects the placeholder and tests a fake proposal)
+
+Lead triage of the diff reviews:
+
+- Codex diff rounds 1-6: description binding, deadline and preview gaps, then secrets wrapped across lines in descriptions and logs => fixed in 848e33a through 086aad1 (four credential views, PEM wraps, eviction carry).
+- Codex 99a3c573: P1 CRLF marker at eviction not carried; P2 unbounded carry => fixed in 27069f0.
+- Codex 9df751be (on the cancelled run's design): three findings on overlong markers => fixed in 27069f0 by one 64-character PEM label rule.
+- Codex 51bad9c0: two P1 cases with doubled carriage returns inside a marker split at eviction => deferred to #128 (needs `\r\r` endings and a split exactly at the 400-line boundary; same class as the six earlier wrap rounds).
+- Behaviour change accepted: a PEM label longer than 64 characters is no longer treated as PEM; Base64 and hex rules still catch long payload lines.
