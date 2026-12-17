@@ -40,10 +40,21 @@ Workspace metadata and approved recaps live in `/var/lib/rfactory/actions/meetin
 | GitHub (`source.kind: "github"`) | A read-only web standup for one repository. Run from a checkout with `github-mcp-server` 1.14.0 and a fine-grained read-only token file. Call features and review are unavailable. |
 | Jira (`source.kind: "jira"`) | A read-only web standup for one Jira Cloud project. Use a dedicated account with read access to that project and a scoped token file. Every RFactory member can see the standup items read by that account. Call features and review are unavailable. |
 | GitLab (`source.kind: "gitlab"`) | A read-only web standup for one `gitlab.com` project. Use a `read_api` token in a `0600` file (never in the environment). Call features and review are unavailable. |
+| Local Git (`source.kind: "local-git"`) | Members can view one offline clone and rerun the inferred branch standup. |
 
-Use the scope examples for the three standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
+Use the scope examples for the four standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
 To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
+
+### Local Git clone
+
+Opt in with the [local Git scope example](../README.md#local-git). Put Git 2.45.0 or newer on the trusted web service `PATH`. Provision a full, ordinary, self-contained clone owned by the service user at a canonical absolute path. Restrict its path components and Git metadata to trusted operators. Keep contributors and other writers away from the clone on disk. Refresh the clone outside RFactory and pause refresh or replacement during snapshots.
+
+Use UTF-8 ref names and a cached `origin/HEAD` pointing directly to a branch under `refs/remotes/origin/`. The clone must have a physical `.git` directory, objects directory and regular config. Bare, linked, shared, shallow and partial clones are unsupported. Remove the need for alternates (including HTTP alternates), grafts, a common directory, shallow metadata or promisor packs by provisioning a full clone.
+
+The config check refuses includes (including conditional includes), aliases, filters, diff textconv, `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.worktree`, `remote.*.promisor`, `extensions.partialClone` and `extensions.worktreeConfig`, even for empty or false settings. Use a dedicated clone with these keys absent.
+
+Members can access static pages, `GET /api/config` and `POST /api/standup`. Each run rereads local and cached origin refs, favors local branches on duplicate names, and returns up to 100 branches ordered by newest usable tip time then name. Each direct tip, including the default, must be a locally available commit of at most 256 KiB uncompressed. The pack directory may contain up to 4,096 entries. Its scan and all Git commands share a ten-second deadline. Each Git process has a 128 MiB address-space limit, including during ancestry traversal. Total Git output is limited to 2 MiB. An unsupported clone or exceeded limit yields a fixed source error, with `source-timeout` for the deadline.
 
 ## Jira follow-ups
 

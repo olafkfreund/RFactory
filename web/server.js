@@ -90,7 +90,7 @@ function keepAlive(desktop_id, runner, ms) {
 
 function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
-  const restricted = source.kind === 'jira' || source.kind === 'gitlab';
+  const restricted = ['jira', 'gitlab', 'local-git'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
   const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
@@ -176,9 +176,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     res.on('close', () => { clearInterval(timer); off?.(); offMeeting?.(); });
     update();
   }
-  const withProviders = (project) => {
+  const projectCapabilities = (project) => {
     const providers = scope?.projects?.allow.find((entry) => entry.id === project.id)?.providers;
-    return providers ? { ...project, providers: providers.map(({ provider, model }) => ({ provider, model })) } : project;
+    const repository = actions?.agreedRepository?.();
+    return { ...project, ...(providers ? { providers: providers.map(({ provider, model }) => ({ provider, model })) } : {}),
+      ...(repository != null && project.repositories.some(r => r.id === repository) ? { agreed_items_enabled: true } : {}) };
   };
   const readView = async (query) => allowed ? viewOf(await bind(query.get('project'))) : source;
   const readFailed = (res) => (error) => error?.refusal ? json(res, error.refusal, { error: error.message })
@@ -197,6 +199,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     const id = query.get('project');
     const running = call?.project?.id === id ? call.projectCall?.binding : null;
     return Promise.resolve(running || bind(id)).then((binding) => {
+      const recordedProject = manager.projectOf?.(entryId);
+      if (recordedProject && recordedProject !== binding.projectId) return json(res, 409, { error: 'not-this-project' });
       const list = manager.list(true, email);
       const entry = [...list.pending, ...(list.active || []), ...(list.running ? [list.running] : [])].find((e) => e.id === entryId);
       return entry && !belongs(entry, binding) ? json(res, 409, { error: 'not-this-project' }) : act();
@@ -223,6 +227,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       summary = `Jira project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more issues than were read.';
       else if (raw.items.length === 0) summary += ' No issues matched the search for non-Done issues or issues updated in the last 14 days. If you expected matches, check that the Jira account can see the project.';
+    } else if (view.kind === 'local-git') {
+      summary = `Branches: ${tally}. No tracker data. Branch activity is inferred.`;
+      if (raw.truncated) summary += ' More branches exist than were read.';
+      else if (!raw.items.length) summary += ' Only the default branch was found.';
     } else if (view.kind === 'gitlab') {
       summary = `GitLab project ${scope.source.project}: ${tally}.`;
       if (raw.truncated) summary += ' The project has more items than were read.';
@@ -260,7 +268,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     if (allowed && req.method === 'GET' && /^\/p\/[^/]+$/.test(url)) return send(res, 200, STATIC['/'][1], fs.readFileSync(path.join(PUBLIC, STATIC['/'][0])));
     if (allowed && req.method === 'GET' && (url === '/api/projects' || url === '/api/projects/resolve')) {
       (url === '/api/projects' ? reads.listProjects(source) : resolveSlug(query.get('slug')))
-        .then((body) => json(res, 200, Array.isArray(body) ? body.map(withProviders) : withProviders(body)), readFailed(res));
+        .then((body) => json(res, 200, Array.isArray(body) ? body.map(projectCapabilities) : projectCapabilities(body)), readFailed(res));
       return;
     }
     if (source.kind === 'github' && req.method === 'GET' && /^\/api\/review(\/|$)/.test(url)) return json(res, 404, { error: 'not-found' });
@@ -307,7 +315,7 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       if (!origin || origin !== req.headers.host) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       readJson(req).then((body) => decide(res, query, actions, act[1], email, () => {
         if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
-        if (Object.keys(body).length !== 1 && actions.isJira?.(act[1])) return json(res, 400, { error: 'bad-request' });
+        if (Object.keys(body).length !== 1 && (actions.isJira?.(act[1]) || actions.isAgreedCard?.(act[1]))) return json(res, 400, { error: 'bad-request' });
         return actions[act[2]](act[1], email, body.hash).then(({ status, text, action }) => json(res, status, { text, ...(action ? { action } : {}) }),
           () => json(res, 500, { error: 'internal' }));
       }));
@@ -406,6 +414,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
             return object ? notes.edit(setId, noteId, email, { kind: body.kind, text: body.text, owner: body.owner, due: body.due }, projectId).then(done, fail) : bad();
           }
           if (change === 'propose') {
+            if (object && body.what === 'agreed_card') {
+              return projectId && Object.keys(body).length === 1
+                ? notes.propose(setId, noteId, email, body, projectId).then(done, fail) : bad();
+            }
             if (object && body.what === 'jira') {
               return Object.keys(body).length === 2 && ['create', 'transition'].includes(body.operation)
                 ? notes.propose(setId, noteId, email, body, projectId).then(done, fail) : bad();
@@ -460,10 +472,15 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       return;
     }
     if (desktop && url.startsWith('/api/desktop/')) return desktop.handle({ req, res, email, url, json, readJson });
+    const project = query.get('project');
+    if (allowed && req.method === 'GET' && ['/api/call/status', '/api/call/grant', '/api/call/events'].includes(url)
+        && project !== null && (!allowed.has(project) || query.getAll('project').length !== 1)) {
+      return json(res, 403, { error: 'project-not-allowed' });
+    }
     if (call && schedule && req.method === 'GET' && url === '/api/call/grant') {
-      const status = !allowed || call.project?.id === query.get('project') ? call.grantStatus(email)
+      const status = !allowed || (call.running && call.project?.id === project) ? { ...call.grantStatus(email), generation: call.generation }
         : { grant: null, pending: false, can_verify: false, scheduled: false, display_ready: false };
-      return json(res, 200, { ...status, can_approve: roles.has(email, 'approver'), generation: call.generation });
+      return json(res, 200, { ...status, can_approve: roles.has(email, 'approver') });
     }
     const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke)$/.exec(url);
     if (pairing) {
@@ -506,7 +523,10 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }
     }
     if (allowed && call && req.method === 'GET' && url === '/api/call/status') {
-      return json(res, 200, { running: call.running, starting: slot.starting, generation: call.generation, project: call.project });
+      if (project === null) return json(res, 200, { running: call.running, starting: slot.starting });
+      const running = call.running && call.project?.id === project;
+      return json(res, 200, { running, starting: slot.starting && !call.running, busy: call.running && !running,
+        ...(running && { generation: call.generation }) });
     }
     if (call && url === '/api/call') {
       if (req.method === 'POST') {
@@ -552,6 +572,11 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
       }
     }
     if (call && req.method === 'GET' && url === '/api/call/events') {
+      const generation = allowed && query.get('generation');
+      if (allowed && generation !== null && (!project || query.getAll('generation').length !== 1 ||
+          !/^[1-9][0-9]*$/.test(generation) || !Number.isSafeInteger(Number(generation)))) {
+        return json(res, 400, { error: 'bad-request' });
+      }
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
       res.write(': open\n\n');
       const write = (event) => {
@@ -565,11 +590,14 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
         res.write(`data: ${JSON.stringify(event)}\n\n`);
       };
       // #52: a project's stream carries only that project's running call, and closes when it ends
-      if (allowed && (!call.running || call.project?.id !== query.get('project'))) {
-        write(call.running ? { type: 'busy', project: call.project } : { type: 'idle' });
-        return res.end();
+      if (allowed) {
+        const type = !call.running ? (slot.starting ? 'starting' : 'idle')
+          : !project || call.project?.id !== project ? 'busy'
+          : generation !== null && Number(generation) !== call.generation ? 'stale-generation' : null;
+        if (type) { write({ type }); return res.end(); }
       }
       for (const event of call.current()) write(event);
+      if (generation) write({ type: 'replay-complete' });
       let timer = null;
       const off = call.subscribe((event) => {
         write(event);
@@ -792,7 +820,7 @@ async function composeLookups({ scope, key, redactor, token, tokens = {}, jiraTo
   return { lookups, lookupsFor, endpoint, lookupUrl, project: { repositoryId: scope.source.repository_id, github: binding } };
 }
 
-// #27: the agents' read-only MCP listener, over its own bounded source (views share their parent's client, so never the page's).
+// #27: the agents' MCP listener, over its own bounded source (views share their parent's client, so never the page's).
 async function composeAgents({ scope, agents, key, redactor, call, slot, actions, shares, investigations, record, commit, port = 8090,
   createSource = require('@rfactory/core/src/sources/cfactory.js').createCfactorySource }) {
   if (!agents?.length) return null;
@@ -808,9 +836,14 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 
 async function composeStandalone({ scope, token, env, createSource }) {
   if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
-  if (scope.source?.kind === 'gitlab') {
+  if (['gitlab', 'local-git'].includes(scope.source?.kind)) {
     if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
         scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
+    if (scope.source.kind === 'local-git') {
+      if (scope.elevated_builds_enabled || scope.test_watch_enabled) throw new Error('unsupported-scope');
+      createSource ??= require('@rfactory/core/src/sources/local-git.js').createLocalGitSource;
+      return createSource({ scope });
+    }
     if (!token) throw new Error('gitlab-token-missing');
     createSource ??= require('@rfactory/core/src/sources/gitlab.js').createGitlabSource;
     return createSource({ scope, token });
@@ -839,7 +872,7 @@ async function main() {
   const kind = scope.source.kind;
   if (kind === 'gitlab') refuseGitlabEnv(process.env);
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
-  if (['jira', 'gitlab', 'github'].includes(kind)) {
+  if (['jira', 'gitlab', 'github', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
     return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');

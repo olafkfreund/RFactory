@@ -20,12 +20,18 @@ const bounded = (value, min, max) => typeof value === 'string' && value.length >
 const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
   value.every((item) => bounded(item, 1, 500) && item.trim().length > 0);
 
-function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
-  const refuse = () => ({ ok: false, reason: 'I can\'t do that.' });
-  if (!plain(proposal) || Object.keys(proposal).some((key) => !['action', 'args'].includes(key)) ||
-      !ACTIONS.has(proposal.action) || !plain(proposal.args)) return refuse();
+function hasAllowedFields(proposal, repositories) {
+  if (!plain(proposal) || Object.keys(proposal).some(key => !['action', 'args'].includes(key)) ||
+      !ACTIONS.has(proposal.action) || !plain(proposal.args)) return false;
   const { action, args } = proposal;
-  if (Object.keys(args).some((key) => !FIELDS[action].includes(key) && !(repositories && action === 'create_card' && key === 'repository_id'))) return refuse();
+  return Object.keys(args).every(key => FIELDS[action].includes(key) ||
+    (repositories && action === 'create_card' && key === 'repository_id'));
+}
+
+function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
+  const refuse = () => ({ ok: false, reason: "I can't do that." });
+  if (!hasAllowedFields(proposal, repositories)) return refuse();
+  const { action, args } = proposal;
   if (action === 'create_card') {
     if (repositories && !repositories.length) return refuse();
     if (repositories && Object.hasOwn(args, 'repository_id') && !repositories.some((repo) => repo.id === args.repository_id)) return refuse();
@@ -94,4 +100,4 @@ function investigationApprovalText(payload) {
   return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}: ${payload.request.replace(/\.+$/, '')}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns${payload.show_log ? '; show the log in the call' : ''}.`;
 }
 
-module.exports = { validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText };
+module.exports = { hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText };

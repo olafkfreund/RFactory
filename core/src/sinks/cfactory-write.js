@@ -88,20 +88,23 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
-    async apply(action, args, before, checkBeforeSend) {
+    async apply(action, args, before, checkBeforeSend, checkBinding) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
       let timer;
       let expired = false;
+      const deadline = Date.now() + timeoutMs;
       let sent = false;
       let reply;
       try {
         reply = await Promise.race([
-          getClient().then((c) => {
+          getClient().then(async (c) => {
             if (expired) return undefined;
+            if (checkBinding && (!await checkBinding() || Date.now() >= deadline)) return { outcome: 'refused' };
             if (checkBeforeSend) {
               const grant = checkBeforeSend();
               if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
             }
+            if (checkBinding && (expired || Date.now() >= deadline)) return { outcome: 'refused' };
             sent = true;
             return c.callTool({ name: TOOLS[action], arguments: args });
           }),
@@ -109,7 +112,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         ]);
       } catch {
         reset();
-        return { outcome: sent ? 'uncertain' : 'failed', detail: sent ? 'The result could not be confirmed.' : 'Nothing was sent.', card: null };
+        return { outcome: sent ? 'uncertain' : checkBinding ? 'refused' : 'failed', detail: sent ? 'The result could not be confirmed.' : 'Nothing was sent.', card: null };
       } finally {
         clearTimeout(timer);
       }

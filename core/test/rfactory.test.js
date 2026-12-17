@@ -131,6 +131,7 @@ async function app(t, { scoped = true, calls = true } = {}) {
       }
       return json(res, world.configStatus, { error: TOKEN });
     }
+    if (req.url.startsWith('/api/call/status?') && world.statusReply) return json(res, ...world.statusReply);
     if (req.method === 'DELETE' && world.stale) world.generation++;
     const upstream = http.request(backend + req.url, {
       method: req.method,
@@ -230,7 +231,7 @@ test('project reads use id first, then the canonical slug and the requested proj
   const get = async (args, env) => JSON.parse((await run([...args, '--json'], 0, env)).stdout);
   assert.deepEqual(await get(['status']), {
     commit: 'abc123', projects: true, listen: 'auto', sttConfigured: true,
-    call: { running: false, starting: false, generation: 10, project: null },
+    call: { running: false, starting: false },
   });
   assert.deepEqual((await get(['projects'])).projects[0], {
     id: PROJECT, slug: 'alpha', name: 'Alpha', repositories: [{ id: 1, path: 'owner/alpha' }],
@@ -299,7 +300,7 @@ test('leave with the running project ID works during a catalog outage', async (t
   const before = world.requests.length;
   await run(['leave', '--project', PROJECT]);
   assert.deepEqual(world.requests.slice(before).map(({ method, path }) => [method, path]),
-    [['GET', '/api/config'], ['GET', '/api/call/status'], ['DELETE', '/api/call']]);
+    [['GET', '/api/config'], ['GET', '/api/call/status?project=' + PROJECT], ['DELETE', '/api/call']]);
   assert.deepEqual(world.stops, ['requested']);
 });
 
@@ -309,8 +310,12 @@ test('heard projects allowlisted event fields in both outputs, including nested 
   const heard = ['heard', '--project', PROJECT];
   assert.equal(JSON.parse((await run([...heard, '--json'])).stdout).type, 'idle');
   world.project = { id: OTHER, name: 'Beta', internal: 'private-marker' };
-  assert.deepEqual(JSON.parse((await run([...heard, '--json'])).stdout), { type: 'busy', project: { id: OTHER, name: 'Beta' } });
+  assert.deepEqual(JSON.parse((await run([...heard, '--json'])).stdout), { type: 'busy' });
   world.project = { id: PROJECT, name: 'Alpha' };
+  for (const type of ['starting', 'busy']) {
+    world.events = [{ type, project: { id: OTHER }, generation: 99 }];
+    assert.deepEqual(JSON.parse((await run([...heard, '--json'])).stdout), { type });
+  }
   const clip = { secret: 'private-marker' };
   const rawText = 'A\x00\x1b[31mB\x1b[0m\nC\tD\x9d0;hide-osc\x9c\x1b]8;;hide-link\x1b\\E';
   world.events = [
@@ -510,4 +515,37 @@ test('clean web consumer install links the rfactory executable', async (t) => {
   await exec('npm', ['ci', '--omit=dev', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd });
   const { stdout } = await exec(join(cwd, 'node_modules/.bin/rfactory'), ['--help']);
   assert.match(stdout, /^Usage: rfactory <command>/);
+});
+
+test('leave refuses a foreign legacy generation and preserves authentication failures', async t => {
+  const { run, signedIn, world } = await app(t);
+  await signedIn();
+  for (const [reply, exit] of [
+    [[200, { running: true, generation: 7, project: { id: OTHER } }], 4],
+    [[200, { running: true, starting: false, busy: false, generation: 0 }], 1],
+    [[403, { error: 'forbidden' }], 3],
+    [[401, {}], 3],
+  ]) {
+    const before = world.requests.length;
+    world.statusReply = reply;
+    await run(['leave', '--project', PROJECT], exit);
+    assert.deepEqual(world.requests.slice(before).map(r => r.path), ['/api/config', '/api/call/status?project=' + PROJECT]);
+  }
+});
+
+test('leave requires scoped slot flags or an explicitly matching legacy identity', async t => {
+  const { run, signedIn, world } = await app(t);
+  await signedIn();
+  world.project = { id: PROJECT, name: 'Alpha' };
+  const generation = world.generation;
+  const base = { running: true, starting: false, generation };
+  for (const status of [base, { running: true, busy: false, generation }, { ...base, busy: true },
+    { ...base, starting: true, busy: false }, { ...base, busy: false, project: { id: OTHER } }]) {
+    world.statusReply = [200, status];
+    await run(['leave', '--project', PROJECT], 4);
+    assert.equal(world.requests.some(r => r.method === 'DELETE'), false);
+  }
+  world.statusReply = [200, { ...base, project: { id: PROJECT } }];
+  await run(['leave', '--project', PROJECT]);
+  assert.deepEqual(world.stops, ['requested']);
 });

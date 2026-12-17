@@ -32,7 +32,8 @@ test('piper: raw flag, no output file, text on stdin only, WAV header with the v
   const calls = []; const voicePath = voiceFixture(t, 16000);
   const tts = createTts({ voicePath, spawn: fakeSpawn(calls) });
   assert.equal(tts.voice, 'piper:en_US-test-medium');
-  const wav = await tts.say('FCT-1 is done.\nReally.');
+  const { wav, voice } = await tts.say('FCT-1 is done.\nReally.');
+  assert.equal(voice, 'piper:en_US-test-medium');
   assert.deepEqual(calls[0].args, ['-m', voicePath, '-c', `${voicePath}.json`, '--output-raw']);
   assert.ok(!calls[0].args.some((a) => /output-file|output_file|-f$|\.wav/.test(a)));
   assert.ok(!calls[0].args.join(' ').includes('FCT-1'));
@@ -53,7 +54,7 @@ test('fallback to espeak-ng when the voice is missing', async () => {
   assert.deepEqual(calls[0].args, ['--stdout']);
   assert.equal(calls[0].bin, 'espeak-ng');
   assert.equal(calls[0].stdin, 'hello\n');
-  assert.equal(out.toString(), 'RIFFwav');
+  assert.deepEqual(out, { wav: Buffer.from('RIFFwav'), voice: 'espeak-ng' });
 });
 
 test('missing Piper on PATH falls back for the rest of the call and reports espeak-ng', async (t) => {
@@ -71,9 +72,9 @@ test('missing Piper on PATH falls back for the rest of the call and reports espe
   };
   const tts = createTts({ piperBin: 'piper-not-on-path', voicePath: voiceFixture(t), spawn });
   assert.match(tts.voice, /^piper:/);
-  assert.equal((await tts.say('first')).toString(), 'RIFFwav');
+  assert.deepEqual(await tts.say('first'), { wav: Buffer.from('RIFFwav'), voice: 'espeak-ng' });
   assert.equal(tts.voice, 'espeak-ng');
-  assert.equal((await tts.say('second')).toString(), 'RIFFwav');
+  assert.deepEqual(await tts.say('second'), { wav: Buffer.from('RIFFwav'), voice: 'espeak-ng' });
   assert.deepEqual(calls.map((c) => c.bin), ['piper-not-on-path', 'espeak-ng', 'espeak-ng']);
 });
 
@@ -97,7 +98,7 @@ test('Piper first sentence non-zero exit falls back and reports espeak-ng', asyn
   const espeak = fakeSpawn(calls, { pcm: Buffer.from('RIFFwav') });
   const tts = createTts({ voicePath: voiceFixture(t), spawn: (bin, args, opts) =>
     bin === 'piper' ? piper(bin, args, opts) : espeak(bin, args, opts) });
-  assert.equal((await tts.say('hi')).toString(), 'RIFFwav');
+  assert.deepEqual(await tts.say('hi'), { wav: Buffer.from('RIFFwav'), voice: 'espeak-ng' });
   assert.equal(tts.voice, 'espeak-ng');
   assert.deepEqual(calls.map((c) => c.bin), ['piper', 'espeak-ng']);
 });

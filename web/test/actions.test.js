@@ -22,7 +22,7 @@ function setup(options = {}) {
   const brain = { propose: options.propose || (async () => ({ action: 'move_card', args: { card_key: 'FCT-9', status: 'ready' } })) };
   const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
-    grants: options.grants, scope: { elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
+    grants: options.grants, scope: { agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
@@ -552,6 +552,20 @@ async function elevationFixture(action, options = {}) {
     request: () => f.manager.request('work', 'Caller') };
 }
 
+function deferredWriter(t) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'writer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
+  const connecting = deferred(), connected = deferred();
+  const writer = createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]),
+    connectClient() { connecting.resolve(); return connected.promise; } });
+  return { writer, connecting, connected };
+}
+
 for (const action of ['code_card', 'run_card']) {
   test(action + ' refuses missing, insufficient and mismatched grants before card lookup', async () => {
     for (const mode of ['null', 'absent', 'read', 'tests', 'sessionId', 'linkHash', 'projectId', 'offline']) {
@@ -621,16 +635,7 @@ for (const action of ['code_card', 'run_card']) {
   }
 
   test(action + ' checks the exact grant after connecting and before callTool', async (t) => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
-    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'writer-'));
-    t.after(() => fs.rmSync(dir, { recursive: true }));
-    const writeKeyFile = path.join(dir, 'key');
-    fs.writeFileSync(writeKeyFile, KEY, { mode: 0o600 });
-    const connecting = deferred(), connected = deferred();
-    const writer = createCfactoryWriter({ writeKeyFile, redactor: makeRedactor([]),
-      connectClient() { connecting.resolve(); return connected.promise; } });
+    const { writer, connecting, connected } = deferredWriter(t);
     const f = await elevationFixture(action, { writer });
     const grant = await f.grant();
     const approval = approve(f, await proposal(f));
@@ -656,14 +661,303 @@ for (const action of ['code_card', 'run_card']) {
   });
 }
 
-test('switch off leaves build payloads unchanged, and elevation leaves planning, testing and edits ungated', async () => {
-  for (const [action, args] of Object.entries({ code_card: {}, run_card: {}, plan_card: {}, test_card: {},
-    create_card: { title: 'New' }, update_card: { title: 'Updated' }, move_card: { status: 'ready' }, reprioritise_card: { priority: 1 } })) {
-    const f = await elevationFixture(action, { elevated: !['code_card', 'run_card'].includes(action), grants: null,
-      propose: async () => ({ action, args: { ...(action !== 'create_card' && { card_key: 'FCT-9' }), ...args } }) });
+function editFixture(action, args, options = {}) {
+  return elevationFixture(action, { ...options, propose: async () => ({
+    action, args: { ...(action !== 'create_card' && { card_key: 'FCT-9' }), ...args },
+  }) });
+}
+
+function assertElevationDenial(f, result) {
+  assert.deepEqual([result.status, result.text], [403, elevationDetail]);
+  assert.deepEqual(f.manager.list().pending, []);
+  assert.equal(f.calls.length, 0);
+}
+
+test('build-dispatching card edit denies an untiered backlog card’s tier write at proposal', async () => {
+  const f = await editFixture('update_card', { tier: 'low' });
+  f.card.tier = null;
+  assertElevationDenial(f, await f.request());
+});
+
+for (const [action, args, status] of [['move_card', { status: 'ready' }, 'blocked'], ['update_card', { title: 'Edit' }, 'ready']]) {
+  test('build-dispatching card edit denies resumed hard-tier code via ' + action, async () => {
+    const f = await editFixture(action, args);
+    Object.assign(f.card, { tier: 'hard', status, stage_runs: { plan: { status: 'failed' }, code: { status: 'queued' } } });
+    assertElevationDenial(f, await f.request());
+  });
+}
+
+for (const [plan, action, args] of [
+  [{ status: 'stopped', stop_relay_at: '2020-01-01T00:00:00Z' }, 'update_card', { title: 'Edit' }],
+  [{ status: 'queued' }, 'reprioritise_card', { priority: 1 }],
+]) {
+  test('hard-tier queued code requires elevation when the plan is ' + plan.status, async () => {
+    const f = await editFixture(action, args);
+    Object.assign(f.card, { tier: 'hard', status: 'ready', stage_runs: { plan, code: { status: 'queued' } } });
+    assertElevationDenial(f, await f.request());
+  });
+}
+
+for (const status of ['stopping', 'stopped', 'failed']) {
+  test('hard-tier queued code leaves one planning slot when the test stage is ' + status, async () => {
+    const f = await editFixture('update_card', { title: 'Edit' }, { elevated: false });
+    Object.assign(f.card, { tier: 'hard', status: 'ready', stage_runs: {
+      plan: { status: 'failed' }, code: { status: 'queued' }, test: { status },
+    } });
+    for (let slot = 0; slot < 10; slot++) {
+      const item = await proposal(f);
+      assert.deepEqual(item.effects.stages, ['plan']);
+      assert.doesNotMatch(item.effects.text, /build/i);
+      assert.equal((await approve(f, item)).status, 200);
+    }
+    assert.match((await approve(f, await proposal(f))).text, /work limit/);
+    assert.equal(f.calls.length, 10);
+  });
+}
+
+for (const phase of ['proposal', 'approval', 'connection']) {
+  const modes = phase === 'connection' ? ['revoked', 'expired', 'replacement', 'active'] : ['revoked', 'expired'];
+  for (const mode of modes) {
+    test('build-dispatching card edit with grant ' + mode + ' at ' + phase, async (t) => {
+      const { writer, connecting, connected } = deferredWriter(t);
+      const f = await editFixture('update_card', { title: 'Edit' }, { writer });
+      f.card.status = 'ready';
+      const grant = await f.grant();
+      const callTool = t.mock.fn(async () => ({ content: [{ text: JSON.stringify(f.card) }] }));
+      if (phase !== 'connection') connected.resolve({ callTool });
+      const item = phase === 'proposal' ? null : await proposal(f);
+      assert.equal(callTool.mock.callCount(), 0);
+      let approval;
+      if (phase === 'connection') {
+        approval = approve(f, item);
+        await connecting.promise;
+      }
+      if (mode === 'expired') f.expire();
+      if (mode === 'revoked' || mode === 'replacement') await f.grants.revoke(owner, { grantId: grant.grant_id });
+      if (mode === 'replacement') await f.grant();
+      if (phase === 'connection') connected.resolve({ callTool });
+      const result = await (approval || (item ? approve(f, item) : f.request()));
+      assert.equal(callTool.mock.callCount(), mode === 'active' ? 1 : 0);
+      if (mode === 'active') {
+        assert.equal(result.status, 200);
+        assert.equal(item.grant_id, grant.grant_id);
+        const { hash, ...payload } = item;
+        assert.equal(hashPayload(payload), hash);
+      } else {
+        assertElevationDenial(f, result);
+      }
+    });
+  }
+}
+
+test('build-dispatching card edit detected by fresh effects despite matching timestamp', async () => {
+  const f = await editFixture('update_card', { title: 'Edit' });
+  f.card.status = 'ready';
+  f.card.stage_runs.code = { status: 'done' };
+  const item = await proposal(f);
+  delete f.card.stage_runs.code;
+  const result = await approve(f, item);
+  assert.equal(result.status, 409);
+  assert.equal(f.entries.at(-1).state, 'refused');
+  assert.equal(f.calls.length, 0);
+});
+
+test('ordinary approval covers planning-only metadata, stopping code and writes with elevation off', async () => {
+  for (const [action, args, elevated, tier, code] of [
+    ['code_card', {}, false], ['run_card', {}, false], ['plan_card', {}, true], ['test_card', {}, true],
+    ['create_card', { title: 'New' }, false], ['move_card', { status: 'ready' }, false],
+    ['update_card', { title: 'Edit' }, true, 'hard'], ['reprioritise_card', { priority: 1 }, true, 'low', 'stopping'],
+  ]) {
+    const f = await editFixture(action, args, { elevated, grants: null });
+    if (tier) Object.assign(f.card, { tier, status: 'ready' });
+    if (code) f.card.stage_runs.code = { status: code };
     const item = await proposal(f);
     assert.equal(Object.hasOwn(item, 'grant_id'), false);
     assert.equal((await approve(f, item)).status, 200);
     assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0][3], undefined);
   }
 });
+
+test('approved note rebinds after writer connection and checks access again after the read', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'agreed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(dir + '/key', KEY, { mode: 0o600 });
+  for (const change of ['path', 'removed', 'access', 'deadline']) {
+    const connection = deferred(), connecting = deferred(), reading = deferred(), release = deferred();
+    let fresh = { ...binding, writable: true }, access = true, sends = 0, reads = 0;
+    const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({
+      writeKeyFile: dir + '/key', redactor: makeRedactor([]), timeoutMs: change === 'deadline' ? 30 : 1000,
+      connectClient: () => { connecting.resolve(); return connection.promise; },
+    });
+    const f = setup({ agreed: true, writer, rebind: async () => {
+      if (++reads > 1) { reading.resolve(); await release.promise; }
+      return fresh;
+    } });
+    await f.manager.recover();
+    const result = await f.manager.submitAgreedCard({ kind: 'action', id: 'note', text: 'Exact title' }, 'owner@example.com', {
+      projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 20000,
+      current: () => access,
+    });
+    assert.equal(result.status, 202);
+    await f.manager.startCall(1); await f.manager.endCall();
+    const approval = approve(f, result.action);
+    await connecting.promise;
+    assert.equal(reads, 1);
+    if (change === 'path') fresh = { ...fresh, repositories: [{ id: 1, path: 'changed/path' }] };
+    if (change === 'removed') fresh = { ...fresh, repositories: [] };
+    connection.resolve({ callTool: () => { sends++; } });
+    await reading.promise;
+    if (change === 'access') access = false;
+    if (change !== 'deadline') release.resolve();
+    assert.equal((await approval).status, 409);
+    release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sends, 0);
+    assert.equal(f.entries.at(-1).state, 'refused');
+  }
+});
+
+test('ordinary and agreed actions have independent caps and an audit error refuses before dispatch', async () => {
+  const f = setup({ agreed: true, rebind: async () => ({ ...binding, writable: true }),
+    append: async row => { if (row.state === 'executing') throw new Error('audit unavailable'); } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const stage = () => f.manager.submitAgreedCard({ id: 'note', kind: 'action', text: 'Add test' }, 'owner@example.com', {
+    projectId: binding.projectId, setId: 'set', sourceHash: 'b'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+  });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await stage()).status, 202);
+    await proposal(f);
+  }
+  assert.equal((await stage()).status, 409);
+  assert.equal((await f.manager.request('move FCT-9', 'Someone')).status, 409);
+  await f.manager.endCall();
+  const remaining = f.manager.list().pending;
+  assert.equal(remaining.length, 5);
+  const [first] = remaining;
+  assert.equal(Date.parse(first.expires_at), f.clock.now() + 60000);
+  assert.equal((await approve(f, first)).status, 500);
+  assert.equal(f.entries.at(-1).state, 'refused');
+  assert.equal(f.calls.length, 0);
+  f.clock.t += 60000;
+  assert.equal((await approve(f, remaining[1])).status, 409);
+  assert.equal(f.calls.length, 0);
+});
+
+test('only the newest 100 approved-note results survive recovery and call rotation', async () => {
+  const unfinished = Array.from({ length: 101 }, (_, i) => ({
+    id: 'note-' + i, origin: 'approved_note', meeting_id: null, state: 'executing',
+  }));
+  const f = setup({ unfinished, agreed: true, rebind: async () => ({ ...binding, writable: true }) });
+  await f.manager.recover();
+  const expected = unfinished.slice(1).map(item => item.id);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  await f.manager.startCall(1);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), expected);
+  assert.equal(f.entries.length, 101);
+  const { action } = await f.manager.submitAgreedCard({ id: 'fresh', kind: 'action', text: 'Fresh title' }, 'owner@example.com', {
+    projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+  });
+  assert.equal((await f.manager.reject(action.id, 'owner@example.com', action.hash)).status, 200);
+  assert.deepEqual(f.manager.list().pending, []);
+  const rejected = f.entries.at(-1);
+  assert.deepEqual([rejected.id, rejected.origin, rejected.state, rejected.rejected_by],
+    [action.id, 'approved_note', 'rejected', 'owner@example.com']);
+  assert.equal(f.manager.list().history.at(-1).state, 'rejected');
+  assert.equal((await approve(f, action)).status, 409);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.manager.list().history.map(item => item.id), [...expected.slice(1), action.id]);
+});
+
+for (const state of ['rejected', 'expired']) {
+  test('an agreed note can be proposed again when journaling ' + state + ' fails', async () => {
+    const owner = 'owner@example.com';
+    let failures = 0;
+    const f = setup({ agreed: true, rebind: async () => ({ ...binding, writable: true }),
+      append: async row => {
+        if (row.state === state && !failures) { failures++; throw new Error('journal unavailable'); }
+      } });
+    await f.manager.recover();
+    let expire;
+    f.clock.setTimeout = fn => { expire = fn; return { unref() {} }; };
+    f.clock.clearTimeout = () => {};
+    const notes = require('../notes.js').createNotesManager({ actions: f.manager, record: f.record, redactor: makeRedactor([]),
+      roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: owner, RFACTORY_APPROVERS: owner }),
+      clock: { now: () => f.clock.now(), setTimeout, clearTimeout } });
+    const projectId = binding.projectId;
+    notes.startCall(1, { project: { id: projectId, repositories: binding.repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Check logs' }, { generation: 1 });
+    notes.endCall();
+    const list = () => notes.list(owner, projectId).sets[0];
+    const set = list();
+    assert.equal((await notes.approve(set.id, owner, set.hash, projectId)).status, 200);
+    const propose = () => notes.propose(set.id, set.notes[0].id, owner, { what: 'agreed_card' }, projectId);
+    assert.equal((await propose()).status, 202);
+    const [first] = f.manager.list().pending;
+    if (state === 'rejected') {
+      assert.equal((await f.manager.reject(first.id, owner, first.hash)).status, 200);
+    } else {
+      f.clock.t = Date.parse(first.expires_at);
+      expire();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(failures, 1);
+    assert.equal(list().proposals[0].state, state);
+    assert.equal(list().notes[0].can_propose_agreed_card, true);
+    assert.equal((await approve(f, first)).status, 409);
+    assert.equal((await propose()).status, 202);
+    const [next] = f.manager.list().pending;
+    assert.notEqual(next.id, first.id);
+    assert.equal(f.entries.at(-1).id, next.id);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test('agent proposals use the frozen project and repository view for create and existing cards', async () => {
+  const f = setup();
+  let live = false, views = 0, snapshots = 0;
+  const view = { snapshot() { snapshots++; return { items: [{ id: 'FCT-9' }] }; },
+    getCard: async () => ({ inRepository: true, card: f.card, repositoryId: 7 }) };
+  const propose = (proposal, id = binding.projectId) => f.manager.submitAgent('writer', id, 1, proposal, frozen => {
+    assert.equal(frozen, binding); views++; return view;
+  });
+  await f.manager.startCall(1, { binding, grantCtx: { isLive: () => live } });
+  assert.equal((await propose(create)).status, 409);
+  live = true;
+  assert.equal((await propose(create, 'other-project-same-repositories')).status, 409);
+  assert.equal(views, 0);
+  assert.equal((await propose(create)).status, 400);
+  for (const repository_id of [7, 2]) {
+    const response = await propose({ action: 'create_card', args: { title: 'Create', repository_id } });
+    assert.equal(response.status, repository_id === 2 ? 202 : 400);
+  }
+  assert.equal((await propose({ action: 'plan_card', args: { card_key: '../bad' } })).status, 400);
+  assert.equal(snapshots, 0);
+  for (const card_key of ['missing', 'FCT-9']) {
+    assert.equal((await propose({ action: 'plan_card', args: { card_key } })).status, 400);
+  }
+  assert.equal(f.entries.length, 1);
+});
+
+for (const phase of ['snapshot', 'getCard', 'append']) {
+  test('call replacement during agent ' + phase + ' prevents publication', async () => {
+    const entered = deferred(), release = deferred();
+    async function hold(at) { if (at === phase) { entered.resolve(); await release.promise; } }
+    const f = setup({ append: async row => { if (row.state === 'proposed') await hold('append'); } });
+    const view = { async snapshot() { await hold('snapshot'); return { items: [{ id: 'FCT-9' }] }; },
+      async getCard() { await hold('getCard'); return { inRepository: true, repositoryId: 1, card: f.card }; } };
+    const target = { binding, grantCtx: { isLive: () => true } };
+    await f.manager.startCall(1, target);
+    const result = f.manager.submitAgent('writer', binding.projectId, 1, move, () => view);
+    await entered.promise;
+    await f.manager.startCall(2, target);
+    release.resolve();
+    assert.equal((await result).status, 409);
+    assert.deepEqual(f.manager.list(true).pending, []);
+    assert.ok(!f.events.some(event => event.type === 'action-pending'));
+    assert.deepEqual(f.entries.map(row => row.state), phase === 'append' ? ['proposed', 'expired'] : []);
+    assert.deepEqual(f.calls, []);
+  });
+}
