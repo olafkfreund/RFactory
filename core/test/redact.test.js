@@ -501,7 +501,7 @@ test('PEM wrap positions keep only surrounding log text visible', () => {
 // web/shares.js: the lines beyond the last `keep` are evicted, carrying only the PEM state into the retained window
 function evicted(r, lines, keep) {
   const state = r.pemSpans(lines.slice(0, -keep).join('\n'), null, '', true);
-  return r.logSafeWindow(lines.slice(-keep), { pemOpen: state.openLabel, partialMarker: state.partialMarker });
+  return r.logSafeWindow(lines.slice(-keep), { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: state.exact });
 }
 
 test('PEM markers split at any column across the eviction boundary, LF or CRLF', () => {
@@ -775,5 +775,71 @@ test('#132: a spoken request with a credential, also split by line breaks or spa
     };
     const [small, large] = [time(16384), time(65536)];
     assert.ok(large < Math.max(small, 5) * 10 && large < 2000, `${unit}: ${small} ms then ${large} ms`);
+  }
+});
+
+// #128: doubled carriage returns inside a marker split at the eviction
+test('a doubled carriage return before a blank evicted line does not complete a false PEM END', () => {
+  const r = makeRedactor([]);
+  agreesWithWindow(r, ['-----BEGIN KEY-----', '-----EN\r\r', '', 'D KEY-----', 'short payload'], 2);
+});
+
+test('a carried carriage return does not let a 65-character PEM END label fit the limit', () => {
+  const r = makeRedactor([]);
+  const x = 'A '.repeat(31);
+  agreesWithWindow(r, ['-----BEGIN ' + x + 'Y-----', '-----END ' + x + '\r\r', 'Y-----', 'short payload'], 2);
+});
+
+// web/shares.js over several refreshes. Without `exact` this is the eager carry alone, which is what main rendered.
+function evictedInBatches(r, batches, kept, union = true) {
+  let state = { openLabel: null, partialMarker: '' };
+  for (const dropped of batches) state = r.pemSpans(dropped.join('\n'), state.openLabel, state.partialMarker, true, union ? state.exact : undefined);
+  return r.logSafeWindow(kept, { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: union ? state.exact : undefined });
+}
+
+test('a false PEM opener from one eviction does not unmask a payload after the next', () => {
+  const r = makeRedactor([]);
+  const out = evictedInBatches(r, [['-----BEG\r\r', ''], ['IN A-----', '-----EN\r\r', '']],
+    ['D A-----', '-----BEGIN B-----', '-----END A-----', 'short payload']);
+  assert.equal(out[3], '[redacted]');
+});
+
+test('the evicted view never shows a line that the eager carry alone masks (fixed seed)', () => {
+  const r = makeRedactor([]);
+  let seed = 128;
+  const rnd = (n) => { // mulberry32
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const long = 'A '.repeat(31) + 'Y-----';
+  const markers = ['-----BEGIN KEY-----', '-----END KEY-----', '-----BEGIN ' + long, '-----END ' + long];
+  const eols = ['', '\r', '\r\r'];
+  const plain = ['short payload', 'short payload token=abcdef', '', '  ', '\r', 'dummy\r', 'IN X-----END KEY-----', 'f'.repeat(80), 'ab~'.repeat(14)];
+  for (let round = 0; round < 3000; round++) {
+    const lines = [];
+    for (let i = 2 + rnd(5); i > 0; i--) {
+      if (rnd(2)) {
+        const marker = markers[rnd(4)];
+        const at = rnd(marker.length + 1);
+        lines.push(marker.slice(0, at) + eols[rnd(3)]);
+        if (rnd(3) === 0) lines.push(['', ' ', '\r', ' \r'][rnd(4)]);
+        lines.push(marker.slice(at) + eols[rnd(3)]);
+      } else lines.push(plain[rnd(plain.length)]);
+    }
+    const keep = 1 + rnd(lines.length - 1);
+    const batches = [];
+    for (let at = 0; at < lines.length - keep;) {
+      const size = 1 + rnd(3);
+      batches.push(lines.slice(at, Math.min(at + size, lines.length - keep)));
+      at += size;
+    }
+    const kept = lines.slice(-keep);
+    const eager = evictedInBatches(r, batches, kept, false);
+    // every piece still visible in the evicted view is visible in the eager view too
+    evictedInBatches(r, batches, kept).forEach((line, i) => {
+      for (const piece of line.split('[redacted]')) assert.ok(eager[i].includes(piece), JSON.stringify([batches, kept, i]));
+    });
   }
 });
