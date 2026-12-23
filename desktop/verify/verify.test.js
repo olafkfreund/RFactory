@@ -238,6 +238,301 @@ esac
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// Standup forks these local fakes through the same entry points as a live run.
+function standup({ script = path.join(__dirname, 'standup.sh'), busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
+  const verify = path.join(dir, 'desktop', 'verify');
+  fs.mkdirSync(verify, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'bot/node_modules/@vibeconferencing/calls'), { recursive: true });
+  const exe = (name, source) => fs.writeFileSync(path.join(dir, name), source, { mode: 0o755 });
+  for (const name of ['lib.sh', 'standup.js', 'origin.js']) {
+    fs.symlinkSync(path.join(__dirname, name), path.join(verify, name));
+  }
+  const target = path.join(verify, 'standup.sh');
+  if (fs.existsSync(script)) fs.copyFileSync(script, target);
+  exe('chrome', '#!/bin/sh\n');
+  const log = path.join(dir, 'calls');
+  exe('curl', `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const val = key => args[args.indexOf(key) + 1];
+const url = new URL(args.find(arg => arg.startsWith('http://')));
+const method = val('-X');
+const route = url.pathname;
+const marker = '${dir}/running';
+fs.readFileSync(0);
+fs.appendFileSync('${log}', [method, url.pathname + url.search, args.includes('--data') ? val('--data') : ''].join(' ') + '\\n');
+let reply = { ok: true };
+if (method === 'GET') {
+  const remainingPolls = marker + '-leave-polls';
+  if (fs.existsSync(marker) && fs.existsSync(remainingPolls)) {
+    const polls = Number(fs.readFileSync(remainingPolls, 'utf8'));
+    if (polls === 0) fs.rmSync(marker);
+    else fs.writeFileSync(remainingPolls, String(polls - 1));
+  }
+  const running = fs.existsSync(marker) || ${busy};
+  reply = { running, starting: false, busy: false, ...(running && { generation: 7 }) };
+}
+if (method === 'POST' && route === '/api/call') {
+  fs.writeFileSync(marker, '');
+  if ('${interrupt}' === 'start') process.kill(Number(process.env.STANDUP_TEST_PID), 'SIGTERM');
+}
+if (method === 'POST' && route.endsWith('/discard')) reply = { text: 'Discarded.' };
+if (method === 'DELETE') fs.rmSync(marker, { force: true });
+fs.writeFileSync(val('-o'), JSON.stringify(reply));
+console.log(200);
+`);
+  exe('docker', `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if ('${audio}' === 'image') {
+  console.error('earlier diagnostic');
+  console.error('model\\x1b missing ' + 'e'.repeat(210));
+  process.exit(1);
+}
+if ('${audio}' === 'wav') process.exit(0);
+if (!['--rm', '--pull', 'never', '--network', 'none', '--user'].every(arg => args.includes(arg))) process.exit(1);
+const mount = args.find(arg => arg.endsWith(':/work')).slice(0, -6);
+const manifest = fs.readFileSync(mount + '/manifest', 'utf8').trim().split(/\\n/);
+const wave = Buffer.from('524946462600000057415645666d742010000000010001002256000044ac00000200100064617461020000000000', 'hex');
+for (const line of manifest) fs.writeFileSync(mount + '/wavs/' + line.split('\\t')[0] + '.wav', wave);
+`);
+  exe('fake-node', `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const [script, arg, work] = process.argv.slice(2);
+const record = line => fs.appendFileSync('${log}', line + '\\n');
+const marker = '${dir}/running';
+const started = new Date(Date.now() - 10000).toISOString();
+const events = rows => rows.map(row => JSON.stringify({ received_at: started, ...row })).join('\\n') + '\\n';
+if (script.endsWith('/callevents.js')) {
+  record('reader ' + arg + ' ' + work + ' ' + process.pid);
+  console.log(events([{ type: 'state', state: 'in-call' }, { type: 'hearing', state: 'captions' },
+    { type: 'greeting', result: 'done' }]).trimEnd());
+  setInterval(() => { if (!fs.existsSync(marker)) process.exit(0); }, 25);
+} else {
+  const guest = path.basename(work);
+  record('guest ' + guest + ' ' + process.pid + ' ' + work);
+  if (${JSON.stringify(missing)}.includes(guest)) process.exit(1);
+  console.log('in-call');
+  const { turns } = require(path.join(path.dirname(script), 'standup.js'));
+  const spoken = turns(10, 'platform', [guest]);
+  setInterval(() => {
+    if (fs.existsSync(path.join(work, 'end'))) process.exit(0);
+    for (const file of fs.readdirSync(work).filter(file => file.startsWith('ask-'))) {
+      fs.unlinkSync(path.join(work, file));
+      const id = file.slice(4);
+      const turn = spoken.find(turn => turn.id === id);
+      record('turn ' + id + ' ' + guest);
+      if (turn.kind !== 'update') {
+        const rows = [{ type: 'question', kind: turn.kind === 'ask' ? 'question' : turn.kind,
+          speaker: process.env.VERIFY_OBSERVER_NAME, text: turn.text.slice('Hey Factory, '.length) }];
+        if (id === 'p1-ask' && '${wrongAsk}' === 'ambiguous') rows[0].text = 'a different question';
+        if (id === 'p1-ask' && '${wrongAsk}' === 'unexpected') rows.push({ type: 'action-pending' });
+        if (turn.kind === 'ask') rows.push({ type: 'answer', text: 'synthetic' });
+        if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: 7,
+          set: { id: 'synthetic-set', notes: [{ id: 'new', kind: 'action', text: 'update the runbook', owner: 'Dev' }] } });
+        if (turn.kind === 'leave') rows.push({ type: 'log', message: 'stopping: asked' },
+          { type: 'state', state: 'stopped' }, { type: 'ended' });
+        fs.appendFileSync(path.join(path.dirname(work), 'events.jsonl'), events(rows));
+      }
+      if (id === 'leave') {
+        if (${leaveStatusPolls}) fs.writeFileSync(marker + '-leave-polls', String(${leaveStatusPolls}));
+        else fs.rmSync(marker, { force: true });
+      }
+      if (id === 'note' && '${interrupt}' === 'note') process.kill(Number(process.env.STANDUP_TEST_PID), 'SIGTERM');
+      console.log('asked ' + id);
+    }
+  }, 20);
+}
+`);
+  exe('node', `#!/bin/sh
+case "$1" in
+  */callevents.js|*/observer.js) exec "${dir}/fake-node" "$@" ;;
+  *) exec "${process.execPath}" "$@" ;;
+esac
+`);
+  try {
+    const wavDir = path.join(dir, 'audio-cache');
+    const result = fs.existsSync(target) ? spawnSync('bash', [
+      '-c', 'export STANDUP_TEST_PID=$$; exec "$@"', 'standup-test', target, ...args,
+    ], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VERIFY_SERVER_URL: 'http://127.0.0.1:18080',
+        VERIFY_APPROVER_COOKIE: 'dummy-cookie', VERIFY_MEET_LINK: 'dummy-link', VERIFY_PROJECT_ID: 'dummy-project',
+        CHROME_PATH: path.join(dir, 'chrome'), TMPDIR: dir, VERIFY_TTS_IMAGE: 'dummy-image',
+        VERIFY_WAV_DIR: cacheAudio ? wavDir : '', VERIFY_AUDIO_ONLY: '', VERIFY_KEEP: '', VERIFY_LISTEN: 'platform', VERIFY_SETTLE: '0',
+        VERIFY_GUEST_STAGGER: '0', VERIFY_ANSWER_WAIT: '1', VERIFY_TURN_WAIT: '2',
+        VERIFY_JOIN_WAIT: '4', VERIFY_STOP_WAIT: '4', ...env }, encoding: 'utf8', timeout: 25000,
+    }) : spawnSync(target, args);
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+    const wavs = fs.existsSync(wavDir) ? fs.readdirSync(wavDir) : [];
+    return { ...result, log: calls, wavs, workLeft: calls.filter(line => line.startsWith('guest '))
+      .some(line => fs.existsSync(line.split(' ')[3])) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('standup refuses a busy call slot and stops only its own generation', () => {
+  const result = standup({ busy: true, script: process.env.STANDUP_TEST_SCRIPT });
+  assert.ifError(result.error);
+  assert.deepEqual(result.log.filter(line => /^(POST|DELETE) /.test(line)), []);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^FAIL standup-start: .*busy/m);
+});
+
+function assertStandupReaped(result, n) {
+  assert.equal(result.workLeft, false);
+  const guests = result.log.filter(line => line.startsWith('guest '));
+  const readers = result.log.filter(line => line.startsWith('reader '));
+  assert.equal(guests.length, n);
+  assert.equal(readers.length, 1);
+  assert.match(readers[0], /^reader dummy-project 7 /);
+  for (const line of [...guests, ...readers]) {
+    const pid = Number(line.split(' ')[line.startsWith('guest ') ? 2 : 3]);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  }
+}
+
+const standupDiscard = 'POST /api/notes/synthetic-set/discard?project=dummy-project {}';
+const standupDelete = 'DELETE /api/call {"generation":7}';
+
+test('standup audio-only fills its WAV cache without contacting the server', () => {
+  const result = standup({ cacheAudio: true, env: { VERIFY_AUDIO_ONLY: '1',
+    VERIFY_SERVER_URL: '', VERIFY_APPROVER_COOKIE: '', VERIFY_PROJECT_ID: '', VERIFY_MEET_LINK: '', CHROME_PATH: '' } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^PASS standup-audio$/m);
+  assert.ok(result.wavs.includes('p1-ask.wav') && result.wavs.includes('leave.wav'));
+  assert.deepEqual(result.log, []);
+});
+
+test('standup reports only the last synthesis error line with controls removed and length capped', () => {
+  const result = standup({ audio: 'image' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^FAIL standup-setup: audio synthesis failed: model missing e{186}$/m);
+  assert.doesNotMatch(result.stdout + result.stderr, /earlier diagnostic/);
+  assert.deepEqual(result.log, []);
+});
+
+test('standup waits for idle after spoken leave without sending DELETE', () => {
+  const result = standup({ leaveStatusPolls: 2 });
+  assert.ifError(result.error);
+  assert.ok(!result.log.includes(standupDelete), result.stdout + result.log.join('\n'));
+  assert.match(result.stdout, /^PASS standup-leave$/m);
+  assert.equal(result.status, 0);
+});
+
+test('standup plays a five-guest standup, discards notes, and reaps its helpers', () => {
+  const result = standup();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const check of ['start', 'generation', 'stream', 'join', 'hearing', 'greeting', 'leave', 'notes-discard']) {
+    assert.ok(result.stdout.split('\n').includes(`PASS standup-${check}`), check);
+  }
+  assert.match(result.stdout, /^standup-guests 5\/5$/m);
+  assert.ok(result.log.includes(standupDiscard));
+  assert.ok(!result.log.includes(standupDelete));
+  assertStandupReaped(result, 5);
+});
+
+for (const guest of ['p6', 'p1']) {
+  test(`standup continues with five guests when ${guest} does not join`, () => {
+    const result = standup({ args: ['6'], missing: [guest] });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stdout.includes(`FAIL standup-guest-${guest}`));
+    assert.ok(result.stdout.includes(`SKIP standup-${guest}-ask-heard`));
+    for (const turn of ['warmup', 'followup', 'note', 'leave']) {
+      assert.ok(result.log.includes(`turn ${turn} ${guest === 'p1' ? 'p2' : 'p1'}`));
+    }
+    assertStandupReaped(result, 6);
+  });
+}
+
+test('standup scores no turns with four guests, then stops its generation', () => {
+  const result = standup({ args: ['6'], missing: ['p1', 'p6'] });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^SKIP standup-leave$/m);
+  assert.ok(!result.log.some(line => line.startsWith('turn ')));
+  assert.deepEqual(result.log.filter(line => line.startsWith('DELETE ')), [standupDelete]);
+  assertStandupReaped(result, 6);
+});
+
+test('standup reports judge failures without an extra abort line', () => {
+  const result = standup({ args: ['6'], missing: ['p1', 'p6'] });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^FAIL standup-guest-p1:/m);
+  assert.doesNotMatch(result.stdout, /^FAIL standup-aborted:/m);
+});
+
+test('standup interrupt stops its generation before discarding notes and reaping helpers', () => {
+  const result = standup({ interrupt: 'note' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  assert.ok(result.log.indexOf(standupDelete) >= 0 && result.log.indexOf(standupDiscard) > result.log.indexOf(standupDelete));
+  assertStandupReaped(result, 5);
+});
+
+test('standup interrupt after POST warns and never deletes without the generation', () => {
+  const result = standup({ interrupt: 'start' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  assert.match(result.stdout, /check the call page/);
+  assert.ok(result.log.some(line => line.startsWith('POST /api/call ')));
+  assert.ok(!result.log.some(line => line.startsWith('DELETE ')));
+});
+
+test('standup without notes sends no discard', () => {
+  const result = standup({ noNotes: true });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^SKIP standup-notes-discard$/m);
+  assert.ok(!result.log.some(line => line.startsWith('POST /api/notes/')));
+  assertStandupReaped(result, 5);
+});
+
+test('standup skips to spoken leave after an ambiguous turn', () => {
+  const result = standup({ wrongAsk: 'ambiguous' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^FAIL standup-p1-ask-heard: ambiguous$/m);
+  assert.ok(result.log.includes('turn leave p1'));
+  assert.ok(!result.log.includes('turn followup p1'));
+  assert.ok(!result.log.includes(standupDelete));
+  assertStandupReaped(result, 5);
+});
+
+test('standup stops on an unexpected event without speaking leave', () => {
+  const result = standup({ wrongAsk: 'unexpected' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^FAIL standup-unexpected:/m);
+  assert.match(result.stdout, /^SKIP standup-leave$/m);
+  assert.ok(!result.log.includes('turn leave p1'));
+  assert.deepEqual(result.log.filter(line => line.startsWith('DELETE ')), [standupDelete]);
+  assertStandupReaped(result, 5);
+});
+
+test('standup validates the origin, participant count and audio before starting', () => {
+  for (const [options, reason] of [
+    [{ env: { VERIFY_SERVER_URL: 'file:///invalid' } }, /invalid VERIFY_SERVER_URL/],
+    [{ args: ['4'] }, /usage: standup.sh/],
+    [{ env: { VERIFY_TTS_IMAGE: '' } }, /set VERIFY_TTS_IMAGE/],
+    [{ audio: 'image' }, /audio synthesis failed/],
+    [{ audio: 'wav' }, /missing or invalid mono 16-bit WAV/],
+  ]) {
+    const result = standup(options);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, reason);
+    assert.deepEqual(result.log, []);
+  }
+});
+
 test('readiness closes an idle stream and stops each started mode with its generation', () => {
   const r = readiness();
   assert.equal(r.status, 1, r.stderr);
@@ -352,6 +647,43 @@ test('observer skips Chrome when already stopped and exits promptly after closin
     const active = run();
     assert.equal(active.status, 0, String(active.error || active.stderr));
     assert.equal(active.stdout, 'browser launched\nin-call\nbrowser closed\ndone\n');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('observer joins under VERIFY_OBSERVER_NAME and plays an ask whose name has digits and hyphens', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'observer-'));
+  try {
+    const verify = path.join(dir, 'desktop/verify');
+    const guest = path.join(dir, 'desktop/guest/agent');
+    const calls = path.join(dir, 'bot/node_modules/@vibeconferencing/calls');
+    for (const destination of [verify, guest, path.join(calls, 'hosts')]) fs.mkdirSync(destination, { recursive: true });
+    const observer = path.join(verify, 'observer.js');
+    fs.copyFileSync(path.join(__dirname, 'observer.js'), observer);
+    fs.writeFileSync(path.join(guest, 'call.js'), "exports.MEET_GUEST = '';");
+    fs.writeFileSync(path.join(calls, 'hosts/playwright.js'), 'exports.playwrightHost = async () => ({ context: { addInitScript() {} }, async close() {} });');
+    // the fake join, not the observer, prints the name; the guest ends once its ask was played
+    fs.writeFileSync(path.join(calls, 'index.js'), `
+      const fs = require('node:fs');
+      exports.join = async (link, { name }) => {
+        console.log('name ' + name);
+        return { mic: { setMuted() {} }, _inner: { page: { async screenshot() {} } },
+          async speak(wav) { console.log('played ' + wav.length); fs.writeFileSync(${JSON.stringify(path.join(dir, 'end'))}, ''); return { done: Promise.resolve() }; } };
+      };
+    `);
+    const run = (env) => spawnSync(process.execPath, [observer, 'dummy-chrome', dir], {
+      env: { ...process.env, VERIFY_MEET_LINK: 'dummy-link', ...env }, encoding: 'utf8', timeout: 5000,
+    });
+    fs.writeFileSync(path.join(dir, 'p1-update.wav'), 'abc');
+    fs.writeFileSync(path.join(dir, 'ask-p1-update'), '');
+    const named = run({ VERIFY_OBSERVER_NAME: 'Ana' });
+    assert.equal(named.status, 0, String(named.error || named.stderr));
+    assert.match(named.stdout, /^name Ana\nin-call\nasking p1-update\nplayed 3\n/); // 'asked' races the end file
+    assert.doesNotMatch(named.stdout.replace(/^name Ana\n/, ''), /Ana/);
+    assert.ok(!fs.existsSync(path.join(dir, 'ask-p1-update')));
+    fs.unlinkSync(path.join(dir, 'end'));
+    fs.writeFileSync(path.join(dir, 'ask-p1-update'), '');
+    const unnamed = run({ VERIFY_OBSERVER_NAME: '' });
+    assert.match(unnamed.stdout, /^name readiness check\n/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

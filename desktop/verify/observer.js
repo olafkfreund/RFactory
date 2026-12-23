@@ -1,6 +1,6 @@
 'use strict';
 // One guest for the readiness check: ask-<name> plays <name>.wav, and end stops the guest.
-//   node observer.js <chrome_path> <dir>    env: VERIFY_MEET_LINK
+//   node observer.js <chrome_path> <dir>    env: VERIFY_MEET_LINK, optional VERIFY_OBSERVER_NAME (the display name)
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -40,7 +40,7 @@ if (fs.existsSync(path.join(dir, 'end'))) stop();
     if (controller.signal.aborted) return;
     await host.context.addInitScript(MEET_GUEST);
     if (controller.signal.aborted) return;
-    const call = await join(process.env.VERIFY_MEET_LINK, { name: 'readiness check', host, timeoutMs: 300000, signal: controller.signal });
+    const call = await join(process.env.VERIFY_MEET_LINK, { name: process.env.VERIFY_OBSERVER_NAME || 'readiness check', host, timeoutMs: 300000, signal: controller.signal });
     if (controller.signal.aborted) return;
     try { await call.mic.setMuted(false); }
     catch { if (!controller.signal.aborted) { console.log('unmute failed'); process.exitCode = 1; } return; }
@@ -58,7 +58,7 @@ if (fs.existsSync(path.join(dir, 'end'))) stop();
     while (!controller.signal.aborted) {
       for (const file of fs.readdirSync(dir)) {
         if (controller.signal.aborted) break;
-        const match = /^ask-([a-z]+)$/.exec(file);
+        const match = /^ask-([a-z0-9-]+)$/.exec(file);
         if (!match) continue;
         const name = match[1];
         fs.unlinkSync(path.join(dir, file));

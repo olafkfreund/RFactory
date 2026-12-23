@@ -193,9 +193,27 @@ Revert the commit. The change adds verify tooling only; `observer.js` keeps its 
 
 ## Deviations
 
-None yet.
+1. Step 2 (manager, on Codex's questions before coding): three points the Decisions left open are settled as follows.
+   - **Note baseline.** `turnState` also takes `notesBefore`, the note ids in the newest `notes` event before the turn's cursor. The CLI `state` and `judge` read the whole events file and derive it; the run log is unchanged.
+   - **Startup checks.** `start`, `generation`, `stream`, `join`, `hearing` and `greeting` are printed live by `standup.sh` with `lib.sh` `pass` and `fail`, as `readiness.sh` does. The judge prints everything from `guests` on.
+   - **Which rule wins.** A `question` event of kind `question`, `standup` or `next` where none or another was expected (during an update, a wrong phrase, a second one) is *ambiguous*: wait for one answer and the speech pause, `SKIP` the remaining scored turns, go to the leave turn. A `question` of any other kind that its turn does not expect, or an `action-pending`, `share-*` or `investigation*` event, is *unexpected* and wins: no further turn is spoken, the leave is `SKIP`, and the script stops the call with `DELETE`; that `DELETE` is not a failed leave.
+2. Step 3 (manager, after reading the script): `VERIFY_AUDIO_ONLY=1` makes and checks the WAVs and exits without contacting the server, so the one part no offline test covers (real piper synthesis) can be tried before a call. A synthesis failure prints the container's last error line. After a completed spoken leave the script polls for idle up to `VERIFY_STOP_WAIT` before it falls back to `DELETE`; the first version checked once and scored a good leave as failed. `VERIFY_GUEST_STAGGER` (default 4 s) exists so the offline tests need not wait. `VERIFY_KEEP` must name a directory that does not exist yet.
+3. Step 2 (diff review): the judge prints `FAIL standup-scored: no scored turn ran` when no ask, follow-up or note was run, so a warm-up that left the call unclear cannot end in exit 0.
+4. Tests: `cd desktop && node --test verify/` (Done when O4, Tests) fails on this Node, which takes the directory as a module. The command used is `cd desktop && node --test verify/*.test.js`.
+5. Step 2 (Codex): `turns` prints turn id, guest id and WAV id; the manifest holds a WAV per guest for the shared turns (warm-up, follow-up, note, leave), 36 WAVs for N=6.
 
 ## Evidence
+
+- 1: `cd desktop && node --test --test-name-pattern=observer verify/verify.test.js` → pass 3, fail 0
+- 2: `cd desktop && node --test verify/standup.test.js` → tests 35, pass 35, fail 0
+- 3: `cd desktop && node --test verify/verify.test.js` → tests 77, pass 77, fail 0
+- 3: `shellcheck desktop/verify/standup.sh` → no findings
+- 3 red: `cd desktop && node --test --test-name-pattern='busy call slot' verify/verify.test.js` → before the script existed: pass 0, fail 1 (ENOENT, Codex's run); against a scratch copy with `require_idle` removed (manager's run): pass 0, fail 1, the copy sent `POST /api/call` and two `DELETE /api/call {"generation":7}`
+- 4: `grep -n "Synthetic standup" docs/multi-participant-test.md` → 119:## Synthetic standup
+- O1: `cd desktop && node --test verify/standup.test.js` → tests 35, pass 35, fail 0
+- O2: `cd desktop && node --test verify/standup.test.js` → tests 35, pass 35, fail 0
+- O3: `cd desktop && node --test verify/verify.test.js` → tests 77, pass 77, fail 0
+- O4: `cd desktop && node --test verify/*.test.js` → tests 120, pass 120, fail 0
 
 ## Review triage
 
@@ -208,3 +226,8 @@ None yet.
 - codex-plan r1 F6 Partial joins contradicted the leave by p1; an interrupt skipped the discard; a call without notes has no set => fixed (plan/2026-12-23-57-synthetic-standup.md)
 - codex-plan r1 F7 The unexpected check named a kind the stream never shows (watch) and missed others => fixed (plan/2026-12-23-57-synthetic-standup.md)
 - codex-plan r1 F8 O5 proves less than issue #57 asks => fixed (spec/2026-12-23-57-synthetic-standup.md)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 A warm-up that ends ambiguous or unanswered skips every scored turn and the run still exits 0 => fixed (desktop/verify/standup.js)
+- agy-diff r1 F2 A failing judge was followed by a spurious `FAIL standup-aborted: exit 1` line => fixed (desktop/verify/standup.sh)
+- agy-diff r1 F3 A turn that had completed was failed with `event reader exited` when the reader left afterwards => fixed (desktop/verify/standup.js)
+- agy-diff r1 F4 An exited guest stays a zombie and stalls the cleanup for 10 s on a partial join => rejected: not reproduced, both partial-join tests finish in about 4 s and bash had reaped the guest
