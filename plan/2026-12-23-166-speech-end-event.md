@@ -154,9 +154,21 @@ Revert the PR. The event is additive: an older harness ignores it, and the new h
 
 ## Deviations
 
-None yet.
+- The stream event is named `bot-speech`, not `speech` (lead's request after approval): the bot already sends an inbound child message named `speech` (`web/call.js:945`), and two meanings of one name are confusable in logs and code. State and result values are as planned.
+- `standup-audible` is `NOT CHECKED: no answered turn` when the run has `bot-speech` events but no scored ask was answered (agy diff review F1). The plan named `NOT CHECKED` only for a run without the events.
+- The manager made three small edits on top of the coder's work: `say` returns `cancelled` when an answer is cut between sentences (the coder returned the last sentence's result); the doc keeps "only a person can judge it"; and the two agy fixes.
 
 ## Evidence
+
+- 1: `cd web && node --test test/call.test.js` → tests 176, pass 176, fail 0
+- 1: `cd web && node --test` → tests 933, pass 933, fail 0
+- 1: pre-step `web/call.js` with the new tests, `cd web && node --test test/call.test.js` → tests 176, pass 169, fail 7 (the six `bot speech`/replay tests and the watch-cancel test)
+- 2: `node --test desktop/verify/standup.test.js desktop/verify/verify.test.js` → tests 128, pass 128, fail 0
+- 2: pre-step `standup.js` and `callevents.js` with the new tests, same command → tests 128, pass 119, fail 9
+- O1: `cd web && node --test test/call.test.js` → pass 176, fail 0
+- O2: `cd web && node --test test/call.test.js` → pass 176, fail 0 (replay and stop tests)
+- O3: `node --test desktop/verify/standup.test.js desktop/verify/verify.test.js` → pass 128, fail 0
+- O4: `node --test desktop/verify/standup.test.js` → pass, including `standup-audible scores playback for answered asks`
 
 ## Review triage
 
@@ -166,3 +178,6 @@ None yet.
 - codex-plan r1 F3 O3 gives two different conditions for the fallback => fixed (plan/2026-12-23-166-speech-end-event.md)
 - codex-plan r1 F4 step 1 is a concurrency change, so the tier should be heavy => rejected: single-threaded promise ordering with deterministic tests, graded like #174; raised as an open question for the owner
 - codex-plan r1 F5 no step owns the graph refresh => fixed (plan/2026-12-23-166-speech-end-event.md)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 `standup-audible` can PASS when no scored ask was answered (`desktop/verify/standup.js`) => fixed (desktop/verify/standup.js)
+- agy-diff r1 F2 the "speaking 3 s after idle" test ended before the late event was visible, so it did not test the recorded window => fixed (desktop/verify/standup.test.js)

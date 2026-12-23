@@ -68,6 +68,18 @@ test('callevents filter in timings mode keeps no text and no names', () => {
   assert.equal(filter({ type: 'hearing', state: 'captions-off' }, { now: NOW }).state, 'captions-off');
 });
 
+test('callevents timings keep only known bot-speech states and results', () => {
+  const { filter } = require('./callevents');
+  const base = { received_at: NOW.toISOString(), type: 'bot-speech' };
+  for (const result of ['done', 'cancelled', 'failed']) {
+    assert.deepEqual(filter({ type: 'bot-speech', state: 'idle', result, text: 'x' }, { now: NOW }),
+      { ...base, state: 'idle', result });
+  }
+  assert.deepEqual(filter({ type: 'bot-speech', state: 'speaking', result: 'unknown' }, { now: NOW }),
+    { ...base, state: 'speaking' });
+  assert.deepEqual(filter({ type: 'bot-speech', state: 'unknown', result: 'unknown' }, { now: NOW }), base);
+});
+
 test('callevents filter --full keeps the text but not the roster', () => {
   const { filter } = require('./callevents');
   assert.equal(filter({ type: 'answer', text: 'hi' }, { full: true, now: NOW }).text, 'hi');

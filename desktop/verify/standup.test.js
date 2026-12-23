@@ -68,7 +68,7 @@ const stopping = { type: 'log', message: 'stopping: asked' };
 const questionName = 'p1-ask';
 
 function fixture({ mode = 'platform', changes = {}, before = [], tail = [], stop = {}, early = false,
-  noLimits = false, noDiscard = false, missing = [], only, access } = {}) {
+  noLimits = false, noDiscard = false, missing = [], only, access, elapsed = 99 } = {}) {
   const script = turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id))
     .filter(turn => !only || only.includes(turn.id));
   const events = before.map(event => ({ ...event, received_at: stamp(0) }));
@@ -85,11 +85,12 @@ function fixture({ mode = 'platform', changes = {}, before = [], tail = [], stop
       .map((event, offset) => ({ received_at: stamp(start + offset), ...event }));
     const cursor = events.length;
     const asked_at = stamp(start - 1);
-    const ended_at = stamp(start + 99);
+    const ended_at = stamp(start + elapsed);
     const notesBefore = events.findLast(event => event.type === 'notes')?.set.notes.map(note => note.id);
     events.push(...window);
     log.push({ rec: 'turn', id: turn.id, cursor, asked_at, end_cursor: events.length, ended_at });
-    state[turn.id] = turnState(turn, window, { mode, askedAt: asked_at, now: ended_at, notesBefore, readerAlive: !early });
+    state[turn.id] = turnState(turn, window.filter(event => event.received_at <= ended_at),
+      { mode, askedAt: asked_at, now: ended_at, notesBefore, readerAlive: !early });
   }
   if (!noLimits) events.push({ type: 'limits', spent_usd: 0.1 });
   events.push(...tail);
@@ -370,6 +371,108 @@ test('speech pause is bounded and turn state waits for it', () => {
   const question = { type: 'question', kind: 'question', text: turn.text.slice('Hey Factory, '.length), received_at: stamp(1) };
   const reply = { ...answer, received_at: stamp(2) };
   assert.equal(turnState(turn, [question, reply], { mode: 'audio', askedAt: stamp(0), now: stamp(3) }).state, 'pending');
+});
+
+const speaking = { type: 'bot-speech', state: 'speaking' };
+const idle = { type: 'bot-speech', state: 'idle', result: 'done' };
+const received = (event, offset) => ({ ...event, received_at: stamp(200 + offset) });
+const speechDone = { state: 'done', pause: 2 };
+
+function speechTurn(change, elapsed, { mode = 'platform', id = questionName, early = false } = {}) {
+  const { state, report } = fixture({ mode, early, noLimits: early, elapsed, only: [id], changes: { [id]: change } });
+  return { state: state[id], report };
+}
+
+for (const [mode, cap] of [['platform', 60], ['audio', 90]]) {
+  test(`a long ${mode} answer settles 2 seconds after its idle, including a cue already speaking`, () => {
+    const change = ([q, a]) => [q, speaking, { ...a, text: 'a'.repeat(237) }, received(idle, 6)];
+    const pending = speechTurn(change, 7.999, { mode });
+    assert.deepEqual(pending.state, { state: 'pending' });
+    includes(pending.report, 'FAIL standup-p1-ask-answered: turn incomplete');
+    const done = speechTurn(change, 8, { mode });
+    assert.deepEqual(done.state, speechDone);
+    includes(done.report, 'PASS standup-p1-ask-answered');
+  });
+
+  test(`a reply in ${mode} stays pending until the cap without an eligible idle`, () => {
+    const change = ([q, a]) => [q, a, speaking];
+    assert.deepEqual(speechTurn(change, cap, { mode }).state, { state: 'pending' });
+    for (const delay of [0, 0.001]) {
+      const late = normal => [...change(normal), received(idle, 1 + cap + delay)];
+      const { state, report } = speechTurn(late, 1 + cap, { mode });
+      assert.deepEqual(state, { state: 'failed', reason: 'bot still speaking' });
+      includes(report, 'FAIL standup-p1-ask-answered: bot still speaking');
+      includes(speechTurn(late, 4 + cap, { mode }).report, 'FAIL standup-p1-ask-answered: bot still speaking');
+    }
+    const justBefore = normal => [...change(normal), received(idle, cap)];
+    assert.deepEqual(speechTurn(justBefore, 1 + cap, { mode }).state, { state: 'pending' });
+    const done = speechTurn(justBefore, 2 + cap, { mode });
+    assert.deepEqual(done.state, speechDone);
+    includes(done.report, 'PASS standup-p1-ask-answered');
+  });
+}
+
+test('a note confirmation settles two seconds after bot speech ends', () => {
+  const change = normal => [...normal, speaking, idle];
+  assert.deepEqual(speechTurn(change, 4.999, { id: 'note' }).state, { state: 'pending' });
+  const { state, report } = speechTurn(change, 5, { id: 'note' });
+  assert.deepEqual(state, speechDone);
+  includes(report, 'PASS standup-note');
+});
+
+test('no bot speech before the length pause preserves the live and recorded fallback', () => {
+  const pause = speechPause(answer);
+  for (const change of [
+    normal => normal,
+    ([q, a]) => [q, idle, received(a, 1)],
+    ([q, a]) => [q, speaking, received(idle, 0.9), received(a, 1)],
+    normal => [...normal, received(speaking, 1 + pause + 0.001)],
+  ]) {
+    assert.deepEqual(speechTurn(change, pause + 0.999).state, { state: 'pending' });
+    const { state, report } = speechTurn(change, 1 + pause);
+    assert.deepEqual(state, { state: 'done', pause });
+    includes(report, 'PASS standup-p1-ask-answered');
+    includes(speechTurn(change, 2 + pause).report, 'PASS standup-p1-ask-answered');
+  }
+});
+
+test('bot speech restarts the tail only if it starts less than two seconds after idle', () => {
+  const first = normal => [...normal, received(idle, 2)];
+  const restart = normal => [...first(normal), received(speaking, 3), received(idle, 5)];
+  const waiting = speechTurn(restart, 4);
+  assert.deepEqual(waiting.state, { state: 'pending' });
+  includes(waiting.report, 'FAIL standup-p1-ask-answered: turn incomplete');
+  const done = speechTurn(restart, 7);
+  assert.deepEqual(done.state, speechDone);
+  includes(done.report, 'PASS standup-p1-ask-answered');
+  for (const offset of [4, 5]) {
+    const late = speechTurn(normal => [...first(normal), received(speaking, offset)], offset);
+    assert.deepEqual(late.state, speechDone);
+    includes(late.report, 'PASS standup-p1-ask-answered');
+  }
+});
+
+test('reader exit fails a turn waiting for bot speech to end or for the tail', () => {
+  for (const elapsed of [3, 22]) {
+    const { state, report } = speechTurn(normal => [...normal, speaking, received(idle, 21)], elapsed, { early: true });
+    assert.deepEqual(state, { state: 'failed', reason: 'event reader exited' });
+    includes(report, 'FAIL standup-p1-ask-answered: event reader exited');
+  }
+});
+
+test('standup-audible scores playback for answered asks', () => {
+  const played = normal => [...normal, speaking, idle];
+  const run = followup => fixture({ only: [questionName, 'followup'],
+    changes: { [questionName]: played, followup } }).report;
+  includes(run(played), 'PASS standup-audible');
+  for (const result of ['cancelled', 'failed']) {
+    includes(run(normal => [...normal, speaking, { ...idle, result }]), `FAIL standup-audible: followup: ${result}`);
+  }
+  includes(run(normal => [...normal, speaking]), 'FAIL standup-audible: followup: bot still speaking');
+  includes(run(normal => normal), 'FAIL standup-audible: followup: no playback result');
+  includes(fixture().report, 'NOT CHECKED standup-audible: stream has no end-of-speech event');
+  includes(fixture({ only: [questionName], changes: { [questionName]: ([q]) => [q, speaking, idle] } }).report,
+    'NOT CHECKED standup-audible: no answered turn');
 });
 
 test('CLI validates usage and derives the note baseline at the cursor', t => {

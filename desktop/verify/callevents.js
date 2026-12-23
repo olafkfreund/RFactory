@@ -6,7 +6,7 @@
 const { DEFAULT_CLUSTER_ORIGIN, parseOrigin, useDirectLoopbackTransport } = require('./origin.js');
 const STATES = ['joining', 'lobby', 'in-call', 'left', 'removed', 'error', 'stopped'];
 const HEARING = ['captions', 'captions-off', 'own', 'no-audio', 'notice-failed'];
-const GREETING = ['done', 'cancelled', 'failed'];
+const PLAYBACK_RESULTS = ['done', 'cancelled', 'failed'];
 const LOG_CLASSES = [
   ['dropped question: queue full', 'dropped-queue-full'],
   ['dropped question: batch full', 'dropped-batch-full'],
@@ -31,7 +31,10 @@ function filter(event, { full = false, now = new Date() } = {}) {
     for (const k of ['budget_usd', 'spent_usd']) if (typeof event[k] === 'number') out[k] = event[k];
     if (typeof event.exhausted === 'boolean') out.exhausted = event.exhausted;
   } else if (event.type === 'greeting') {
-    if (GREETING.includes(event.result)) out.result = event.result;
+    if (PLAYBACK_RESULTS.includes(event.result)) out.result = event.result;
+  } else if (event.type === 'bot-speech') {
+    if (['speaking', 'idle'].includes(event.state)) out.state = event.state;
+    if (PLAYBACK_RESULTS.includes(event.result)) out.result = event.result;
   } else if (event.type === 'log') {
     const hit = LOG_CLASSES.find(([prefix]) => typeof event.message === 'string' && event.message.startsWith(prefix));
     if (!hit) return null;
