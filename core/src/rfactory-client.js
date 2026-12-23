@@ -56,6 +56,9 @@ const investigation = fields('id state reason stale repo sha request approval_te
   report: fields('', { findings: string, refs: list(fields('file line')) }),
 });
 const meeting = fields('id state started_at ended_at');
+const noteSet = fields('id state started_at ended_at running meeting_id', {
+  notes: list(fields('id kind text owner due at', { cards: list(string), unknown_cards: list(string) })),
+});
 
 const events = {
   state: fields('state code'),
@@ -279,6 +282,11 @@ function createClient(target, session) {
         const { meetings } = await request('api/meetings', { query });
         if (!Array.isArray(meetings)) throw failure(1, 'Invalid server response.');
         return { meetings: list(meeting)(meetings) };
+      }
+      case 'notes': {
+        const { sets } = await request('api/notes', { query });
+        if (!Array.isArray(sets)) throw failure(1, 'Invalid server response.');
+        return { sets: list(noteSet)(sets) };
       }
       case 'join':
         if ((await request('api/call', { method: 'POST', expected: 202, body: { link: arg, listen, project_id: id } })).ok !== true) {

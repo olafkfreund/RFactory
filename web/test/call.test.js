@@ -1369,7 +1369,7 @@ test('investigate utterances reach investigations, not the desktop; sentences ar
     const f = await shareCall({ investigations, desktop: { request: async () => { throw new Error('desktop must not be asked'); } } });
     await f.heard('Factory, open a terminal on notes-api and run the tests');
     assert.deepEqual(investigations.requests, [['open a terminal on notes-api and run the tests', 'Eve', false, { captionsMode: true }]]);
-    assert.deepEqual(investigations.started, [[1]]);
+    assert.deepEqual(investigations.started, [[1, { isLive: investigations.started[0][1].isLive }]]);
     const update = (id, state, reason) => investigations.fire({ type: 'investigation-updated', investigation: { id, state, reason } });
     update('other', 'running');
     update('i1', 'running'); update('i1', 'running');
@@ -1428,11 +1428,13 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
         investigationState: async () => ({ state: 'completed', pods_gone: true, report: { findings: 'All 50 tests passed.' },
           tests: [{ command: 'npm test', exit_code: 1, passed: 41, failed: 1, skipped: 0 },
             { command: 'npm test', exit_code: 0, passed: 42, failed: 0, skipped: 0 }] }) },
-      writer: { createInvestigationCard: async () => ({ card_key: 'FCT-1' }), investigate: async () => ({ run_id: 'r1' }),
+      writer: { createInvestigationCard: async (_request, _repository, check) => check() === true ? { card_key: 'FCT-1' } : { error: 'not-sent' },
+        investigate: async (_card, _fields, check) => check() === true ? { run_id: 'r1' } : { error: 'not-sent' },
         renewLease: async () => ({}), stopInvestigation: async () => ({}) },
       brain: { summarize: async () => ({ text: `All 50 tests passed. The key is ${'f'.repeat(48)} in the config.` }) } });
     await investigations.recover();
     const f = await shareCall({ investigations });
+    f.children[0].stdout.emit('data', '{"type":"state","state":"in-call"}\n');
     await f.heard('Factory, find out why the tests fail');
     const [pending] = investigations.list().pending;
     await investigations.approve(pending.id, 'owner@example.com', pending.hash);
@@ -2308,6 +2310,23 @@ test('writes: a project without the default repository takes an action like any 
     assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
     assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
     await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('spoken investigation follows the live call without a project', async () => {
+  const investigations = fakeManager();
+  const f = setup({ extra: { investigations } });
+  try {
+    await f.manager.start('link');
+    const [[generation, target]] = investigations.started;
+    assert.equal(generation, 1);
+    assert.equal(target.binding, undefined);
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    assert.equal(target.isLive(), true);
+    const stopping = f.manager.stop();
+    assert.equal(target.isLive(), false);
+    f.children[0].close();
+    await stopping;
   } finally { f.restore(); }
 });
 

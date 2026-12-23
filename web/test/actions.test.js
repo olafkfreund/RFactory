@@ -88,6 +88,289 @@ function assertStopSpeech(f, text, generation = 1) {
     { type: 'action-result', action: { text, generation }, generation });
 }
 
+function stopTimers(clock) {
+  const pending = [];
+  clock.setTimeout = (fn, ms) => {
+    const timer = { fn, ms };
+    pending.push(timer);
+    return timer;
+  };
+  clock.clearTimeout = timer => {
+    const index = pending.indexOf(timer);
+    if (index !== -1) pending.splice(index, 1);
+  };
+  return { pending, fire(elapsed = 10000) {
+    const timer = pending.shift();
+    assert.equal(timer?.ms, 10000);
+    clock.t += elapsed;
+    return timer.fn();
+  } };
+}
+
+test('accepted stop is confirmed once when the same run reads stopped', async () => {
+  for (const repositoryId of [undefined, 2]) {
+    const f = setup({ stageStop: true, rebind: async () => binding,
+      result: { outcome: 'stop accepted', reason: 'upstream_unconfirmed' } });
+    const timers = stopTimers(f.clock);
+    f.card.repository_id = repositoryId ?? 1;
+    f.card.stage_runs.test = { ...stopRun, repository_id: f.card.repository_id };
+    await f.manager.recover();
+    await f.manager.startCall(1, repositoryId === undefined ? undefined : { binding, view: projectView(f, repositoryId) });
+    const { action } = await submitStop(f);
+    const accepted = await approve(f, action);
+    assert.equal(accepted.action.state, 'stop accepted');
+    assertStopSpeech(f, "The stop of FCT-9's tests was accepted, but it is not confirmed yet. The service did not confirm the stop. Later stages are held. Check the board.");
+    assert.deepEqual(timers.pending.map(timer => timer.ms), [10000]);
+    const { length: eventCount } = f.events;
+    const { length: rowCount } = f.entries;
+
+    Object.assign(f.card.stage_runs.test, { status: 'stopping', revision: 3 });
+    await timers.fire();
+    assert.equal(f.entries.length, rowCount);
+    assert.equal(f.events.length, eventCount);
+    assert.deepEqual(timers.pending.map(timer => timer.ms), [10000]);
+
+    Object.assign(f.card.stage_runs.test, { status: 'stopped', revision: 4 });
+    await timers.fire();
+    const detail = "FCT-9's tests was stopped. Later stages are held.";
+    const { reason, ...acceptedItem } = accepted.action;
+    assert.equal(reason, 'upstream_unconfirmed');
+    const item = { ...acceptedItem, state: 'stopped', detail };
+    assert.deepEqual(f.entries.slice(rowCount), [item]);
+    assert.deepEqual(f.manager.list().history.filter(row => row.id === action.id), [item]);
+    assert.deepEqual(f.events.slice(eventCount), [
+      { type: 'action-updated', action: item, generation: 1 },
+      { type: 'action-result', action: { generation: 1, text: detail }, generation: 1 },
+    ]);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(timers.pending, []);
+  }
+});
+
+async function stopConfirmationFixture(options) {
+  const f = await stopFixture({ result: { outcome: 'stop accepted' }, ...options });
+  f.timers = stopTimers(f.clock);
+  f.reads = [];
+  f.readCard = () => ({ card: f.card, inRepository: true });
+  f.readSource.getCard = async key => {
+    f.reads.push(key);
+    return f.readCard();
+  };
+  return f;
+}
+
+async function acceptStop(f) {
+  const { action } = await submitStop(f);
+  const { action: item } = await approve(f, action);
+  assert.equal(item.state, 'stop accepted');
+  assert.deepEqual(f.timers.pending.map(timer => timer.ms), [10000]);
+  return item;
+}
+
+test('stop confirmation ends silently when the read no longer shows the same stopping or stopped attempt', async t => {
+  for (const [name, change] of [
+    ['another run', found => { found.card.stage_runs.test.run_id = '87654321-abcd-4abc-8abc-123456789abc'; }],
+    ['missing run', found => { delete found.card.stage_runs.test; }],
+    ['another card', found => { found.card.card_key = 'FCT-10'; }],
+    ['another view repository', found => { found.repositoryId = 2; }],
+    ['another run repository', found => { found.card.stage_runs.test.repository_id = 2; }],
+    ['another service', found => { found.card.stage_runs.test.service = 'pfactory'; }],
+    ['done', found => { found.card.stage_runs.test.status = 'done'; }],
+    ['out of repository', found => { Object.assign(found, { inRepository: false, card: null }); }],
+  ]) await t.test(name, async () => {
+    const f = await stopConfirmationFixture();
+    const accepted = await acceptStop(f);
+    const counts = [f.entries.length, f.events.length, f.reads.length];
+    f.card.stage_runs.test.status = 'stopped';
+    const found = f.readCard();
+    change(found);
+    f.readCard = () => found;
+    await f.timers.fire();
+    assert.deepEqual([f.entries.length, f.events.length, f.reads.length], [counts[0], counts[1], counts[2] + 1]);
+    assert.deepEqual(f.entries.at(-1), accepted);
+    assert.deepEqual(f.timers.pending, []);
+  });
+});
+
+test('stop confirmation retries a thrown read and a returned error before confirming', async () => {
+  const f = await stopConfirmationFixture();
+  await acceptStop(f);
+  const readCount = f.reads.length;
+  const eventCount = f.events.length;
+  const rowCount = f.entries.length;
+  const readCard = f.readCard;
+  f.readCard = () => { throw new Error('read failed'); };
+  await f.timers.fire();
+  f.readCard = () => ({ error: 'read failed' });
+  await f.timers.fire();
+  assert.equal(f.entries.length, rowCount);
+  assert.equal(f.events.length, eventCount);
+  f.card.stage_runs.test.status = 'stopped';
+  f.readCard = readCard;
+  await f.timers.fire();
+  assert.deepEqual(f.reads.slice(readCount), ['FCT-9', 'FCT-9', 'FCT-9']);
+  assert.equal(f.entries.at(-1).state, 'stopped');
+  assertStopSpeech(f, "FCT-9's tests was stopped. Later stages are held.");
+  assert.deepEqual(f.timers.pending, []);
+});
+
+test('stop confirmation ends after twelve stopping reads', async () => {
+  const f = await stopConfirmationFixture();
+  const accepted = await acceptStop(f);
+  const readCount = f.reads.length;
+  const rowCount = f.entries.length;
+  const eventCount = f.events.length;
+  f.card.stage_runs.test.status = 'stopping';
+  for (let i = 0; i < 12; i++) {
+    assert.equal(f.timers.pending.length, 1);
+    await f.timers.fire();
+  }
+  assert.deepEqual(f.reads.slice(readCount), Array(12).fill('FCT-9'));
+  assert.equal(f.entries.length, rowCount);
+  assert.equal(f.events.length, eventCount);
+  assert.deepEqual(f.entries.at(-1), accepted);
+  assert.deepEqual(f.timers.pending, []);
+});
+
+test('stop confirmation ignores a late read and starts no read on a late timer', async t => {
+  for (const late of ['read', 'timer']) await t.test(late, async () => {
+    const f = await stopConfirmationFixture();
+    const accepted = await acceptStop(f);
+    const readCount = f.reads.length;
+    const rowCount = f.entries.length;
+    const eventCount = f.events.length;
+    f.card.stage_runs.test.status = 'stopped';
+    if (late === 'read') {
+      const result = f.readCard();
+      const read = deferred();
+      f.readCard = () => read.promise;
+      const tick = f.timers.fire(130000);
+      assert.equal(f.reads.length, readCount + 1);
+      assert.deepEqual(f.timers.pending, []);
+      f.clock.t++;
+      read.resolve(result);
+      await tick;
+    } else {
+      await f.timers.fire(130001);
+      assert.equal(f.reads.length, readCount);
+    }
+    assert.equal(f.entries.length, rowCount);
+    assert.equal(f.events.length, eventCount);
+    assert.deepEqual(f.entries.at(-1), accepted);
+    assert.deepEqual(f.timers.pending, []);
+  });
+});
+
+test('a rejected stopped record write leaves the accepted stop in history and emits nothing', async () => {
+  let attempts = 0;
+  const f = await stopConfirmationFixture({ append: async row => {
+    if (row.state !== 'stopped') return;
+    attempts++;
+    throw new Error('append failed');
+  } });
+  const accepted = await acceptStop(f);
+  const eventCount = f.events.length;
+  f.card.stage_runs.test.status = 'stopped';
+  await f.timers.fire();
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.entries.at(-1), accepted);
+  assert.deepEqual(f.manager.list().history, [accepted]);
+  assert.equal(f.events.length, eventCount);
+  assert.deepEqual(f.timers.pending, []);
+});
+
+test('ending or replacing a call cancels stop confirmation', async t => {
+  for (const change of ['endCall', 'startCall']) {
+    for (const phase of ['timer', 'read', 'append']) await t.test(`${change} during ${phase}`, async () => {
+      const entered = deferred(), release = deferred();
+      const f = await stopConfirmationFixture({ append: async row => {
+        if (phase !== 'append' || row.state !== 'stopped') return;
+        entered.resolve();
+        await release.promise;
+      } });
+      const accepted = await acceptStop(f);
+      const eventCount = f.events.length;
+      const rowCount = f.entries.length;
+      const readCount = f.reads.length;
+      f.card.stage_runs.test.status = 'stopped';
+      if (phase === 'read') {
+        const result = f.readCard();
+        f.readCard = () => { entered.resolve(); return release.promise.then(() => result); };
+      }
+      const tick = phase === 'timer' ? undefined : f.timers.fire();
+      if (tick) {
+        await entered.promise;
+        assert.deepEqual(f.timers.pending, []);
+      }
+      await f.manager[change](2);
+      assert.deepEqual(f.timers.pending, []);
+      release.resolve();
+      await tick;
+      assert.equal(f.events.length, eventCount);
+      assert.equal(f.reads.length, readCount + (phase === 'timer' ? 0 : 1));
+      assert.equal(f.entries.length, rowCount + (phase === 'append' ? 1 : 0));
+      assert.equal(f.entries.at(-1).state, phase === 'append' ? 'stopped' : 'stop accepted');
+      assert.deepEqual(f.timers.pending, []);
+      if (change === 'endCall') {
+        assert.deepEqual(f.manager.list().history, [accepted]);
+        await f.manager.startCall(2);
+      }
+      assert.equal(f.manager.list().history.some(row => row.id === accepted.id), false);
+    });
+    await t.test(`${change} during stop dispatch`, async () => {
+      const sent = deferred(), result = deferred();
+      const f = await stopConfirmationFixture({ writer: { apply: () => { sent.resolve(); return result.promise; } } });
+      const { action } = await submitStop(f);
+      const approval = approve(f, action);
+      await sent.promise;
+      await f.manager[change](2);
+      result.resolve({ outcome: 'stop accepted' });
+      assert.equal((await approval).action.state, 'stop accepted');
+      assert.deepEqual(f.timers.pending, []);
+    });
+  }
+});
+
+test('stop outcomes other than accepted leave no confirmation timer', async () => {
+  for (const [outcome, reason] of [['stopped'], ['refused', 'stop_in_progress'], ['failed'], ['uncertain'], ['expired']]) {
+    const f = await stopConfirmationFixture({ result: { outcome, reason } });
+    const { action } = await submitStop(f);
+    if (outcome === 'expired') f.clock.t = Date.parse(action.expires_at);
+    await approve(f, action);
+    assert.equal(f.entries.at(-1).state, outcome);
+    assert.deepEqual(f.timers.pending, []);
+    assert.equal(f.calls.length, outcome === 'expired' ? 0 : 1);
+  }
+});
+
+test('two accepted stops in the same call are confirmed independently once each', async () => {
+  const f = await stopConfirmationFixture();
+  f.card.stage_runs.plan = { ...stopRun, service: 'pfactory', run_id: '87654321-abcd-4abc-8abc-123456789abc' };
+  const tests = await acceptStop(f);
+  const { action: plan } = await submitStop(f, { action: 'stop_stage', args: { card_key: 'FCT-9', stage: 'plan' } });
+  assert.equal((await approve(f, plan)).action.state, 'stop accepted');
+  assert.deepEqual(f.timers.pending.map(timer => timer.ms), [10000, 10000]);
+  const eventCount = f.events.length;
+  const rowCount = f.entries.length;
+
+  f.card.stage_runs.test.status = 'stopping';
+  f.card.stage_runs.plan.status = 'stopped';
+  await f.timers.fire();
+  await f.timers.fire(0);
+  assert.deepEqual(f.entries.slice(rowCount).map(row => row.id), [plan.id]);
+  assert.deepEqual(f.timers.pending.map(timer => timer.ms), [10000]);
+  f.card.stage_runs.test.status = 'stopped';
+  await f.timers.fire();
+  assert.deepEqual(f.entries.slice(rowCount).map(row => [row.id, row.state]), [[plan.id, 'stopped'], [tests.id, 'stopped']]);
+  assert.deepEqual(f.manager.list().history.map(row => [row.id, row.state]), [[tests.id, 'stopped'], [plan.id, 'stopped']]);
+  assert.deepEqual(f.events.slice(eventCount).filter(event => event.type === 'action-result').map(event => event.action.text), [
+    "FCT-9's planning was stopped. Later stages are held.",
+    "FCT-9's tests was stopped. Later stages are held.",
+  ]);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.timers.pending, []);
+});
+
 test('stop approval expires if the fresh card or stage attempt differs', async () => {
   for (const change of [
     card => { card.stage_runs.test.revision++; },
