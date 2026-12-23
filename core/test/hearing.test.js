@@ -85,6 +85,26 @@ test('every wake form works at opening positions with optional greetings', () =>
   }
 });
 
+// #170: the audio model writes "Hey Factory" as "Hay Factory" and "goodbye" as "good bye"
+test('"Hay Factory" wakes in audio and captions, and "good bye" leaves', () => {
+  for (const [captionsMode, source] of [[false, 'audio'], [true, 'audio'], [true, undefined]]) {
+    for (const [text, expected] of [
+      ['Hay Factory, which cars are in the backlog.', [['question', 'which cars are in the backlog.']]],
+      ['hay factory what changed?', [['question', 'what changed?']]],
+      ['Hay Factory, good bye!', [['leave', 'good bye!']]],
+      ['HayFactory, status?', []],
+      ['Make hay, factory workers.', []],
+    ]) {
+      const clock = fakeClock();
+      const addressed = [];
+      const hearing = createHearing({ clock, captionsMode, onAddressed: (item) => addressed.push(item) });
+      hearing.heard({ id: 'a', text, speaker: 'Owner', source });
+      clock.tick(1500);
+      assert.deepEqual(addressed.map(({ kind, text: said }) => [kind, said]), expected, `${captionsMode} ${source} ${text}`);
+    }
+  }
+});
+
 test('mid-sentence mentions and alias forms do not wake', () => {
   const { clock, addressed, heard } = setup();
   heard('one', 'Yes, I can. This is our Factory. Test stand up.');
@@ -394,7 +414,7 @@ test('settled turns wake only at opening positions', () => {
 });
 
 test('leave commands take precedence over standup and question; standup forms route', () => {
-  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'stop', 'you can go']) {
+  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'good bye', 'good-bye', 'stop', 'you can go']) {
     const { clock, addressed, heard } = setup();
     heard('a', `Factory, ${command}; give a standup.`);
     clock.tick(1500);

@@ -66,6 +66,16 @@ function speechPause(event) {
 }
 
 const normalize = text => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// #170: words every scripted question shares carry no signal about which question was heard
+const COMMON = new Set(['which', 'what', 'those', 'this', 'that', 'have', 'many', 'from', 'with', 'there', 'their', 'about',
+  'factory', 'card', 'cards']);
+const content = text => new Set(normalize(text).split(' ').filter(word => word.length >= 4 && !COMMON.has(word)));
+// a script word also counts when the transcript splits it ("back log") or cuts its ending ("block" for "blocked")
+const sharesContent = (heard, script) => {
+  const words = [...content(heard)];
+  const joined = normalize(heard).replaceAll(' ', '');
+  return [...content(script)].some(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said)));
+};
 const time = value => new Date(value).getTime();
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
@@ -75,7 +85,7 @@ const unexpected = (event, turn) => involvesSideEffect(event) ||
   (event.type === 'question' && !answerKinds.includes(event.kind) &&
     !(['note', 'leave'].includes(event.kind) && event.kind === turn?.kind));
 
-function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore = [] }, waits) {
+function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform' }, waits) {
   const result = {};
   const finish = state => ({ ...result, state });
   const timeout = (seconds, reason) => time(now) >= time(askedAt) + seconds * 1000 ? failed(reason) : pending;
@@ -93,7 +103,10 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
     (turn.kind !== 'ask' && question.kind !== turn.kind) ||
-    normalize(question.text) !== normalize(turn.text.slice(wake.length)))) return finish(failed('ambiguous'));
+    // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
+    // question, one shared content word, so a late transcript of another turn cannot pass
+    (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
+      : normalize(question.text) !== normalize(turn.text.slice(wake.length))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
   if (terminal && (turn.kind !== 'leave' || terminal.state !== 'stopped')) return finish(failed('call ended'));
@@ -191,7 +204,7 @@ function reportRun(events, runLog, mode, waits) {
     }
     if (turn.kind === 'note' || (turn.kind === 'ask' && turn.id !== 'warmup')) scored = true;
     const window = events.slice(record.cursor, record.end_cursor);
-    const result = evaluate(turn, window, { askedAt: record.asked_at, now: record.ended_at,
+    const result = evaluate(turn, window, { mode, askedAt: record.asked_at, now: record.ended_at,
       readerAlive: !early || record.end_cursor < events.length, notesBefore: notesAt(events, record.cursor) }, waits);
     const { state, question, answer, note } = result;
     const reason = state.reason ?? 'turn incomplete';
@@ -279,7 +292,7 @@ function main([command, ...args]) {
     const cursor = Number(start);
     const events = read(file, true);
     if (!Number.isSafeInteger(cursor) || cursor > events.length) throw new Error('invalid cursor');
-    const { state } = evaluate(turn, events.slice(cursor), {
+    const { state } = evaluate(turn, events.slice(cursor), { mode,
       askedAt, now: Date.now(), notesBefore: notesAt(events, cursor),
     }, waits);
     console.log(state.state === 'done' ? `done ${state.pause}` : state.reason ? `failed ${state.reason}` : state.state);
