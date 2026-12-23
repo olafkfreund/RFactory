@@ -575,7 +575,7 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
               ...(choice ? { choice } : {}) }))
               .finally(() => { slot.starting = false; });
           } else started = call.start(body.link, { listen: body.listen });
-          return started.then(() => json(res, 202, { ok: true }), (error) => {
+          return started.then((generation) => json(res, 202, { ok: true, generation }), (error) => {
             if (error?.refusal || error?.message === 'project-resolve-failed') return readFailed(res)(error);
             if (error?.message === 'busy') return json(res, 409, { error: 'busy' });
             if (error?.message === 'provider-unavailable') return json(res, 403, { error: 'provider-unavailable' });
