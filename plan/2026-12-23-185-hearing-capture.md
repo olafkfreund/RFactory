@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 185
 spec: spec/2026-12-23-185-hearing-capture.md
 tiers:
