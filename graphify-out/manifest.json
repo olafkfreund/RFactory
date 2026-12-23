@@ -1938,9 +1938,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/observer.js": {
-    "mtime": 1798045320.6784723,
-    "seen": 1798045727.112782,
-    "ast_hash": "5a5ba116925dfb36be4adadd8b3d38a9",
+    "mtime": 1798046760.4545188,
+    "seen": 1798048435.1176908,
+    "ast_hash": "ba10d73f1b82ace5273f2b672e893c1b",
     "semantic_hash": ""
   },
   "desktop/verify/readiness.sh": {
@@ -4446,9 +4446,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-169-standup-note-access.md": {
-    "mtime": 1798045514.109976,
-    "seen": 1798045727.1139612,
-    "ast_hash": "14e93317485eda86fc02f999cbe1c661",
+    "mtime": 1798046871.5524192,
+    "seen": 1798048435.1187713,
+    "ast_hash": "423b40697031aaa49fac2e21c6635228",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {

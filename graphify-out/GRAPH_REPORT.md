@@ -1,7 +1,7 @@
 # Graph Report - 169-note  (2026-12-23)
 
 ## Corpus Check
-- 584 files · ~1,000,640 words
+- 584 files · ~1,000,945 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9b2a2774`
+- Built from commit: `d6b94cfe`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -490,8 +490,8 @@
   plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
 - `Design` --references--> `checkElevation()`  [INFERRED]
   spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
-- `Scope and access` --references--> `composeStandalone()`  [INFERRED]
-  spec/2026-12-12-2-local-git.md → web/server.js
+- `4. Status rules (`core/src/items.js`, new `mapJira`)` --references--> `mapJira()`  [INFERRED]
+  spec/2026-11-27-59-jira-confluence.md → core/src/items.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2183,7 +2183,7 @@ Cohesion: 0.22
 Nodes (9): cap(), collect(), walk(), Decisions (approved intent and spec, with the owner's amendments of 2026-11-26), Deviations, Plan: in-call agents, slice 1: live read-only lookups, Rollback, Shared contracts (steps 2 to 6 all follow these) (+1 more)
 
 ## Knowledge Gaps
-- **36 isolated node(s):** `guests`, `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY`, `VERIFY_CA` (+31 more)
+- **36 isolated node(s):** `BEATS`, `PODUID`, `RUNNER_URL`, `VERIFY_CA`, `VERIFY_CERT` (+31 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 3688 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **36 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -2191,16 +2191,16 @@ Nodes (9): cap(), collect(), walk(), Decisions (approved intent and spec, with t
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `rfb.js`, `Websock`, `browser.js`?**
-  _High betweenness centrality (0.066) - this node is a cross-community bridge._
-- **What connects `guests`, `VERIFY_PROBE_IMAGE`, `VERIFY_CERT` to the rest of the system?**
+  _High betweenness centrality (0.074) - this node is a cross-community bridge._
+- **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _36 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `gateway.test.js`, `claude-cli.js`, `cardMeeting`, `redact.test.js`, `cfactory-write.js`, `redact.js`, `rfactory-meetings.test.js`, `gemini.test.js`, `destination.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `brain.test.js`, `lookups.test.js`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `rfactory-standup.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `e2e-inventory.js`, `scope.test.js`, `e2e-remove.js`, `run.js`, `cfactory.js`, `Plan: Refuse a spoken request that carries a wrapped credential`, `bot run()`, `Steps`, `createGateway`, `resolveListen`, `cfactory.test.js`, `createApp`, `server.js`, `allowlist.js`, `loadScope`?**
-  _High betweenness centrality (0.052) - this node is a cross-community bridge._
+  _High betweenness centrality (0.046) - this node is a cross-community bridge._
 - **Should `Node` be split into smaller, more focused modules?**
   _Cohesion score 0.12857142857142856 - nodes in this community are weakly interconnected._
-- **Why does `loadScope()` connect `loadScope` to `gateway.test.js`, `linear.test.js`, `claude-cli.js`, `check`, `gemini.test.js`, `destination.js`, `makeRedactor`, `readme.test.js`, `Design`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `rfactory-standup.js`, `Steps`, `scope.test.js`, `Design`, `compareAfter`, `Deviations`, `handleCall`, `web/call.js`, `Plan: Phase 3, act on the Factories from the call`, `Design`, `bot run()`, `How the bot hears`, `createApp`, `Design`, `server.js`, `refuseKeyEnv`?**
-  _High betweenness centrality (0.027) - this node is a cross-community bridge._
+- **Why does `RFB` connect `RFB` to `._handleMouse`, `rfb.js`, `Display`, `RSAAESAuthenticationState`, `Websock`, `browser.js`, `._updateClip`, `Keyboard`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Should `runner.js` be split into smaller, more focused modules?**
   _Cohesion score 0.09885057471264368 - nodes in this community are weakly interconnected._
