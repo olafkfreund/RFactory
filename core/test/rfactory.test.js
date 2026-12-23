@@ -659,8 +659,8 @@ test('integration: CLI and page decisions through mock proxy and real managers',
     };
     const writer = {
       apply: async (...args) => { effects.push(['action-apply', ...args]); return { outcome: 'done (started)', detail: 'Applied.', card }; },
-      createInvestigationCard: async (...args) => { effects.push(['inv-card', ...args]); return { card_key: 'RF-27' }; },
-      investigate: async (...args) => { effects.push(['inv-start', ...args]); return { run_id: 'run-1' }; },
+      createInvestigationCard: async (...args) => { if (args[2] && args[2]() !== true) return { error: 'not-sent' }; effects.push(['inv-card', ...args]); return { card_key: 'RF-27' }; },
+      investigate: async (...args) => { if (args[2] && args[2]() !== true) return { error: 'not-sent' }; effects.push(['inv-start', ...args]); return { run_id: 'run-1' }; },
       renewLease: async () => ({}),
       stopInvestigation: async (...args) => { effects.push(['inv-stop', ...args]); return { confirmed: true }; },
     };
