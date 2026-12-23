@@ -86,11 +86,21 @@ Revert the merge, or set `stage_stop_enabled` to false in the scope file and red
 
 ## Deviations
 
-None yet.
+- Post-merge 4 is already done: the lead filed the issue for `finish` publishing into a replaced call when the plan was approved. Nothing is left to do for it after the merge.
+- No code deviation from step 1.
 
 ## Evidence
 
-None yet.
+- 1 red: `node --test --test-name-pattern='accepted stop is confirmed once when the same run reads stopped' web/test/actions.test.js` → 1 failed, 0 passed with `web/actions.js` from dd1b9a6 and the new test file: `actual: [], expected: [ 10000 ]` (no confirmation timer after the approval)
+- 1: `node --test web/test/actions.test.js web/test/agents.test.js` → 178 passed, 0 failed
+- 1: `npm --prefix core test` → 710 passed, 0 failed, 1 skipped
+- 1: `RF_TEST_CHROME="$(readlink -f "$(command -v chromium)")" CHROMIUM_BIN="$(command -v chromium)" npm --prefix web test` → 871 passed, 0 failed, 0 skipped
+- O1: web/test/actions.test.js
+- O2: web/test/actions.test.js
+- O3: web/test/actions.test.js
+- O4: web/test/agents.test.js
+- Who did what: step 1 by Codex (agent-mcp run 80b63b29, heavy tier, rung r1); every check above re-run by the manager in the worktree with its own `node_modules`; `graphify update .` run by Codex and again by the manager.
+- Not checked: a live call (O5) and the deployed CFactory.
 
 ## Review triage
 
@@ -99,3 +109,4 @@ None yet.
 - codex-plan r1 F2 [blocker] O5 could be recorded without a confirmation: the post-merge call allowed an immediate "was stopped" and mixed build and tests => fixed (Post-merge 2: one stage, both sentences and the page change required, a plan near its end as candidate)
 - codex-plan r1 F3 The deadline was checked only after a read, so a late timer could start a read past it => fixed (D2 in spec and plan: checked before a timer is set, before a read and after it; test of a late timer)
 - codex-plan r1 F4 [simplify] Run the red test directly, without a scratch copy; install the timers on `f.clock` and assert one confirmation timer after approval => fixed (step 1 red test and traps)
+- agy-diff r1: 0 findings

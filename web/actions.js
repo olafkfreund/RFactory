@@ -21,6 +21,8 @@ const FINAL = new Set(['done', 'done (started)', 'done, start failed', 'already 
 const reply = (status, text, action) => ({ status, text, ...(action ? { action } : {}) });
 const STOP_CHANGED = 'That run has changed or finished. Nothing was stopped.';
 const STOP_IN_PROGRESS = 'A stop is still in progress on that stage, or has only just finished. Try again shortly.';
+const STOP_CONFIRM_INTERVAL = 10000;
+const STOP_CONFIRM_READS = 12;
 const STOP_ACCEPTED = new Map([
   ['upstream_stop_unsupported', 'PFactory cannot interrupt a running plan.'],
   ['no_upstream_id', 'CFactory has no upstream task to stop for it.'],
@@ -42,6 +44,16 @@ function stopIdentity(found, { card_key, stage }, defaultRepository) {
   if (!['queued', 'dispatched'].includes(status) || typeof run_id !== 'string' || !UUID.test(run_id) ||
       !Number.isSafeInteger(revision) || revision <= 0 || !Number.isInteger(repository_id) || repository_id !== repository) return null;
   return { run_id, revision, repository_id, status };
+}
+
+function stopConfirmationStatus(found, { card_key, args: { stage }, stop }, defaultRepository) {
+  if (found?.inRepository !== true || found.card?.card_key !== card_key) return null;
+  const repository = found.repositoryId === undefined ? defaultRepository : found.repositoryId;
+  const run = found.card.stage_runs?.[stage];
+  if (repository !== stop.repository_id || !run || typeof run !== 'object' || Array.isArray(run) ||
+      run.repository_id !== stop.repository_id || run.service !== { plan: 'pfactory', code: 'aifactory', test: 'tfactory' }[stage] ||
+      run.run_id !== stop.run_id) return null;
+  return ['stopped', 'stopping'].includes(run.status) ? run.status : null;
 }
 
 function stopResult({ args }, result) {
@@ -86,6 +98,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   const listeners = new Set();
   const history = [];
   const pending = new Map();
+  const stopConfirmations = new Set();
   let generation;
   let callTarget;
   let budget = { used: 0 };
@@ -135,6 +148,53 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     remember(item);
     emit('action-updated', item, entry.generation);
     return item;
+  }
+
+  function confirmStop(entry, accepted) {
+    const deadline = now() + (STOP_CONFIRM_READS + 1) * STOP_CONFIRM_INTERVAL;
+    let timer, ended = false, reads = 0;
+    const inactive = () => ended || generation !== entry.generation || now() > deadline;
+
+    function end() {
+      ended = true;
+      stopConfirmations.delete(end);
+      if (timer !== undefined) (clock.clearTimeout || clearTimeout)(timer);
+    }
+
+    function schedule() {
+      if (inactive() || reads >= STOP_CONFIRM_READS) return end();
+      timer = (clock.setTimeout || setTimeout)(() => tick().catch(end), STOP_CONFIRM_INTERVAL);
+      timer.unref?.();
+    }
+
+    async function tick() {
+      timer = undefined;
+      if (inactive()) return end();
+      reads++;
+      let found;
+      try { found = await entry.view.getCard(entry.payload.card_key); }
+      catch { found = { error: true }; }
+      if (inactive()) return end();
+      if (found?.error) return schedule();
+      const status = stopConfirmationStatus(found, entry.payload, scope.source.repository_id);
+      if (status === 'stopping') return schedule();
+      end();
+      if (status !== 'stopped' || generation !== entry.generation) return;
+
+      const { reason, ...previous } = accepted;
+      const { detail } = stopResult(entry.payload, { outcome: 'stopped' });
+      const item = safe({ ...previous, state: 'stopped', detail });
+      await record.append(item);
+      if (generation !== entry.generation) return;
+      const index = history.findIndex(row => row.id === item.id);
+      if (index !== -1) history[index] = item;
+      emit('action-updated', item, entry.generation);
+      if (generation === entry.generation)
+        emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
+    }
+
+    stopConfirmations.add(end);
+    schedule();
   }
 
   function withinLifetime(entry) {
@@ -584,6 +644,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           const { state, status, detail, reason } = stopResult(entry.payload, result);
           const item = await finish(entry, state, { approved_by: base.approved_by, detail, ...(reason ? { reason } : {}) });
           emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
+          if (state === 'stop accepted' && generation === entry.generation) confirmStop(entry, item);
           return reply(status, item.detail, item);
         }
         if (describing && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
@@ -678,6 +739,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   function startCall(nextGeneration, target) {
     const old = detachCallEntries();
+    for (const cancel of stopConfirmations) cancel();
     generation = nextGeneration;
     callTarget = target;
     budget = { used: 0 };
@@ -687,6 +749,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   function endCall() {
     const old = detachCallEntries();
+    for (const cancel of stopConfirmations) cancel();
     generation = undefined;
     callTarget = undefined;
     return Promise.all(old.map((entry) => expire(entry, entry.requiresElevation ? { detail: NEEDS_ELEVATION } : {})));
