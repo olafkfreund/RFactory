@@ -68,6 +68,14 @@ test('callevents filter in timings mode keeps no text and no names', () => {
   assert.equal(filter({ type: 'hearing', state: 'captions-off' }, { now: NOW }).state, 'captions-off');
 });
 
+test('callevents keeps heard id and addressed but never text', () => {
+  const { filter } = require('./callevents');
+  const event = { type: 'heard', id: 'audio-3', text: 'factory and which of those is the oldest?', addressed: false };
+  assert.deepEqual(filter(event, { now: NOW }), { received_at: NOW.toISOString(), type: 'heard', id: 'audio-3', addressed: false });
+  assert.equal(filter(event, { now: NOW, full: true }).text, event.text);
+  assert.deepEqual(filter({ type: 'heard', id: 7, addressed: 'yes', text: 'x' }, { now: NOW }), { received_at: NOW.toISOString(), type: 'heard' });
+});
+
 test('callevents timings keep only known bot-speech states and results', () => {
   const { filter } = require('./callevents');
   const base = { received_at: NOW.toISOString(), type: 'bot-speech' };

@@ -25,6 +25,7 @@ const schemas = {
   reviewCard: { found: scalar, card_key: scalar, title: scalar, status: scalar, priority: scalar, tier: scalar, url: scalar, description: scalar, acceptance_criteria: strings, stages: [{ stage: scalar, service: scalar, status: scalar, dispatched_at: scalar }], github_sync_error: scalar, discussion: { available: scalar, synced_at: scalar, note: scalar, comments: [{ author: scalar, created_at: scalar, body: scalar, url: scalar }] }, not_in_card_data: strings, provenance_note: scalar },
   approvals: { actions: { pending: [action], history: [action] }, shares: { pending: [share], running: share, history: [share] }, investigations: { pending: [investigation], running: investigation, active: [investigation], history: [investigation] }, can_approve: scalar },
   record: { day: scalar, lines: [], next: scalar },
+  meetings: { meetings: [{ id: scalar, state: scalar, started_at: scalar, ended_at: scalar }] },
 };
 const baseNames = ['whoami', 'status', 'projects', 'standup', 'review', 'approvals', 'record'];
 const descriptions = ['Show this key’s identity and project list.', 'Show call availability.', 'List permitted projects.', 'Read a project standup.', 'Read project or card review.', 'Read project approvals.', 'Read project action record.', 'Read the current call’s elevation grant.'];
@@ -51,10 +52,11 @@ function pick(value, fields) {
   return out;
 }
 
-function createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit, clock = Date }) {
+function createAgentTools({ reads, source, redactor, call, readGrant, readMeetings, slot, actions, shares, investigations, record, commit, clock = Date }) {
   const names = readGrant ? [...baseNames, 'grant_status'] : baseNames;
   const canPropose = agent => !!(call && actions?.submitAgent && agent?.scope === 'write');
   const canInvestigate = agent => !!(call && investigations?.requestAgent && agent?.scope === 'write');
+  const canList = agent => !!(readMeetings && agent?.meetings === true);
   const list = agent => {
     const tools = names.map((name, i) => ({ name, description: `${descriptions[i]} ${NOTE}`, inputSchema: {
       type: 'object', properties: name === 'review' ? { project: { type: 'string' }, card_key: { type: 'string' } }
@@ -62,6 +64,9 @@ function createAgentTools({ reads, source, redactor, call, readGrant, slot, acti
           : ['standup', 'approvals'].includes(name) ? { project: { type: 'string' } } : {},
       ...(['standup', 'review', 'approvals', 'record'].includes(name) ? { required: ['project'] } : {}), additionalProperties: false,
     } }));
+    if (canList(agent)) tools.push({ name: 'meetings', description: `List a project’s recent meetings. ${NOTE}`, inputSchema: {
+      type: 'object', properties: { project: { type: 'string' } }, required: ['project'], additionalProperties: false,
+    } });
     if (canPropose(agent)) tools.push({ name: 'propose_action', description: 'Propose a card action for human approval.', inputSchema: {
       type: 'object', properties: { action: { type: 'string' }, args: { type: 'object' } },
       required: ['action', 'args'], additionalProperties: false,
@@ -76,12 +81,13 @@ function createAgentTools({ reads, source, redactor, call, readGrant, slot, acti
   async function invoke(agent, name, args) {
     const proposeAction = name === 'propose_action' && canPropose(agent);
     const proposeInvestigation = name === 'propose_investigation' && canInvestigate(agent);
-    const tool = names.includes(name) || proposeAction || proposeInvestigation ? name : 'unknown';
+    const listing = name === 'meetings' && canList(agent);
+    const tool = names.includes(name) || listing || proposeAction || proposeInvestigation ? name : 'unknown';
     let project = '-';
     const fail = (error) => ({ tool, project, error });
     if (tool === 'unknown' || !plain(args)) return fail('bad-request');
     const permitted = proposeInvestigation ? ['request', 'repository'] : proposeAction ? ['action', 'args'] : name === 'review' ? ['project', 'card_key'] : name === 'record' ? ['project', 'day', 'after']
-      : ['standup', 'approvals'].includes(name) ? ['project'] : [];
+      : ['standup', 'approvals', 'meetings'].includes(name) ? ['project'] : [];
     if (Object.keys(args).some((key) => !permitted.includes(key))) return fail('bad-request');
     const takesProject = permitted.includes('project');
     if (takesProject && (typeof args.project !== 'string' || !PROJECT.test(args.project))) return fail('bad-request');
@@ -129,6 +135,10 @@ function createAgentTools({ reads, source, redactor, call, readGrant, slot, acti
           project = id;
           answer.grant = readGrant().grant;
         }
+      } else if (name === 'meetings') {
+        const meetings = readMeetings(project);
+        if (!meetings) return fail('meeting-unavailable');
+        answer = { meetings };
       } else if (name === 'projects') answer = (await reads.listProjects(source)).filter((item) => agent.projects.includes(item.id));
       else if (name === 'approvals') {
         const relevant = (items) => (Array.isArray(items) ? items : []).filter((item) => plain(item) && item.project_id === project);

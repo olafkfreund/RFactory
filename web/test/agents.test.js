@@ -586,3 +586,42 @@ test('MCP investigation proposal audits metadata only', async t => {
     ...['bad-request', 'action-refused', 'action-unavailable', 'source-error', 'source-error', 'ok']
       .map(code => 'rfactory-agents: writer propose_investigation ' + ALPHA + ' ' + code)]);
 });
+
+test('MCP meetings lists a project\u2019s recent calls from the real store', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-agent-meetings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { randomUUID } = require('node:crypto');
+  const { createMeetings } = require('../meetings.js');
+  let clock = Date.now() - 100000;
+  const store = createMeetings({ dir, now: () => (clock += 1000) });
+  const ended = Array.from({ length: 21 }, () => randomUUID());
+  for (const id of ended) { store.start(id, ALPHA); store.finish(id); }
+  const other = randomUUID(), activeId = randomUUID();
+  store.start(other, BETA); store.finish(other);
+  const asked = [];
+  const meetings = { recent: (id) => { asked.push(id); return store.recent(id); } };
+  let live = null;
+  const made = await compose({ agents: [{ ...agents[0], projects: [ALPHA, BETA], meetings: true }], meetings,
+    scope: { ...scope, meeting_workspaces: { members: { [ALPHA]: [APPROVER] } } },
+    call: { meetingState: (id) => (id === activeId ? live : null) } });
+  t.after(() => made.close());
+  const client = await agentClient(t, made.url);
+  assert.ok((await client.listTools()).tools.some((item) => item.name === 'meetings'));
+  const list = async () => (await answer(tool(client, 'meetings', { project: ALPHA }))).meetings;
+  const newest = [...ended].reverse();
+  assert.deepEqual((await list()).map((row) => row.id), newest.slice(0, 20));
+  store.start(activeId, ALPHA);
+  const quiet = await list(); // no live state: the active record is dropped, and it took one of the 20
+  assert.deepEqual(quiet.map((row) => row.id), newest.slice(0, 19));
+  assert.deepEqual(Object.keys(quiet[0]).sort(), ['ended_at', 'id', 'started_at', 'state']);
+  assert.ok(!quiet.some((row) => row.id === other || row.id === activeId));
+  live = { state: 'in-call' };
+  const running = await list();
+  assert.equal(running.length, 20);
+  assert.deepEqual(running.map((row) => row.id), [activeId, ...newest.slice(0, 19)]);
+  assert.equal(running[0].state, 'in-call');
+  assert.equal(running[0].ended_at, null);
+  asked.length = 0;
+  assert.deepEqual(await answer(tool(client, 'meetings', { project: BETA })), { error: 'meeting-unavailable' });
+  assert.deepEqual(asked, []);
+});

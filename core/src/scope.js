@@ -201,6 +201,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if ((Object.hasOwn(scope, 'stage_stop_enabled') && typeof scope.stage_stop_enabled !== 'boolean') ||
       (scope.stage_stop_enabled === true && (scope.source?.kind !== 'cfactory' || scope.writes_enabled !== true)))
     throw new Error('stage-stop-enabled');
+  if ((Object.hasOwn(scope, 'review_attempts_enabled') && typeof scope.review_attempts_enabled !== 'boolean') ||
+      (scope.review_attempts_enabled === true && scope.source?.kind !== 'cfactory'))
+    throw new Error('review-attempts-enabled');
   if (Object.hasOwn(scope, 'avatar')) {
     const validId = (id) => typeof id === 'string' && !!portraits[id]?.anchors;
     if (!(scope.avatar === 'random' || validId(scope.avatar) ||
@@ -251,6 +254,10 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       (typeof scope.agreed_card_details_enabled !== 'boolean' ||
         (scope.agreed_card_details_enabled === true && scope.agreed_items_enabled !== true))) throw new Error('agreed-card-details-enabled');
   if (Object.hasOwn(scope, 'lookups_enabled') && typeof scope.lookups_enabled !== 'boolean') throw new Error('lookups-enabled');
+  if (Object.hasOwn(scope, 'close_pr_evidence_enabled') &&
+      (typeof scope.close_pr_evidence_enabled !== 'boolean' || (scope.close_pr_evidence_enabled &&
+        !(scope.notes_enabled === true && scope.writes_enabled === true && scope.lookups_enabled === true &&
+          scope.source?.kind === 'cfactory' && Object.hasOwn(scope.source, 'github_read'))))) throw new Error('close-pr-evidence-enabled');
   if (Object.hasOwn(scope, 'test_watch_enabled') && typeof scope.test_watch_enabled !== 'boolean') throw new Error('test-watch-enabled');
   if (scope.test_watch_enabled && (scope.source?.kind !== 'cfactory' || !scope.projects)) throw new Error('test-watch-enabled');
   const budget = scope.lookup_budget_usd;
@@ -281,7 +288,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const allow = scope.projects?.allow;
     if (!onlyKey(scope.projects, 'allow') || !Array.isArray(allow) || allow.length < 1 || allow.length > 50 ||
         !allow.every((p) => p && !Array.isArray(p) && Object.keys(p).every((key) =>
-          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes'].includes(key)) && typeof p.id === 'string' &&
+          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes', 'hearing_capture'].includes(key)) && typeof p.id === 'string' &&
+          (!Object.hasOwn(p, 'hearing_capture') || typeof p.hearing_capture === 'boolean') &&
           /^(repo:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(p.id)) ||
         new Set(allow.map((p) => p.id)).size !== allow.length) throw new Error('invalid-projects');
     if (allow.filter(p => Object.hasOwn(p, 'confluence_notes')).length > 1) throw new Error('invalid-confluence-binding');
@@ -365,7 +373,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
     if (!scope.projects || !Array.isArray(list) || list.length < 1 || list.length > 10) throw new Error('invalid-agents');
     for (const a of list) {
-      if (!plain(a) || Object.keys(a).sort().join() !== 'key_file,name,projects,scope' ||
+      if (!plain(a) || Object.keys(a).filter((k) => k !== 'meetings').sort().join() !== 'key_file,name,projects,scope' ||
+          (Object.hasOwn(a, 'meetings') && typeof a.meetings !== 'boolean') ||
           typeof a.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.name) || !['read', 'write'].includes(a.scope) ||
           typeof a.key_file !== 'string' || !path.isAbsolute(a.key_file) ||
           !Array.isArray(a.projects) || a.projects.length < 1 || new Set(a.projects).size !== a.projects.length ||
@@ -379,7 +388,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       if (!file.isFile() || (file.mode & 0o777) !== 0o600) throw new Error('agent-key-file-mode');
       const agentKey = fs.readFileSync(a.key_file, 'utf8').trim();
       if (!/^rfk_[A-Za-z0-9]{32,}$/.test(agentKey)) throw new Error('invalid-agent-key');
-      return { name: a.name, scope: a.scope, projects: a.projects, key: agentKey };
+      return { name: a.name, scope: a.scope, projects: a.projects, key: agentKey, ...(a.meetings === true && { meetings: true }) };
     });
     if (new Set(agents.map((a) => a.key)).size !== agents.length) throw new Error('invalid-agent-key');
     if (env.RFACTORY_AGENTS !== 'on') throw new Error('agents-enabled');

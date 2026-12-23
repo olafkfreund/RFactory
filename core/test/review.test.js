@@ -219,3 +219,58 @@ test('reviewProject aggregates stage counts, failed stages, active stages, fresh
     provenance_note: PROVENANCE,
   });
 });
+
+const SECRET = 'synthetic-secret-value-0123456789';
+const redactor = require('../src/redact.js').makeRedactor([SECRET]);
+const ATTEMPTS_CARD = { card_key: 'FCT-1', stage_runs: {} };
+const opt = (attempts) => ({ work: { state: 'ok', attempts }, redactor });
+const review = (attempts) => reviewCard(ATTEMPTS_CARD, {}, CURRENT, opt(attempts));
+
+test('card review redacts a secret in a failing test name and a finding', () => {
+  const straddling = `${'x'.repeat(490)}${SECRET}`;
+  const out = review({ plan: [{ task_id: 'p', plan_findings: [{ title: straddling, detail: straddling, lens: SECRET }] }],
+    code: [], test: [{ task_id: 't', branch: SECRET, failing_tests: [straddling] }] });
+  assert.ok(!JSON.stringify(out).includes(SECRET.slice(0, 8)));
+  assert.equal(out.attempts.test[0].failing_tests[0].length, 500);
+  assert.equal(out.attempts.plan[0].findings[0].detail.length, 500);
+});
+
+test('attempts are newest first with unobserved first, and limited with omitted counts', () => {
+  // first-seen order differs from observed order
+  const code = [3, 11, 1, 9, 2, 10, 4, 8, 5, 7, 6].map((n) => ({ task_id: `t${n}`, observed_at: `2026-12-01T00:00:${String(n).padStart(2, '0')}Z` }));
+  code.push({ task_id: 'dispatched', observed_at: null });
+  const test_ = [{ task_id: 'many', tests_passed: 0, tests_failed: 0, failing_tests: Array(52).fill('a'), approval_pending: true,
+    plan_findings: Array(53).fill({ lens: 'l', severity: 's', title: 't', detail: 'd', source: 'dropped', blocking: true }) }];
+  const out = review({ plan: [], code, test: test_ });
+  assert.deepEqual(out.attempts.code.map((a) => a.task_id), ['dispatched', 't11', 't10', 't9', 't8', 't7', 't6', 't5', 't4', 't3']);
+  assert.deepEqual(out.attempts_omitted, { plan: 0, code: 2, test: 0 });
+  const [many] = out.attempts.test;
+  assert.equal(many.failing_tests.length, 50);
+  assert.equal(many.failing_tests_omitted, 2);
+  assert.equal(many.findings.length, 50);
+  assert.equal(many.findings_omitted, 3);
+  assert.deepEqual(many.findings[0], { lens: 'l', severity: 's', title: 't', detail: 'd' });
+  assert.deepEqual([many.tests_passed, many.tests_failed, many.approval_pending], [0, 0, true]);
+  assert.deepEqual(out.not_in_card_data, ['test cases']);
+  assert.match(out.attempts_caveat, /claimed by none/);
+  assert.equal(out.attempts_note, undefined);
+});
+
+test('malformed, missing and failed attempts never break the card review', () => {
+  const odd = review({ plan: 'x', code: [null, 3, 'a', [], { task_id: {}, tests_passed: '2', failing_tests: 'x', plan_findings: [null] }] });
+  assert.deepEqual(odd.attempts.plan, []);
+  assert.deepEqual(odd.attempts.test, []);
+  assert.equal(odd.attempts.code.length, 1);
+  assert.deepEqual([odd.attempts.code[0].tests_passed, odd.attempts.code[0].failing_tests, odd.attempts.code[0].findings], [null, [], []]);
+  const empty = review({ plan: [], code: [], test: [] });
+  assert.deepEqual(empty.not_in_card_data, NOT_IN_CARD);
+  assert.equal(empty.attempts_caveat, undefined);
+  assert.match(empty.attempts_note, /no attempts/);
+  for (const state of ['unsupported', 'unavailable']) {
+    const out = reviewCard(ATTEMPTS_CARD, {}, CURRENT, { work: { state }, redactor });
+    assert.equal(out.attempts, undefined);
+    assert.match(out.attempts_note, state === 'unsupported' ? /does not support/ : /unavailable/);
+    assert.deepEqual(out.not_in_card_data, NOT_IN_CARD);
+  }
+  assert.equal(JSON.stringify(reviewCard(ATTEMPTS_CARD, {}, CURRENT, { redactor })), JSON.stringify(reviewCard(ATTEMPTS_CARD, {}, CURRENT)));
+});

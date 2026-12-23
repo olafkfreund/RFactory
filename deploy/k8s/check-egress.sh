@@ -55,6 +55,7 @@ targets=(
   'refused tcp:1.1.1.1:53'
   'refused tcp:1.1.1.1:80'
   'refused udp:1.1.1.1:53'
+  'connects tcp:api.atlassian.com:443'
 )
 
 program=$(cat <<'JS'

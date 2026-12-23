@@ -24,7 +24,7 @@ function setup(options = {}) {
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
     grants: options.grants, scope: { ...(options.stageStop !== undefined ? { stage_stop_enabled: options.stageStop } : {}),
       agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
-    enabled: options.enabled ?? true, rebind: options.rebind });
+    enabled: options.enabled ?? true, rebind: options.rebind, closePulls: options.closePulls });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
 }
@@ -976,6 +976,102 @@ const move = { action: 'move_card', args: { card_key: 'FCT-9', status: 'done' } 
 const create = { action: 'create_card', args: { title: 'Synthetic note item', status: 'backlog' } };
 const submit = (f, proposal = move, options = {}) => f.manager.submit(proposal, 'Someone', {
   generation: 1, snapshotKeys: new Set(['FCT-9']), ...options,
+});
+
+function prSetup(pulls = [{ number: 12, state: 'merged' }], repo = 'repo') {
+  const state = { pulls, reads: [] };
+  const f = setup({ closePulls: { owner: 'Owner', repo, linkedPulls: async (number, signal) => {
+    state.reads.push(number);
+    assert.ok(signal instanceof AbortSignal);
+    await state.during?.();
+    if (!state.pulls) throw new Error('synthetic');
+    return state.pulls;
+  } } });
+  Object.assign(f.card, { issue_ref: 'owner/repo#4', stage_runs: { code: { status: 'done' } } });
+  return { f, state };
+}
+async function started(prepared) {
+  await prepared.f.manager.recover();
+  await prepared.f.manager.startCall(1, { projectId: 'project-a' });
+  return prepared;
+}
+
+test('close evidence without the reader or for another repository reads nothing and is unchanged', async () => {
+  const off = setup(); off.card.issue_ref = 'owner/repo#4';
+  const other = prSetup(undefined, 'elsewhere');
+  await started({ f: off });
+  await started(other);
+  for (const f of [off, other.f]) {
+    const close = await submit(f, move, { evidence: true });
+    assert.equal(close.action.evidence.pull_request, 'not checked');
+  }
+  assert.deepEqual(other.state.reads, []);
+});
+
+test('an open linked pull request needs confirmation; a merged one enqueues; a failed read is not checked', async () => {
+  const open = await started(prSetup([{ number: 12, state: 'open' }]));
+  const refused = await submit(open.f, move, { evidence: true });
+  assert.deepEqual([refused.status, refused.contradicted, refused.text], [409, true, 'The stage or pull request results contradict this.']);
+  assert.equal(refused.evidence.pull_request, 'owner/repo#4: #12 open');
+  assert.deepEqual(open.state.reads, [4]);
+  assert.equal((await submit(open.f, move, { evidence: true, confirm: refused.evidence_hash })).status, 202);
+
+  const merged = await submit((await started(prSetup())).f, move, { evidence: true });
+  assert.deepEqual([merged.status, merged.action.evidence.verdict, merged.action.evidence.pull_request],
+    [202, 'no contradiction found', 'owner/repo#4: #12 merged']);
+
+  const failed = await submit((await started(prSetup(null))).f, move, { evidence: true });
+  assert.deepEqual([failed.status, failed.action.evidence.verdict, failed.action.evidence.pull_request],
+    [202, 'not checked', 'owner/repo#4: not checked']);
+});
+
+test('a linked pull request change before approval expires with no write', async () => {
+  const two = [{ number: 12, state: 'merged' }, { number: 14, state: 'closed' }];
+  for (const [before, change, writes] of [
+    [two, { pulls: [...two].reverse() }, 1],
+    [two, { pulls: [...two, { number: 15, state: 'merged' }] }, 0],
+    [two, { pulls: two.slice(1) }, 0],
+    [two, { pulls: [{ number: 12, state: 'open' }, two[1]] }, 0],
+    [two, { pulls: two, issue_ref: 'owner/repo#5' }, 0],
+    [null, { pulls: null, issue_ref: 'owner/repo#5' }, 0],
+    [two, { pulls: null }, 0],
+    [null, { pulls: null }, 1],
+  ]) {
+    const { f, state } = await started(prSetup(before));
+    const close = await submit(f, move, { evidence: true });
+    assert.equal(close.status, 202);
+    state.pulls = change.pulls;
+    if (change.issue_ref) f.card.issue_ref = change.issue_ref;
+    const approved = await approve(f, close.action);
+    assert.equal(f.calls.length, writes, `${JSON.stringify(before)} ${JSON.stringify(change)}`);
+    assert.equal(approved.status === 200, writes === 1);
+    assert.deepEqual(f.manager.list().pending, []);
+  }
+});
+
+test('a card change during the approval pull request read expires with no write', async () => {
+  for (const change of [{ updated_at: 'changed' }, { issue_ref: 'owner/repo#5' }]) {
+    const { f, state } = await started(prSetup());
+    f.readSource.getCard = async () => ({ card: { ...f.card }, inRepository: true });
+    const close = await submit(f, move, { evidence: true });
+    state.during = () => Object.assign(f.card, change);
+    assert.equal((await approve(f, close.action)).status, 409);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('the call ending during a linked pull request read refuses the proposal and the approval', async () => {
+  const proposing = await started(prSetup());
+  proposing.state.during = () => proposing.f.manager.startCall(2, { projectId: 'project-a' });
+  const refused = await submit(proposing.f, move, { evidence: true });
+  assert.deepEqual([refused.status, refused.text], [409, 'The call has ended.']);
+  assert.deepEqual(proposing.f.manager.list().pending, []);
+
+  const approving = await started(prSetup());
+  const close = await submit(approving.f, move, { evidence: true });
+  approving.state.during = () => { approving.f.clock.t += 60 * 60 * 1000; };
+  assert.equal((await approve(approving.f, close.action)).status, 409);
+  assert.deepEqual(approving.f.calls, []);
 });
 
 test('project note proposals use the default repository and keep the project approval checks', async () => {
@@ -2032,3 +2128,262 @@ for (const change of ['mismatched text', 'linked issue', 'description conflict',
     }
   });
 }
+
+const RUN_IDS = { plan: '11111111-abcd-4abc-8abc-123456789abc', code: '22222222-abcd-4abc-8abc-123456789abc',
+  test: '33333333-abcd-4abc-8abc-123456789abc' };
+const NEW_RUN = '44444444-abcd-4abc-8abc-123456789abc';
+const SERVICES = { plan: 'pfactory', code: 'aifactory', test: 'tfactory' };
+const attempt = stage => ({ stage, run_id: RUN_IDS[stage], repository_id: 1 });
+const startedBy = (...stages) => ({ card_key: 'FCT-9', runs: stages.map(attempt) });
+const running = (stage, extra = {}) => ({ run_id: RUN_IDS[stage], revision: 5, repository_id: 1, status: 'dispatched',
+  service: SERVICES[stage], ...extra });
+const settled = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+const notStopped = work => `Revoke could not stop FCT-9's ${work}. Check the board.`;
+const couldNotTell = key => `Revoke could not tell whether work on ${key} is still running. Check the board.`;
+
+// `write` answers the approved action, `stop` answers each stop_stage.
+async function revokeFixture({ action = 'code_card', args = { card_key: 'FCT-9' }, stages = ['code'], write, stop, ...options } = {}) {
+  const sent = [], writes = [];
+  const writer = { apply: async (name, sentArgs) => {
+    if (name === 'stop_stage') { sent.push(sentArgs); return stop ? stop(sentArgs, sent.length) : { outcome: 'stopped' }; }
+    writes.push(name);
+    return write ? write(writes.length) : { outcome: 'done (started)', detail: 'Work started.', card: null, started: startedBy(...stages) };
+  } };
+  const f = await elevationFixture(action, { stageStop: true, writer, propose: async () => ({ action, args }), ...options });
+  const grant = await f.grant();
+  const run = async () => {
+    const response = await f.request();
+    assert.equal(response.status, 202);
+    return approve(f, response.action);
+  };
+  const runs = (values) => { f.card.stage_runs = values; };
+  const revoke = async (grantId = grant.grant_id) => {
+    assert.equal((await f.grants.revoke(owner, { grantId })).status, 200);
+    await settled();
+  };
+  const stopRows = () => [...new Map(f.entries.filter(row => row.action === 'stop_stage').map(row => [row.id, row])).values()];
+  const spoken = () => f.events.filter(event => event.type === 'action-result').map(event => event.action.text);
+  return { ...f, sent, writes, grantRow: grant, run, runs, revoke, stopRows, spoken };
+}
+const allRunning = f => f.runs({ plan: running('plan'), code: running('code'), test: running('test') });
+
+test('revoke stops the build the grant started', async () => {
+  const f = await revokeFixture();
+  assert.equal((await f.run()).status, 200);
+  f.runs({ code: running('code') });
+  await f.revoke();
+  assert.deepEqual(f.sent, [{ card_key: 'FCT-9', stage: 'code', run_id: RUN_IDS.code, revision: 5, repository_id: 1 }]);
+  const [row] = f.stopRows();
+  assert.deepEqual([row.state, row.proposed_by, row.grant_id, row.detail],
+    ['stopped', 'Revoke', f.grantRow.grant_id, "FCT-9's build was stopped. Later stages are held."]);
+  assert.deepEqual(f.entries.filter(entry => entry.id === row.id).map(entry => entry.state), ['executing', 'stopped']);
+  assert.equal(f.spoken().at(-1), row.detail);
+  assert.equal(f.manager.list().history.some(item => item.id === row.id), true);
+});
+
+test('revoke stops several stages in order: test, code, then plan, one at a time', async () => {
+  const first = deferred();
+  const f = await revokeFixture({ action: 'run_card', stages: ['plan', 'code', 'test'],
+    stop: (args, count) => count === 1 ? first.promise : { outcome: 'stopped' } });
+  await f.run();
+  allRunning(f);
+  await f.revoke();
+  assert.deepEqual(f.sent.map(args => args.stage), ['test']);
+  first.resolve({ outcome: 'stopped' });
+  await settled();
+  assert.deepEqual(f.sent, ['test', 'code', 'plan'].map(stage => ({ card_key: 'FCT-9', stage, run_id: RUN_IDS[stage], revision: 5, repository_id: 1 })));
+});
+
+test('revoke before the reply stops the attempt once it is reported, even after a second grant', async () => {
+  const reply = deferred(), writing = deferred();
+  const f = await revokeFixture({ write: () => { writing.resolve(); return reply.promise; } });
+  const approval = f.run();
+  await writing.promise;
+  f.runs({ code: running('code') });
+  await f.revoke();
+  assert.deepEqual(f.sent, []);
+  await f.grant();
+  reply.resolve({ outcome: 'done (started)', detail: 'Work started.', card: null, started: startedBy('code') });
+  await approval;
+  await settled();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.stopRows()[0].grant_id, f.grantRow.grant_id);
+});
+
+test('revoke says to check the board when a reply is unknown, before and after revoke', async () => {
+  for (const [late, write] of [[false, () => ({ outcome: 'uncertain', card: null, started: null })],
+    [true, () => ({ outcome: 'uncertain', card: null, started: null })], [false, () => { throw new Error('lost'); }]]) {
+    const gate = deferred(), writing = deferred();
+    const f = await revokeFixture({ write: async () => { writing.resolve(); if (late) await gate.promise; return write(); } });
+    const approval = f.run();
+    await writing.promise;
+    if (late) await f.revoke();
+    gate.resolve();
+    await approval;
+    if (!late) await f.revoke();
+    await settled();
+    assert.deepEqual(f.sent, []);
+    const [row] = f.stopRows();
+    assert.deepEqual([row.state, row.detail], ['uncertain', couldNotTell('FCT-9')]);
+    assert.equal(f.spoken().includes(row.detail), true);
+  }
+  const f = await revokeFixture({ action: 'create_card', args: { title: 'New', tier: 'low', status: 'ready' },
+    write: () => ({ outcome: 'uncertain', card: null, started: null }) });
+  await f.run();
+  await f.revoke();
+  assert.equal(f.stopRows()[0].detail, couldNotTell('a new card'));
+});
+
+test('revoke uses the card key create_card returned', async () => {
+  const f = await revokeFixture({ action: 'create_card', args: { title: 'New', tier: 'low', status: 'ready' } });
+  await f.run();
+  f.runs({ code: running('code') });
+  await f.revoke();
+  assert.equal(f.sent[0].card_key, 'FCT-9');
+});
+
+test('revoke leaves replaced, finished and stopping runs alone', async () => {
+  for (const extra of [{ run_id: NEW_RUN }, { status: 'done' }, { status: 'failed' }, { status: 'stopped' }, { status: 'stopping' }]) {
+    const f = await revokeFixture();
+    await f.run();
+    f.runs({ code: running('code', extra) });
+    await f.revoke();
+    assert.deepEqual([f.sent, f.stopRows()], [[], []], JSON.stringify(extra));
+  }
+});
+
+test('revoke reports a run it cannot identify and sends nothing', async () => {
+  const bad = [{ code: running('code', { repository_id: 2 }) }, { code: running('code', { repository_id: 2, status: 'done' }) },
+    { code: running('code', { run_id: undefined }) }, { code: running('code', { service: 'tfactory' }) }, {}];
+  for (const runs of bad) {
+    const f = await revokeFixture();
+    await f.run();
+    f.runs(runs);
+    await f.revoke();
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.stopRows().map(row => [row.state, row.detail]), [['uncertain', notStopped('build')]]);
+  }
+  let broken = false, card;
+  const f = await revokeFixture({ getCard: async () => { if (broken) throw new Error('down'); return { card, inRepository: true }; } });
+  card = f.card;
+  await f.run();
+  broken = true;
+  await f.revoke();
+  assert.deepEqual([f.sent, f.stopRows()[0].detail], [[], notStopped('build')]);
+});
+
+test('revoke retries a revision mismatch once and closes the row', async () => {
+  const mismatch = { outcome: 'refused', reason: 'revision_mismatch' };
+  for (const [change, sends, state, detail] of [
+    [{ revision: 6 }, 2, 'stopped', "FCT-9's build was stopped. Later stages are held."],
+    [{ run_id: NEW_RUN }, 1, 'refused', 'That run has changed or finished. Nothing was stopped.'],
+    [{ run_id: undefined }, 1, 'uncertain', notStopped('build')],
+  ]) {
+    let f;
+    f = await revokeFixture({ stop: (args, count) => {
+      if (count > 1) return { outcome: 'stopped' };
+      f.runs({ code: running('code', change) });
+      return mismatch;
+    } });
+    await f.run();
+    f.runs({ code: running('code') });
+    await f.revoke();
+    assert.equal(f.sent.length, sends);
+    if (sends === 2) assert.equal(f.sent[1].revision, 6);
+    assert.deepEqual(f.stopRows().map(row => [row.state, row.detail]), [[state, detail]]);
+  }
+  const f = await revokeFixture({ stop: () => mismatch });
+  await f.run();
+  f.runs({ code: running('code') });
+  await f.revoke();
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(f.stopRows().map(row => [row.state, row.detail]), [['refused', notStopped('build')]]);
+});
+
+test('revoke reports failed, refused and uncertain stops and carries on', async () => {
+  for (const [stop, state] of [[() => ({ outcome: 'failed' }), 'failed'],
+    [() => ({ outcome: 'refused', reason: 'not_stoppable' }), 'refused'], [() => { throw new Error('lost'); }, 'uncertain']]) {
+    const f = await revokeFixture({ action: 'run_card', stages: ['code', 'test'], stop });
+    await f.run();
+    allRunning(f);
+    await f.revoke();
+    assert.equal(f.sent.length, 2);
+    assert.deepEqual(f.stopRows().map(row => [row.state, row.detail]), [[state, notStopped('tests')], [state, notStopped('build')]]);
+  }
+});
+
+test('revoke confirms an accepted stop', async () => {
+  const f = await revokeFixture({ stop: () => ({ outcome: 'stop accepted' }) });
+  await f.run();
+  f.runs({ code: running('code') });
+  const timers = [];
+  f.clock.setTimeout = fn => { timers.push(fn); return {}; };
+  f.clock.clearTimeout = () => {};
+  await f.revoke();
+  assert.equal(f.stopRows()[0].state, 'stop accepted');
+  f.runs({ code: running('code', { status: 'stopped' }) });
+  timers.at(-1)();
+  await settled();
+  assert.equal(f.stopRows()[0].state, 'stopped');
+});
+
+test('revoke stops a duplicated attempt once, even when the record cannot be written', async () => {
+  let failing = false;
+  const f = await revokeFixture({ append: ({ action }) => { if (failing && action === 'stop_stage') throw new Error('disk'); } });
+  await f.run();
+  await f.run();
+  assert.equal(f.writes.length, 2);
+  f.runs({ code: running('code') });
+  failing = true;
+  await f.revoke();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.spoken().at(-1), "FCT-9's build was stopped. Later stages are held.");
+});
+
+test('revoke sends the stop but says nothing into a call that replaced or ended mid-stop', async () => {
+  for (const change of [f => f.manager.startCall(2), f => f.manager.endCall()]) {
+    const card = deferred(), reading = deferred();
+    let hold = false, current;
+    const f = await revokeFixture({ getCard: async () => {
+      if (hold) { reading.resolve(); await card.promise; }
+      return { card: current, inRepository: true };
+    } });
+    current = f.card;
+    await f.run();
+    f.runs({ code: running('code') });
+    hold = true;
+    await f.revoke();
+    await reading.promise;
+    await change(f);
+    card.resolve();
+    await settled();
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.events.filter(event => event.type === 'action-result').at(-1).generation, 1);
+  }
+});
+
+test('revoke only: expiry, call end, switches off, plan_card and another grant stop nothing', async () => {
+  for (const [options, end] of [
+    [{}, f => f.expire()],
+    [{}, f => f.grants.endCall('session', 'call-ended')],
+    [{ stageStop: false }, f => f.revoke()],
+    [{ stageStop: undefined }, f => f.revoke()],
+    [{ elevated: false }, f => f.revoke()],
+    [{ action: 'plan_card', stages: ['plan'] }, f => f.revoke()],
+  ]) {
+    const f = await revokeFixture(options);
+    await f.run();
+    assert.equal(f.writes.length, 1);
+    allRunning(f);
+    await end(f);
+    await settled();
+    assert.deepEqual([f.sent, f.stopRows()], [[], []]);
+  }
+  const f = await revokeFixture();
+  await f.run();
+  f.grants.endCall('session', 'call-ended');
+  const second = await f.grant();
+  allRunning(f);
+  await f.revoke(second.grant_id);
+  assert.deepEqual([f.sent, f.stopRows()], [[], []]);
+});

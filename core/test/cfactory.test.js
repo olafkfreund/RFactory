@@ -568,3 +568,62 @@ test('re-review: an inherited default cannot prove a hidden pending issue target
   response.default_repository_id = 3;
   assert.equal(await source.issueCreationTarget(2, inherited), null);
 });
+
+const workRepos = { repositories: [{ id: 1, project: 'example/demo' }, { id: 2, project: 'example/two', is_default: true }], default_repository_id: 2 };
+const workCard = { card_key: 'FCT-1', repository_id: 1, issue_ref: 'example/demo#11' };
+const attempts = { plan: [], code: [{ task_id: 't1' }], test: [] };
+const workReply = { repository_id: 1, card_key: 'FCT-1', filtered: false, attempts, timeline: ['dropped'] };
+const workSchema = { type: 'object', properties: { repository_id: {}, card_key: {}, correlation_key: {} } };
+function workClient({ work = workReply, card = workCard, inputSchema = workSchema, list } = {}) {
+  const client = boardClient({ cfactory_list_git_repositories: workRepos, cfactory_get_card: card });
+  const board = client.callTool;
+  client.listed = 0;
+  client.listTools = list ?? (async () => { client.listed++; return { tools: [{ name: 'cfactory_get_workitem', inputSchema }] }; });
+  client.callTool = async function (req) {
+    if (req.name !== 'cfactory_get_workitem') return board.call(this, req);
+    this.calls.push(req);
+    if (work === 'hang') return new Promise(() => {});
+    return reply(work);
+  };
+  return client;
+}
+const reviewWork = (client, key = 'FCT-1', opts = { attempts: true }) => src(client).forRepositories([1, 2]).reviewData(key, opts);
+const workCalls = (client) => client.calls.filter((c) => c.name === 'cfactory_get_workitem');
+
+test('review attempts drop a reply that echoes another repository or card', async () => {
+  const good = workClient();
+  assert.deepEqual((await reviewWork(good)).work, { state: 'ok', attempts });
+  assert.deepEqual(workCalls(good).map((c) => c.arguments), [{ repository_id: 1, card_key: 'FCT-1' }]);
+  for (const work of [{ ...workReply, repository_id: 2 }, { ...workReply, card_key: 'FCT-2' }, { ...workReply, error: 'private marker' },
+    { ...workReply, attempts: undefined }, { ...workReply, attempts: [] }]) {
+    const result = await reviewWork(workClient({ work }));
+    assert.equal(result.found, true);
+    assert.deepEqual(result.work, { state: 'unavailable' });
+  }
+});
+
+test('review attempts are read only when asked, for an in-scope card under its own key', async () => {
+  const unasked = workClient();
+  assert.equal('work' in await reviewWork(unasked, 'FCT-1', {}), false);
+  assert.equal(unasked.listed + workCalls(unasked).length, 0);
+  const foreign = workClient({ card: { ...workCard, repository_id: 3 } });
+  assert.deepEqual(await reviewWork(foreign), { found: false });
+  assert.equal(foreign.listed + workCalls(foreign).length, 0);
+  const renamed = workClient();
+  assert.deepEqual((await reviewWork(renamed, 'fct-1')).work, { state: 'unavailable' });
+  assert.equal(renamed.listed + workCalls(renamed).length, 0);
+});
+
+test('review attempts: an old schema or a late CFactory keeps the base review', async () => {
+  const old = workClient({ inputSchema: { properties: { correlation_key: {} } } });
+  assert.deepEqual((await reviewWork(old)).work, { state: 'unsupported' });
+  assert.equal(workCalls(old).length, 0);
+  const slowList = () => new Promise((resolve) => setTimeout(() => resolve({ tools: [{ name: 'cfactory_get_workitem', inputSchema: workSchema }] }), 70));
+  for (const client of [workClient({ work: 'hang' }), workClient({ work: 'hang', list: slowList })]) {
+    const started = Date.now();
+    const result = await reviewWork(client);
+    assert.equal(result.found, true);
+    assert.deepEqual(result.work, { state: 'unavailable' });
+    assert.ok(Date.now() - started < 160, 'the work-item read shares the review deadline');
+  }
+});

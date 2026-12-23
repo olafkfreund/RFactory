@@ -60,6 +60,17 @@ test('stage stop requires a boolean and a writable CFactory source', t => {
   assert.throws(() => f.load([], env), /^Error: invalid-scope$/);
 });
 
+test('review attempts switch is a boolean for a CFactory source only', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  f.scope.review_attempts_enabled = 'true';
+  assert.throws(() => f.load(), /^Error: review-attempts-enabled$/);
+  f.scope.review_attempts_enabled = true;
+  assert.equal(f.load().review_attempts_enabled, true);
+  f.scope.source.kind = 'github';
+  assert.throws(() => f.load(), /^Error: review-attempts-enabled$/);
+});
+
 test('summary brain: switch mismatch, unsupported pair, key, URL credentials and hash mismatch are refused', t => {
   const f = fixture();
   t.after(f.cleanup);
@@ -714,6 +725,22 @@ test('agents: C1 rules, switch and output', () => {
     assert.deepEqual(secrets, [key, agentKey]);
     assert.ok(!('key' in scope.agents[0]));
 
+    f.scope.agents = [entry({ meetings: true })];
+    fs.writeFileSync(path.join(dir, 'scope.json'), JSON.stringify(f.scope));
+    const opted = {};
+    const optedScope = loadScope(path.join(dir, 'scope.json'), env, [], opted);
+    assert.equal(opted.agents[0].meetings, true);
+    assert.equal(optedScope.agents[0].meetings, true);
+    assert.ok(!('key' in optedScope.agents[0]));
+    f.scope.agents = [entry({ meetings: false })];
+    fs.writeFileSync(path.join(dir, 'scope.json'), JSON.stringify(f.scope));
+    const off = {};
+    loadScope(path.join(dir, 'scope.json'), env, [], off);
+    assert.ok(!('meetings' in off.agents[0])); // false adds nothing to the identity
+    for (const meetings of ['yes', 1, null]) fails([entry({ meetings })], 'invalid-agents');
+    fails([entry({ meetings: true, extra: 1 })], 'invalid-agents');
+    f.scope.agents = [entry()];
+
     const second = keyPath('b', 'rfk_' + 'b'.repeat(32));
     assert.equal(f.load([], env).source.repository_id, 2);
     f.scope.agents = [entry(), entry({ name: 'b', key_file: second, projects: ['repo:3'] })];
@@ -883,6 +910,19 @@ test('Factory projects validate their Jira binding and keep credentials out of p
       assert.throws(() => f.load(), /invalid-(scope|projects)/);
     }
   } finally { f.cleanup(); }
+});
+
+test('hearing_capture is an optional boolean on a project entry', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  for (const value of [true, false]) {
+    f.scope.projects = { allow: [{ id: 'repo:2', hearing_capture: value }] };
+    assert.equal(f.load().projects.allow[0].hearing_capture, value);
+  }
+  for (const value of ['true', 1, null]) {
+    f.scope.projects = { allow: [{ id: 'repo:2', hearing_capture: value }] };
+    assert.throws(() => f.load(), { message: 'invalid-projects' });
+  }
 });
 
 test('workspace grants are project-specific and require a canonical HTTPS origin', (t) => {
@@ -1329,6 +1369,34 @@ test('agreed card details are optional and require agreed items when enabled', t
   assert.throws(() => f.load([], env), error);
   delete f.scope.agreed_items_enabled;
   assert.throws(() => f.load([], env), error);
+});
+
+test('close PR evidence requires notes, writes, lookups, a CFactory source and github_read', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const tokenFile = path.join(path.dirname(f.keyFile), 'github-token');
+  fs.writeFileSync(tokenFile, 'read-only-token-value\n', { mode: 0o600 });
+  Object.assign(f.scope, { notes_enabled: true, writes_enabled: true, lookups_enabled: true });
+  f.scope.source.github_read = { owner: 'olaf', repo: 'demo', token_file: tokenFile };
+  f.scope.source.write_key_file = path.join(path.dirname(f.keyFile), 'write-key');
+  fs.writeFileSync(f.scope.source.write_key_file, 'cfk_syntheticwritekey0001\n', { mode: 0o600 });
+  const env = { RFACTORY_NOTES: 'on', RFACTORY_WRITES: 'on' };
+  const load = () => f.load([], { ...env, RFACTORY_NOTES: f.scope.notes_enabled ? 'on' : 'off',
+    RFACTORY_WRITES: f.scope.writes_enabled ? 'on' : 'off' });
+  const error = { message: 'close-pr-evidence-enabled' };
+  for (const value of [false, true]) {
+    f.scope.close_pr_evidence_enabled = value;
+    assert.deepEqual(load(), f.scope);
+  }
+  f.scope.close_pr_evidence_enabled = 'yes';
+  assert.throws(load, error);
+  f.scope.close_pr_evidence_enabled = true;
+  for (const [object, key, value] of [[f.scope, 'notes_enabled', false], [f.scope, 'writes_enabled', false],
+    [f.scope, 'lookups_enabled', false], [f.scope.source, 'kind', 'github'], [f.scope.source, 'github_read', undefined]]) {
+    const orig = object[key];
+    if (value === undefined) delete object[key]; else object[key] = value;
+    assert.throws(load, key === 'kind' ? /close-pr-evidence-enabled|invalid-scope/ : error, key);
+    object[key] = orig;
+  }
 });
 
 test('local Git binds one absolute clone path without opening it', t => {
