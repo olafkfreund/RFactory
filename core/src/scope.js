@@ -4,10 +4,11 @@ const path = require('node:path');
 const { STATES } = require('./items.js');
 const { makeRedactor } = require('./redact.js');
 const { toWhisperLanguage } = require('./stt-languages.js');
-const { checkOpenAiDestination, checkClaudeModel } = require('./brains/destination.js');
+const { checkOpenAiDestination, checkClaudeModel, destinationHash } = require('./brains/destination.js');
 const portraits = require('../../bot/avatars/manifest.json').portraits;
 
 const DESTINATIONS = new Set(['third-party', 'rfactory-host', 'other-machine']);
+const STANDALONE_SOURCES = new Set(['jira', 'github', 'gitlab', 'linear', 'local-git']);
 const LISTEN = new Set(['auto', 'platform', 'audio']);
 const name = (v) => typeof v === 'string' && /^(?!\.{1,2}$)[\w.-]+$/.test(v);
 const CLAUDE = Object.freeze({ provider: 'anthropic', model: 'default' });
@@ -189,7 +190,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const text = fs.readFileSync(file, 'utf8');
   if (makeRedactor([]).toModel(text) !== text) throw new Error('scope-credential');
   const scope = JSON.parse(text);
-  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-scope');
+  if (scope.elevated_builds_enabled === true && STANDALONE_SOURCES.has(scope.source?.kind)) throw new Error('invalid-scope');
   if (['jira', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind) &&
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
@@ -207,6 +208,18 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (Object.hasOwn(scope, 'shares_enabled') && typeof scope.shares_enabled !== 'boolean') throw new Error('shares-enabled');
   if (scope.shares_enabled === true && env.RFACTORY_SHARES !== 'on') throw new Error('shares-enabled');
   if (scope.shares_enabled !== true && env.RFACTORY_SHARES && env.RFACTORY_SHARES !== 'off') throw new Error('shares-enabled-env');
+  if (Object.hasOwn(scope, 'summary_brain_enabled') && typeof scope.summary_brain_enabled !== 'boolean') throw new Error('summary-brain-enabled');
+  if (scope.summary_brain_enabled === true) {
+    if (env.RFACTORY_SUMMARY_BRAIN !== 'on') throw new Error('summary-brain-enabled');
+    const { brain } = scope;
+    const url = typeof brain?.base_url === 'string' && URL.parse(brain.base_url);
+    if (!STANDALONE_SOURCES.has(scope.source?.kind) || brain?.kind !== 'ollama' ||
+        !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href) ||
+        typeof brain.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/.test(brain.model) ||
+        !['rfactory-host', 'other-machine'].includes(brain.destination) ||
+        Object.hasOwn(brain, 'api_key_env') || Object.hasOwn(brain, 'key_file') ||
+        brain.approved_hash !== destinationHash(brain)) throw new Error('invalid-summary-brain');
+  } else if (env.RFACTORY_SUMMARY_BRAIN !== undefined && env.RFACTORY_SUMMARY_BRAIN !== 'off') throw new Error('summary-brain-enabled-env');
   if (Object.hasOwn(scope, 'card_shares_enabled') &&
       (typeof scope.card_shares_enabled !== 'boolean' || (scope.card_shares_enabled && scope.shares_enabled !== true))) throw new Error('card-shares-enabled');
   if (Object.hasOwn(scope, 'elevated_builds_enabled') && typeof scope.elevated_builds_enabled !== 'boolean') throw new Error('elevated-builds-enabled');

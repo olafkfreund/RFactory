@@ -7,7 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const http = require('node:http');
 const { once } = require('node:events');
-const { createApp, makeLogin } = require('../server.js');
+const { createApp, standaloneApp, makeLogin } = require('../server.js');
 const { handleCall } = require('../public/app.js');
 const { makeRedactor } = require('@rfactory/core/src/redact.js');
 
@@ -24,7 +24,10 @@ const source = { snapshot: async () => ({ items, fetched_at: 'F', newest_update:
 const fakeBrain = { label: () => 'fake', turn: async () => ({ text: 'ok' }) };
 
 async function start(t, opts) {
-  const server = createApp({ roles: rolesFor(ME), ...opts });
+  return listen(t, createApp({ roles: rolesFor(ME), ...opts }));
+}
+
+async function listen(t, server) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -2734,4 +2737,107 @@ test('local Git standup reports empty and capped results and fixed deadline erro
   const response = await read();
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: 'source-timeout' });
+});
+
+function highlightFixture(kind = 'github') {
+  const raw = { items: [{ id: 'A', state: 'in_progress' }], fetched_at: '2026-12-23T10:00:00Z',
+    newest_update: '2026-12-23T09:00:00Z', truncated: false };
+  return { scope: { source: { kind, project: 'demo', team_id: 'demo' }, brain: { model: 'local', destination: 'rfactory-host' } },
+    source: { kind, snapshot: async () => raw }, redactor: makeRedactor([]), roles: rolesFor(ME) };
+}
+
+const postStandup = (request) => request('/api/standup', { method: 'POST' });
+
+test('highlights off: five sources unchanged, brain never called', async t => {
+  const expected = {
+    'github': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'gitlab': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"GitLab project demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'jira': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Jira project demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'linear': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Linear team demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'local-git': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Branches: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown. No tracker data. Branch activity is inferred.","summary_error":null,"destination":"the server"}',
+  };
+  let calls = 0;
+  for (const [kind, text] of Object.entries(expected)) {
+    const request = await listen(t, standaloneApp({ ...highlightFixture(kind), env: { RFACTORY_SUMMARY_BRAIN: 'off' },
+      highlightSnapshot: () => { calls++; return ['A']; } }));
+    assert.equal(await (await postStandup(request)).text(), text, kind);
+  }
+  assert.equal(calls, 0);
+});
+
+test('highlights on: tally, server-written states, destination label', async t => {
+  const opts = highlightFixture();
+  opts.scope.summary_brain_enabled = true;
+  const env = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const raw = await opts.source.snapshot();
+  let calls = 0;
+  const request = await listen(t, standaloneApp({ ...opts, env, highlightSnapshot: (brain, snapshot, redactor, options) => {
+    calls++;
+    assert.equal(brain, opts.scope.brain);
+    assert.equal(redactor, opts.redactor);
+    assert.equal(snapshot, raw);
+    assert.equal(options.env, env);
+    return ['A'];
+  } }));
+  const body = await (await postStandup(request)).json();
+  assert.equal(body.summary, 'Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown. Highlights: A (in progress)');
+  assert.equal(body.summary_error, null);
+  assert.equal(body.destination, 'ollama local (rfactory-host)');
+
+  raw.items = [];
+  const empty = await (await postStandup(request)).json();
+  assert.equal(empty.summary, 'Repository: 0 done, 0 in progress, 0 blocked, 0 left, 0 unknown.');
+  assert.equal(empty.summary_error, null);
+  assert.equal(empty.destination, 'the server');
+  assert.equal(calls, 1);
+});
+
+test('highlights failure: tally, code, the server, busy cleared, unknown error becomes summary-unavailable', async t => {
+  for (const message of ['destination-changed', 'destination-override', 'destination-redirect',
+    'summary-timeout', 'summary-invalid', 'summary-unavailable', 'private-marker']) {
+    let calls = 0;
+    const request = await start(t, { ...highlightFixture(), highlight: () => { calls++; throw new Error(message); } });
+    for (let i = 0; i < 2; i++) {
+      const response = await postStandup(request);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.summary, 'Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.');
+      assert.equal(body.summary_error, message === 'private-marker' ? 'summary-unavailable' : message);
+      assert.equal(body.destination, 'the server');
+    }
+    assert.equal(calls, 1);
+  }
+});
+
+test('highlights are reused for 60 seconds', async t => {
+  const opts = highlightFixture();
+  const raw = await opts.source.snapshot();
+  raw.items.push({ id: 'B', state: 'blocked' });
+  let time = 0, calls = 0;
+  const request = await start(t, { ...opts, now: () => time, highlight: () => ++calls === 1 ? ['B', 'A'] : ['A'] });
+  const summary = async () => (await (await postStandup(request)).json()).summary;
+  assert.match(await summary(), / Highlights: B \(blocked\), A \(in progress\)$/);
+  raw.items.shift();
+  raw.items[0].state = 'done';
+  time = 59999;
+  assert.match(await summary(), / Highlights: B \(done\)$/);
+  assert.equal(calls, 1);
+  raw.items.push({ id: 'A', state: 'unknown' });
+  time = 60000;
+  assert.match(await summary(), / Highlights: A \(unknown\)$/);
+  assert.equal(calls, 2);
+});
+
+test('reused ids that left the snapshot give summary-invalid and the server destination', async t => {
+  const opts = highlightFixture();
+  const raw = await opts.source.snapshot();
+  let calls = 0;
+  const request = await start(t, { ...opts, now: () => 0, highlight: () => { calls++; return ['A']; } });
+  assert.match((await (await postStandup(request)).json()).summary, / Highlights: A \(in progress\)$/);
+  raw.items = [{ id: 'B', state: 'blocked' }];
+  const body = await (await postStandup(request)).json();
+  assert.equal(body.summary, 'Repository: 0 done, 0 in progress, 1 blocked, 0 left, 0 unknown.');
+  assert.equal(body.summary_error, 'summary-invalid');
+  assert.equal(body.destination, 'the server');
+  assert.equal(calls, 1);
 });

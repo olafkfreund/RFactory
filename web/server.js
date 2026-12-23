@@ -88,7 +88,7 @@ function keepAlive(desktop_id, runner, ms) {
   t.unref();
 }
 
-function createApp({ source, redactor, roles, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
+function createApp({ source, redactor, roles, highlight = null, now = Date.now, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
   const restricted = ['jira', 'gitlab', 'linear', 'local-git'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
@@ -216,6 +216,8 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
   }
 
   const WORDS = { done: 'done', in_progress: 'in progress', blocked: 'blocked', left: 'left', unknown: 'unknown' };
+  const highlightErrors = ['destination-changed', 'destination-override', 'destination-redirect', 'summary-timeout', 'summary-invalid', 'summary-unavailable'];
+  let outcome, expiresAt;
   async function standaloneStandup(view) {
     let raw;
     try { raw = await view.snapshot(); }
@@ -243,9 +245,25 @@ function createApp({ source, redactor, roles, call = null, schedule = null, acti
     } else {
       summary = `Repository: ${tally}.${raw.truncated ? ' The repository has more items than were read.' : ''}`;
     }
+    let summary_error = null, destination = 'the server';
+    if (highlight && raw.items.length) {
+      if (!outcome || now() >= expiresAt) {
+        try { outcome = { ids: await highlight(raw) }; }
+        catch (error) { outcome = { error: highlightErrors.includes(error?.message) ? error.message : 'summary-unavailable' }; }
+        expiresAt = now() + 60000;
+      }
+      if (outcome.error) summary_error = outcome.error;
+      else {
+        const selected = outcome.ids.map(id => raw.items.find(item => item.id === id)).filter(Boolean);
+        if (selected.length) {
+          summary += ' Highlights: ' + selected.map(item => `${item.id} (${WORDS[item.state]})`).join(', ');
+          destination = `ollama ${scope.brain.model} (${scope.brain.destination})`;
+        } else summary_error = 'summary-invalid';
+      }
+    }
     // Titles, states and evidence come from the source.
     return [200, redactor.toModel({ items: raw.items, counts, unknown: raw.items.filter((i) => i.state === 'unknown'),
-      fetched_at: raw.fetched_at, newest_update: raw.newest_update, truncated: raw.truncated, summary, summary_error: null, destination: 'the server' })];
+      fetched_at: raw.fetched_at, newest_update: raw.newest_update, truncated: raw.truncated, summary, summary_error, destination })];
   }
 
   async function standup(view) {
@@ -875,6 +893,15 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
+function standaloneApp({ scope, source, redactor, roles, commit, env, highlightSnapshot }) {
+  let highlight = null;
+  if (scope.summary_brain_enabled === true) {
+    highlightSnapshot ??= require('@rfactory/core/src/brains/openai-compat.js').highlightSnapshot;
+    highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env });
+  }
+  return createApp({ scope, source, redactor, roles, commit, highlight });
+}
+
 async function main() {
   refuseKeyEnv(process.env);
   const roles = require('@rfactory/core/src/roles.js').loadRoles(process.env);
@@ -889,7 +916,7 @@ async function main() {
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
   if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
-    return createApp({ source, scope, redactor: makeRedactor(secrets), roles, commit: process.env.RFACTORY_COMMIT || '' })
+    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
@@ -985,4 +1012,4 @@ if (require.main === module) {
   main().catch((error) => { console.error(`rfactory-web: ${String(error.message).split(':')[0]}`); process.exit(1); });
 }
 
-module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };
+module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, standaloneApp, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };

@@ -977,6 +977,39 @@ test('GitHub reply renders the five lists, hides the CFactory sections and shows
   assert.equal(byId.summary.textContent, 'Repository: 1 done, 1 in progress, 1 blocked, 1 left, 1 unknown.');
 });
 
+test('standalone page: highlights destination for all five sources', async (t) => {
+  const boardDestination = 'Summary by the server; card keys, states and counts are checked against the board.';
+  const serverDestinations = {
+    github: boardDestination,
+    gitlab: boardDestination,
+    jira: 'Summary by the server; counts are taken from Jira.',
+    linear: 'Summary by the server. Counts are taken from Linear issue workflow states.',
+    'local-git': 'Branch counts are inferred from the local clone.',
+  };
+  for (const [source, serverDestination] of Object.entries(serverDestinations)) {
+    await t.test(source, async (t) => {
+      const reply = { ...base, items: [], unknown: [], destination: 'the server' };
+      const { doc, byId } = await projectPage(t, '/', {
+        config: { source, projects: false },
+        routes: { '/api/standup': [200, reply] },
+      });
+      assert.equal(byId.destination.textContent, serverDestination);
+      render(doc, { ...reply, destination: 'ollama qwen2.5 (rfactory-host)' });
+      assert.equal(byId.destination.textContent, 'Summary counts by the server; highlights chosen by ollama qwen2.5 (rfactory-host) and checked against the list.');
+    });
+  }
+});
+
+test('standalone page: summary and error together', async (t) => {
+  const reply = { ...base, items: [], unknown: [], summary: 'Repository: 0 done.',
+    summary_error: 'summary-timeout', destination: 'the server' };
+  const { byId } = await projectPage(t, '/', {
+    config: { source: 'github', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  assert.equal(byId.summary.textContent, 'Repository: 0 done. No highlights (summary-timeout).');
+});
+
 // slice #59: the page in Jira mode
 test('Jira mode: no call panel, no streams, only /api/config-driven standup requests', async (t) => {
   const p = await projectPage(t, '/', {
@@ -1723,7 +1756,7 @@ test('Linear standalone page shows workflow names as text, source, issue freshne
     id: 'LIN-' + n, state, source_state: '<b>Status ' + n + '</b>', title: '<img src=x>',
     url: 'https://github.com/o/r/issues/1', evidence: [],
   }));
-  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z',
+  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z', destination: 'the server',
     truncated: true, summary: 'Linear team: 1 done. The team has more issues than were read.' };
   const p = await projectPage(t, '/', { config: { source: 'linear', projects: false },
     routes: { '/api/standup': [200, reply] } });
@@ -2123,7 +2156,7 @@ test('stale Leave explains the changed call and refreshes its generation', async
 test('local Git renders inert branch text and runs only the standup', async t => {
   const item = { id: 'branch:x', kind: 'branch', title: '<img src=x>', url: 'https://github.com/o/r/issues/1',
     evidence: ['<script>tip</script>'], state: 'done' };
-  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z',
+  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z', destination: 'the server',
     summary: 'Branches: 1 done. No tracker data. Branch activity is inferred.' };
   const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
     routes: { '/api/standup': [200, reply] } });

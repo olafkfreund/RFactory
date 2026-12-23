@@ -148,11 +148,38 @@ Set `summary_brain_enabled` to `false` and `RFACTORY_SUMMARY_BRAIN=off`: the pag
 
 ## Deviations
 
-None yet.
+- Step 2: `highlightSnapshot` also refuses `OPENAI_CUSTOM_HEADERS` when it is set in the real `process.env`, not only in the injected `env`, because the SDK reads it from the process (openai 7.57.0 `client.js:254`).
+- Step 2: a missing title is sent as an empty string (`String(title ?? '')`), after agy's diff finding F2.
+- Step 4: `createApp` also takes `now = Date.now`, so the test can drive the 60-second reuse.
+- Step 5: two existing page fixtures (Linear, local Git) now set `destination: 'the server'`, which is what the server sends; their old placeholder `'d'` would now count as a brain destination.
+- Step 6: Codex first turned the base GitHub example in the README into the opt-in example, which broke the existing test "the README \"Without the Factories\" scope file loads". The manager restored the base example, gave "Brain highlights" its own JSON snippet, and made the README test merge the two. The manager also moved the operator guide section out of "Scopes" (agy F1).
+- Traps: `npm ci` was run in `core/` and `web/` of the worktree as the plan says; no lockfile changed.
 
 ## Evidence
 
+- 1: `cd core && node --test test/scope.test.js` → tests 59, pass 59, fail 0
+- 1 red: `cd core && node --test test/scope.test.js` → with `core/src/scope.js` from HEAD: pass 58, fail 1 (Missing expected exception)
+- 2: `cd core && node --test test/brain.test.js` → tests 15, pass 15, fail 0
+- 2 red: `cd core && node --test test/brain.test.js` → with `core/src/brains/openai-compat.js` from HEAD: pass 9, fail 6 (highlightSnapshot is not a function)
+- 3: `cd core && node --test test/cli.test.js` → tests 15, pass 15, fail 0
+- 4: `cd web && node --test test/server.test.js` → tests 110, pass 110, fail 0
+- 4 red: `cd web && node --test test/server.test.js` → with `web/server.js` from HEAD: pass 105, fail 5 (the five new highlights tests)
+- 5: `cd web && node --test test/app.test.js` → tests 69, pass 69, fail 0
+- 6: `cd core && node --test test/readme.test.js` → tests 7, pass 7, fail 0
+- O1: `cd web && node --test --test-name-pattern='highlights off' test/server.test.js` → pass 1, fail 0; it also passes against `web/server.js` from HEAD with only the new export name added, so the recorded texts are the pre-change responses
+- O2: `cd core && node --test test/brain.test.js` → pass 15, fail 0
+- O2: `cd web && node --test test/server.test.js test/app.test.js` → tests 179, pass 179, fail 0
+- O3: `cd web && node --test test/server.test.js test/app.test.js` → tests 179, pass 179, fail 0
+- O4: `cd core && node --test test/scope.test.js` → tests 59, pass 59, fail 0
+- O5: `cd core && node --test test/cli.test.js` → tests 15, pass 15, fail 0
+- 6: `cd core && node --test` → tests 674, pass 673, skipped 1, fail 0
+- 4: `cd web && node --test` → tests 769, pass 767, skipped 2, fail 0
+
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 `## Brain highlights` sat inside `## Scopes` in the operator guide and pulled two later parts under it => fixed (docs/operator-guide.md)
+- agy-diff r1 F2 a missing item title would throw in `highlightSnapshot` and show as `summary-unavailable` => fixed (core/src/brains/openai-compat.js)
 
 - codex-plan r1: 7 findings
 - codex-plan r1 F1 [blocker] the SDK reads `OPENAI_CUSTOM_HEADERS` into request headers and no guard refuses it => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
