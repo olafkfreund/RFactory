@@ -116,3 +116,6 @@ None yet.
 - codex-plan r1 F1 [blocker] a refused meeting list does not prove a meeting hid the notes, so a downgrade could hide a real missing note => fixed (plan r2: hint only, verdict stays FAIL; unknown probe results keep FAIL)
 - codex-plan r1 F2 [blocker] `no new action item` also covers visible nonmatching notes => fixed (plan r2: the hint needs no notes event in the window; a regression case is added)
 - codex-plan r1 F3 the checks did not exercise the shell probe or prove continuation => fixed (plan r2: a classifier with unit tests, a stubbed probe check, no change to blocking)
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 the probe reads at most 64 KiB, so a longer meetings list gives access "unknown" => rejected: "unknown" never adds the hint, so the verdict stays a plain FAIL; safe by design
+- claude-diff r1 F2 the hint condition matches the plan's three conditions; no defect => rejected: informational, no change needed
