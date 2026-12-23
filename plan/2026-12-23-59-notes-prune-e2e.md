@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 59
 coders:
   1: codex # Independent: test-only, passes its own check alone.
