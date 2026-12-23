@@ -64,6 +64,43 @@ test('vm spawn: a refused desktop is a failed child with the reason on stderr; k
   assert.deepEqual(f.destroyed, ['ab12']);
 });
 
+async function failedCall(runner) {
+  const logs = [];
+  const child = createVmSpawn({ runner, scope: 's', tries: 1, errorLog: (line) => logs.push(line) })();
+  let stderr = '';
+  child.stderr.on('data', (data) => { stderr += data; });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  child.stdin.write(`${LINK}\n`);
+  assert.equal(await closed, 1);
+  return { child, stderr, logs };
+}
+
+test('vm spawn: failure text names only known refusal codes', async () => {
+  for (const error of ['capacity', 'bad-request', 'cleanup-blocked', 'preflight-failed', 'boot-failed']) {
+    const f = fake({ create: { status: 409, body: { error, message: 'canary.internal' } } });
+    const { stderr, logs } = await failedCall(f.runner);
+    assert.equal(stderr, `desktop call failed: runner refused: ${error}\n`);
+    assert.deepEqual(logs, []);
+  }
+  const error = 'connect ECONNREFUSED code-canary.internal:8443';
+  const f = fake({ create: { status: 500, body: { error, message: 'message-canary.internal' } } });
+  const { child, stderr, logs } = await failedCall(f.runner);
+  assert.equal(stderr, 'desktop call failed: runner refused\n');
+  assert.deepEqual(logs, [`desktop call failed: runner refused: ${error}`]);
+  assert.equal(child.safeStderr, true);
+});
+
+test('vm spawn: failure text hides transport errors', async () => {
+  for (const method of ['create', 'openCall']) {
+    const f = fake();
+    f.runner[method] = async () => { throw new Error('connect ECONNREFUSED canary.internal:8443'); };
+    const { stderr, logs } = await failedCall(f.runner);
+    assert.equal(stderr, 'desktop call failed: runner unreachable\n');
+    assert.deepEqual(logs, ['desktop call failed: connect ECONNREFUSED canary.internal:8443']);
+    assert.deepEqual(f.destroyed, method === 'openCall' ? ['ab12'] : []);
+  }
+});
+
 test('vm spawn: a kill while the desktop is being created still destroys it', async () => {
   const f = fake();
   let made;

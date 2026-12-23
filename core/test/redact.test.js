@@ -843,3 +843,111 @@ test('the evicted view never shows a line that the eager carry alone masks (fixe
     });
   }
 });
+
+function rollingLog(r, keep) {
+  let held = [];
+  let sticky;
+  let pem = {};
+  return (batch) => {
+    held.push(...batch);
+    if (held.length > keep) {
+      const spansOut = [];
+      r.logSafeWindow(held, { ...pem, sticky, spansOut });
+      const dropped = held.splice(0, held.length - keep);
+      const state = r.pemSpans(dropped.join('\n'), pem.pemOpen, pem.partialMarker, true, pem.pemExact);
+      pem = { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: state.exact };
+      sticky = spansOut.slice(-keep);
+    }
+    const spansOut = [];
+    const render = r.logSafeWindow(held, sticky ? { ...pem, sticky, spansOut } : pem);
+    if (sticky) sticky = spansOut;
+    return { render, spansOut, held, pem };
+  };
+}
+
+test('#139 (a) the first oversized batch keeps the entire recognised chain masked', () => {
+  const push = rollingLog(makeRedactor([]), 400);
+  const { render } = push(['f'.repeat(80), ...Array(200).fill('ab~'.repeat(14)),
+    'shortpayload', ...Array(199).fill('')]);
+  assert.equal(render.length, 400);
+  for (const line of render.slice(0, 201)) assert.equal(line, '[redacted]');
+});
+
+test('#139 (b) a chain masks a continuation arriving after seed eviction', () => {
+  for (const cr of ['', '\r']) {
+    const push = rollingLog(makeRedactor([]), 400);
+    const chain = 'ab~'.repeat(14) + cr;
+    push(['f'.repeat(80) + cr, ...Array(399).fill(chain)]);
+    push([chain]);
+    assert.equal(push(['shortpayload' + cr]).render.at(-1), '[redacted]' + cr);
+  }
+});
+
+test('#139 (c) a split token retains its exact mask after losing its prefix', () => {
+  for (const cr of ['', '\r']) {
+    for (const [prefix, suffix] of [['f'.repeat(41), 'a'.repeat(39)], ['Bearer', 'z'.repeat(20)]]) {
+      const push = rollingLog(makeRedactor([]), 1);
+      const { render } = push([prefix + cr, '  ' + suffix + ' trailing prose' + cr]);
+      assert.deepEqual(render, ['  [redacted] trailing prose' + cr]);
+    }
+  }
+});
+
+test('#139 (d) spans follow provider items across embedded newlines and evictions', () => {
+  const push = rollingLog(makeRedactor([]), 2);
+  const chain = 'ab~'.repeat(14);
+  const item = chain + ' visible\n😀 ' + 'f'.repeat(80);
+  const first = push(['f'.repeat(80), item, chain]);
+  assert.deepEqual(first.spansOut[0], [[0, 42], [54, 134]]);
+  assert.deepEqual(first.render, ['[redacted] visible', '😀 [redacted]', '[redacted]']);
+  const next = push(['shortpayload']);
+  assert.deepEqual(next.spansOut, [[[0, 42]], [[0, 12]]]);
+  assert.deepEqual(next.render, ['[redacted]', '[redacted]']);
+});
+
+test('#139 (e) a retained long PEM end marker cannot extend a mask into harmless text', () => {
+  const push = rollingLog(makeRedactor([]), 1);
+  const label = 'LONG '.repeat(6) + 'KEY';
+  assert.deepEqual(push(['-----BEGIN ' + label + '-----', '-----END ' + label + '-----']).render, ['[redacted]']);
+  assert.deepEqual(push(['harmless']).render, ['harmless']);
+});
+
+test('#139 (f) sticky masks contain every retained-window non-PEM range (fixed seed)', () => {
+  const r = makeRedactor([]);
+  let seed = 139;
+  const rnd = (n) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 2 ** 32 * n);
+  };
+  const long = 'A '.repeat(31) + 'Y-----';
+  const markers = ['-----BEGIN KEY-----', '-----END KEY-----', '-----BEGIN ' + long, '-----END ' + long];
+  const plain = ['short payload', 'short payload token=abcdef', '', '  ', '\r', 'dummy\r',
+    'IN X-----END KEY-----', 'f'.repeat(80), 'ab~'.repeat(14)];
+  const cr = () => ['', '\r', '\r\r'][rnd(3)];
+  for (let round = 0; round < 3000; round++) {
+    const keep = 1 + rnd(6);
+    const push = rollingLog(r, keep);
+    for (let batch = 0; batch < 3; batch++) {
+      const lines = [];
+      const size = batch === 0 ? keep + 1 + rnd(3) : 1 + rnd(4);
+      while (lines.length < size) {
+        if (rnd(2)) lines.push(plain[rnd(plain.length)] + cr());
+        else {
+          const marker = markers[rnd(markers.length)];
+          const at = rnd(marker.length + 1);
+          lines.push(marker.slice(0, at) + cr());
+          if (rnd(3) === 0) lines.push(['', ' ', '\r', ' \r'][rnd(4)]);
+          lines.push(marker.slice(at) + cr());
+        }
+      }
+      const { held, pem, spansOut } = push(lines);
+      const fresh = [];
+      r.logSafeWindow(held, { ...pem, spansOut: fresh });
+      fresh.forEach((ranges, i) => {
+        for (const [start, end] of ranges) {
+          assert.ok(spansOut[i].some(([a, b]) => a <= start && end <= b), JSON.stringify({ round, batch, i, start, end }));
+        }
+      });
+    }
+  }
+});

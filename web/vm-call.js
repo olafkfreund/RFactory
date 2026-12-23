@@ -4,6 +4,9 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { randomUUID, createHash } = require('node:crypto');
 
+const refusalCodes = new Set(['capacity', 'bad-request', 'cleanup-blocked', 'preflight-failed', 'boot-failed']);
+class CallFailure extends Error {}
+
 // meet.google.com, *.zoom.us, *.slack.com, teams.microsoft.com, teams.live.com; anything else is refused before a VM exists
 function platformOf(link) {
   let u;
@@ -26,11 +29,14 @@ function firstLine(stream) {
 // A spawn() for call.js whose "child process" is the call worker in a desktop VM (plan 13c):
 // stdin/stdout are the worker's lines over the runner's call stream, so call.js drives it as it drives a pod child.
 // `kill` ends the VM (call.js uses it where a pod child gets a signal). runner: the mTLS client.
-function createVmSpawn({ runner, scope, startupTiming = process.env.RFACTORY_STARTUP_TIMING === '1', timingLog = console.log, heartbeatMs = 10000, tries = 120, retryMs = 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+function createVmSpawn({ runner, scope, startupTiming = process.env.RFACTORY_STARTUP_TIMING === '1', timingLog = console.log, errorLog = console.error, heartbeatMs = 10000, tries = 120, retryMs = 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   return (_cmd, _args, opts) => {
     const avatar = opts?.env?.RFACTORY_AVATAR; // call.js's chosen portrait; the guest bot validates it against its manifest
     const { RFACTORY_LISTEN: listen, RFACTORY_LANGUAGE: language } = opts?.env || {};
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      safeStderr: true, // Only fixed text is written to this stderr.
+    });
     const callId = randomUUID();
     let timing;
     if (startupTiming) child.acceptStartup = (generation, platform) => {
@@ -56,13 +62,18 @@ function createVmSpawn({ runner, scope, startupTiming = process.env.RFACTORY_STA
     (async () => {
       const platform = platformOf(await firstLine(child.stdin));
       if (closed) return;
-      if (!platform) throw new Error('unsupported call link');
+      if (!platform) throw new CallFailure('unsupported call link');
       timing?.('create-requested');
       creating = runner.create({ call_id: callId, scope, platform, ...(avatar ? { avatar } : {}),
         ...(listen ? { listen } : {}), ...(language ? { language } : {}) })
         .then((made) => { if (made.status === 200) id = made.body.desktop_id; return made; });
       const made = await creating;
-      if (made.status !== 200) throw new Error(`runner refused: ${made.body && made.body.error}`);
+      if (made.status !== 200) {
+        const code = made.body?.error;
+        if (refusalCodes.has(code)) throw new CallFailure(`runner refused: ${code}`);
+        errorLog(`desktop call failed: runner refused: ${code}`);
+        throw new CallFailure('runner refused');
+      }
       child.desktop_id = id;
       if (closed) return; // killed while the VM was being created: close() destroys it
       // the runner ends a VM with no server heartbeat after 60 s, and the guest channel can take up to 2 minutes to appear
@@ -76,7 +87,11 @@ function createVmSpawn({ runner, scope, startupTiming = process.env.RFACTORY_STA
       sock.on('error', () => close());
       sock.pipe(child.stdout, { end: false });
       child.stdin.pipe(sock);
-    })().catch((error) => close(`desktop call failed: ${error.message}\n`));
+    })().catch((error) => {
+      if (error instanceof CallFailure) return close(`desktop call failed: ${error.message}\n`);
+      errorLog(`desktop call failed: ${error?.message}`);
+      close('desktop call failed: runner unreachable\n');
+    });
     return child;
   };
 }
