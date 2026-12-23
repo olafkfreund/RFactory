@@ -43,6 +43,23 @@ test('loads CFactory and Claude CLI scope, collecting the key for redaction', ()
   } finally { f.cleanup(); }
 });
 
+test('stage stop requires a boolean and a writable CFactory source', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const env = { RFACTORY_WRITES: 'on' };
+  f.scope.stage_stop_enabled = 'true';
+  assert.throws(() => f.load(), /^Error: stage-stop-enabled$/);
+  f.scope.stage_stop_enabled = true;
+  assert.throws(() => f.load(), /^Error: stage-stop-enabled$/);
+  f.scope.writes_enabled = true;
+  f.scope.source.write_key_file = f.keyFile;
+  assert.equal(f.load([], env).stage_stop_enabled, true);
+  f.scope.source.kind = 'github';
+  assert.throws(() => f.load([], env), /^Error: stage-stop-enabled$/);
+  f.scope.source.kind = 'linear';
+  assert.throws(() => f.load([], env), /^Error: invalid-scope$/);
+});
+
 test('provider choices are project-specific, destination approved and backed by a private key file', (t) => {
   const f = fixture(); t.after(f.cleanup);
   const keyFile = path.join(path.dirname(f.keyFile), 'broker-openai');

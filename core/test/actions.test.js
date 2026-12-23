@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
+const { hasAllowedFields, validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText } = require('../src/actions/allowlist.js');
-const { deriveEffects, describe, cardWriteNeedsElevation } = require('../src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const context = { scope: { source: { repository_id: 2 } }, snapshotKeys: new Set(['FCT-9']), redactor: makeRedactor([]) };
@@ -38,6 +38,31 @@ test('project create selects an allowed repository, asks when ambiguous, and nev
   assert.equal(check({ title: 'New', issue_ref: 'owner/first#1' }).ok, false);
   assert.equal(validate(proposal('move_card', { card_key: 'FCT-9', repository_id: 1, status: 'ready' }),
     { ...context, repositories }).ok, false);
+});
+
+test('stop proposals require the stage flag and accept only a known card and stage', () => {
+  const args = { card_key: 'FCT-9', stage: 'test' };
+  const stop = proposal('stop_stage', args);
+  const refusal = { ok: false, reason: "I can't do that." };
+  for (const stageStop of [undefined, false, 1]) {
+    assert.equal(hasAllowedFields(stop, undefined, stageStop), false);
+    assert.deepEqual(validate(stop, { ...context, stageStop }), refusal);
+  }
+  const enabled = { ...context, stageStop: true, repositories: [{ id: 2 }] };
+  for (const stage of ['plan', 'code', 'test']) {
+    const proposed = proposal('stop_stage', { ...args, stage });
+    assert.equal(hasAllowedFields(proposed, enabled.repositories, true), true);
+    assert.deepEqual(validate(proposed, enabled), { ok: true, payload: proposed });
+  }
+  for (const extra of [{ run_id: 'run' }, { expected_revision: 1 }, { revision: 1 }, { repository_id: 2 }]) {
+    const proposed = proposal('stop_stage', { ...args, ...extra });
+    assert.equal(hasAllowedFields(proposed, enabled.repositories, true), false);
+    assert.deepEqual(validate(proposed, enabled), refusal);
+  }
+  for (const invalid of [{ card_key: 'FCT-9' }, { stage: 'test' },
+    { ...args, stage: 'other' }, { ...args, card_key: 'FCT-10' }]) {
+    assert.deepEqual(validate(proposal('stop_stage', invalid), enabled), refusal);
+  }
 });
 
 test('each action refuses an invalid or out-of-bounds argument', () => {
@@ -99,6 +124,40 @@ test('hard-tier intake retries planning before queued code, and stopping code st
   const stopping = deriveEffects('update_card', { title: 'Edit' }, { ...ready, stage_runs: { code: { status: 'stopping' } } });
   assert.deepEqual(stopping.stages, []);
   assert.equal(stopping.startsWork, false);
+});
+
+test('stop effects name the stage and service and reserve no work', () => {
+  for (const [stage, status, text] of [
+    ['plan', 'queued', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves."],
+    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; the stop holds the later stages."],
+    ['code', 'dispatched', "Stop the build on FCT-9, 'Dark theme', in AIFactory. Later stages will not start by themselves."],
+    ['test', 'dispatched', "Stop the tests on FCT-9, 'Dark theme', in TFactory. Later stages will not start by themselves."],
+  ]) {
+    const args = { card_key: card.card_key, stage };
+    const effects = deriveEffects('stop_stage', args, { ...card, stage_runs: { [stage]: { status } } });
+    assert.deepEqual(effects, { startsWork: false, stages: [], github: false, text });
+    assert.equal(cardWriteNeedsElevation('stop_stage', args, effects), false);
+  }
+});
+
+test('start actions detect stopping target stages and can start a stopped stage', () => {
+  const args = { card_key: card.card_key };
+  for (const [stage, stageAction] of [['plan', 'plan_card'], ['code', 'code_card'], ['test', 'test_card']]) {
+    const stopping = { ...card, stage_runs: { [stage]: { status: 'stopping' } } };
+    assert.equal(stopInProgress('stop_stage', stopping), false);
+    for (const action of ['plan_card', 'code_card', 'test_card', 'run_card']) {
+      assert.equal(stopInProgress(action, stopping), action === stageAction || action === 'run_card', action);
+    }
+    const stopped = { ...card, stage_runs: {
+      plan: { status: 'done' }, code: { status: 'done' }, test: { status: 'done' }, [stage]: { status: 'stopped' },
+    } };
+    for (const action of [stageAction, 'run_card']) {
+      assert.equal(stopInProgress(action, stopped), false, action);
+      const effects = deriveEffects(action, args, stopped);
+      assert.equal(effects.startsWork, true, action);
+      assert.deepEqual(effects.stages, [stage], action);
+    }
+  }
 });
 
 test('card write elevation covers creates, supplied tier or status, and inherited code effects', () => {

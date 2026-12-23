@@ -18,8 +18,14 @@ const TOOLS = Object.freeze({
   plan_card: 'cfactory_plan_card',
   code_card: 'cfactory_code_card',
   test_card: 'cfactory_test_card',
+  stop_stage: 'cfactory_stop_card_stage',
 });
 const STAGES = new Set(['run_card', 'plan_card', 'code_card', 'test_card']);
+const STOP_OUTCOMES = new Map([['stopped', 'stopped'], ['stop_accepted', 'stop accepted'], ['refused', 'refused']]);
+const STOP_REASONS = new Set([
+  'upstream_not_running', 'upstream_unconfirmed', 'upstream_stop_unsupported', 'no_upstream_id',
+  'run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable',
+]);
 
 const validKey = (key) => /^(?:cfk|acw)_[A-Za-z0-9]{16,}$/.test(key);
 
@@ -106,9 +112,14 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
     async apply(action, args, before, checkBeforeSend, checkBinding, creation) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
-      const descriptionWrite = Object.hasOwn(args, 'description');
+      const stopWrite = action === 'stop_stage';
+      const descriptionWrite = !stopWrite && Object.hasOwn(args, 'description');
+      const toolArgs = stopWrite ? { repository_id: args.repository_id, card_key: args.card_key,
+        stage: args.stage, run_id: args.run_id, expected_revision: args.revision } : args;
+      const bindingCheck = stopWrite ? undefined : checkBinding;
       const deadline = Date.now() + timeoutMs;
-      const uncertain = { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null };
+      const uncertain = stopWrite ? { outcome: 'uncertain', card: null }
+        : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null };
       let timer;
       let expired = false;
       let sent = false;
@@ -117,7 +128,12 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         reply = await Promise.race([
           getClient().then(async (c) => {
             if (expired) throw new Error('write-timeout');
-            if (descriptionWrite) {
+            if (stopWrite) {
+              const { tools } = await c.listTools();
+              if (!tools.some(tool => tool.name === TOOLS[action]))
+                return { outcome: 'failed', detail: 'CFactory cannot stop a stage here. Nothing was sent.', card: null };
+              if (expired || Date.now() >= deadline) throw new Error('write-timeout');
+            } else if (descriptionWrite) {
               const { tools } = await c.listTools();
               const type = tools.find(tool => tool.name === TOOLS[action])?.inputSchema?.properties?.description?.type;
               if (!(type === 'string' || (Array.isArray(type) && type.includes('string'))))
@@ -131,20 +147,20 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             }
             // The binding check runs after the slower description checks, so nothing awaits between it and the send.
-            if (checkBinding && (!await checkBinding() || Date.now() >= deadline)) return { outcome: 'refused' };
+            if (bindingCheck && (!await bindingCheck() || Date.now() >= deadline)) return { outcome: 'refused' };
             if (checkBeforeSend) {
               const grant = checkBeforeSend();
               if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
             }
-            if (checkBinding && (expired || Date.now() >= deadline)) return { outcome: 'refused' };
+            if (bindingCheck && (expired || Date.now() >= deadline)) return { outcome: 'refused' };
             sent = true;
-            return c.callTool({ name: TOOLS[action], arguments: args });
+            return c.callTool({ name: TOOLS[action], arguments: toolArgs });
           }),
           new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('write-timeout')); }, timeoutMs); }),
         ]);
       } catch {
         reset();
-        return sent ? uncertain : { outcome: checkBinding ? 'refused' : 'failed', detail: 'Nothing was sent.', card: null };
+        return sent ? uncertain : { outcome: bindingCheck ? 'refused' : 'failed', detail: 'Nothing was sent.', card: null };
       } finally {
         clearTimeout(timer);
       }
@@ -158,6 +174,13 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       }
       if (!result || typeof result !== 'object' || Array.isArray(result))
         return uncertain;
+      if (stopWrite) {
+        const outcome = STOP_OUTCOMES.get(result.outcome);
+        if (typeof result.error === 'string' || !outcome || !Number.isSafeInteger(result.revision) || result.revision <= 0 ||
+            ['repository_id', 'card_key', 'stage', 'run_id'].some(key => !Object.hasOwn(result, key) || result[key] !== toolArgs[key]))
+          return uncertain;
+        return { outcome, reason: STOP_REASONS.has(result.reason) ? result.reason : undefined, card: null };
+      }
       if (descriptionWrite && typeof result.error === 'string') {
         if (result.reason === 'description_conflict') return { outcome: 'refused', reason: result.reason, detail: DESCRIPTION_CONFLICT, card: null };
         if (result.reason === 'description_not_saved') return { outcome: 'failed', reason: result.reason, detail: 'The issue description could not be saved. Check the card and any linked issue.', card: null };
@@ -167,7 +190,8 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       if (typeof result.error === 'string')
         return result.error === 'Internal error'
           ? uncertain
-          : { outcome: 'failed', detail: safe(result.error), card: null };
+          : { outcome: 'failed', detail: safe(result.error), card: null,
+            ...(STAGES.has(action) && result.reason === 'stage_stopping' ? { reason: result.reason } : {}) };
       if (STAGES.has(action)) {
         if (!result.stage || typeof result.stage.ok !== 'boolean' || typeof result.stage.dispatched !== 'boolean')
           return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };

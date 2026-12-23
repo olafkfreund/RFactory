@@ -2906,6 +2906,106 @@ for (const action of ['code_card', 'run_card']) {
 }
 
 const watchRequest = 'Factory, tell me when the tests on FCT-12 finish.';
+
+const stopRequest = 'Factory, stop the tests on FCT-12';
+
+function stageStopCall(t, options = {}) {
+  const submissions = [], requests = [], generations = [], speech = [], questions = [];
+  const actions = options.noManager ? undefined : {
+    subscribe() {}, startCall(generation) { generations.push(generation); }, endCall() {},
+    async request(...args) { requests.push(args); return { text: 'Ordinary action.' }; },
+    async submit(...args) { submissions.push(args); return await options.reply || { text: 'Stop proposal ready.' }; },
+  };
+  const f = setup({ listen: 'platform',
+    brainTurn: async (_snapshot, { question }) => { questions.push(question); return { text: 'Ordinary answer.' }; },
+    ttsSay: text => { speech.push(text); return Buffer.from(text); },
+    extra: { scope: { stage_stop_enabled: options.enabled ?? true }, actions, redactor: makeRedactor(options.secrets || []) },
+  });
+  t.after(f.restore);
+  async function start(name = 'Alpha', snapshot = async () => ({ ...f.snapshot,
+    items: [{ id: 'FCT-12', state: 'blocked', title: 'Card' }] })) {
+    await f.manager.start('link', { binding: bindingFor(name, [1]), view: { ...viewFor('Card'), snapshot } });
+    f.children.at(-1).output({ type: 'state', state: 'in-call' });
+    await speakAll(f);
+  }
+  return { ...f, start, submissions, requests, generations, speech, questions };
+}
+
+test('a heard stop submits the exact stage and call generation with keys from the project view', async t => {
+  const f = stageStopCall(t);
+  await f.start();
+  await f.heard('stop', stopRequest, 'Owner');
+  assert.deepEqual(f.generations, [1]);
+  assert.deepEqual(f.submissions, [[{ action: 'stop_stage', args: { card_key: 'FCT-12', stage: 'test' } }, 'Owner',
+    { generation: 1, snapshotKeys: new Set(['FCT-12']), defaultRepositoryOnly: false, stageStop: true }]]);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.questions, []);
+  assert.ok(f.speech.includes('Stop proposal ready.'));
+  await endCall(f);
+});
+
+for (const noManager of [false, true]) {
+  test(noManager ? 'stops without a manager speak the unavailable reply' : 'unclear stops ask for one stage and card', async t => {
+    const f = stageStopCall(t, { noManager });
+    await f.start();
+    await f.heard('stop', noManager ? stopRequest : 'Factory, stop the tests');
+    assert.ok(f.speech.includes(noManager ? "Stopping work isn't available here."
+      : 'Please name one stage and one card, for example: stop the tests on F C T 12.'));
+    assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], []]);
+    await endCall(f);
+  });
+}
+
+test('the ordinary credential refusal protects a heard stop', async t => {
+  const f = stageStopCall(t, { secrets: ['FCT-12345'] });
+  let reads = 0;
+  await f.start('Alpha', async () => { reads++; return f.snapshot; });
+  await f.heard('stop', stopRequest.replace('12', '12345'));
+  assert.ok(f.speech.some(text => text.includes('seems to contain a credential')));
+  assert.equal(reads, 0);
+  assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], []]);
+  await endCall(f);
+});
+
+test('ending the call while its stop reply is pending drops the speech', async t => {
+  const reply = deferred();
+  const f = stageStopCall(t, { reply: reply.promise });
+  await f.start();
+  await f.heard('stop', stopRequest);
+  assert.equal(f.submissions.length, 1);
+  await endCall(f);
+  reply.resolve({ text: 'Stale stop reply.' });
+  await flush();
+  assert.ok(!f.speech.includes('Stale stop reply.'));
+});
+
+test('a replacement call during the stop snapshot cannot receive the old proposal', async t => {
+  const snapshot = deferred();
+  let reads = 0;
+  const f = stageStopCall(t);
+  await f.start('Alpha', () => { reads++; return snapshot.promise; });
+  await f.heard('stop', stopRequest);
+  assert.equal(reads, 1);
+  await endCall(f);
+  await f.start('Beta');
+  assert.deepEqual(f.generations, [1, 2]);
+  snapshot.resolve({ ...f.snapshot, items: [{ id: 'FCT-12' }] });
+  await flush();
+  assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], []]);
+  assert.ok(!f.speech.includes('Stop proposal ready.'));
+  await endCall(f);
+});
+
+test('a heard stop follows the ordinary question path when stage stop is disabled', async t => {
+  const f = stageStopCall(t, { enabled: false });
+  await f.start();
+  await f.heard('stop', stopRequest);
+  assert.deepEqual(f.questions, ['stop the tests on FCT-12']);
+  assert.deepEqual([f.submissions, f.requests], [[], []]);
+  assert.ok(f.speech.includes('Ordinary answer.'));
+  await endCall(f);
+});
+
 const watchResult = (status, card_key = 'FCT-12') => ({ card_key, stage_runs: { test: { status, log: 'private details' } } });
 const verdict = 'The recorded test status for F C T 12 is passed.';
 

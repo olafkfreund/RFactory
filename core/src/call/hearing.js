@@ -13,7 +13,8 @@ const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|goodbye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
 const ACTION = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
-const TEST_WATCH = /^tell me when the tests on fct(?:\s*-\s*|\s+)(\d+) finish[.!?…]*$/i;
+const FCT_KEY = String.raw`fct(?:\s*-\s*|\s+)(\d+)`;
+const TEST_WATCH = new RegExp(`^tell me when the tests on ${FCT_KEY} finish[.!?…]*$`, 'i');
 const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
 const MOVE_FRAGMENT = /^(?: card)? [a-z][a-z0-9]* ?\d+(?: to)?$/;
 // a share request starts with a display verb and names the board or screen
@@ -23,6 +24,12 @@ const INVESTIGATE = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+
 const STANDUP = /\bstand[ -]?up\b/i;
 const NEXT = /^[\s,.:;-]*(?:please[,\s]+)?what(?:['’]s|\s+is)\s+next(?:[,\s]+please)?\s*[?.!]*$/i;
 const ASK = '^[\\s,.:;-]*(?:please[,\\s]+)?(?:(?:can|could|would|will) you\\s+(?:please\\s+)?)?';
+const STAGE_WORD = '(?:plan|planning|build|coding|code|tests?|testing)';
+const STOP = new RegExp(ASK + String.raw`(?:stop|cancel|abort)\s+(?:the\s+)?(${STAGE_WORD})\s+(?:on|for|of)\s+(?:card\s+)?${FCT_KEY}[.!?…]*$`, 'i');
+const STOP_UNCLEAR = new RegExp(ASK + String.raw`(?:stop\b.*\b(?:${STAGE_WORD}|${FCT_KEY})\b|(?:cancel|abort)\b)`, 'is');
+const STOP_OTHER_TOPIC = /share|sharing|screen|board|investigat/i;
+const STOP_STAGE = { plan: 'plan', planning: 'plan', build: 'code', coding: 'code', code: 'code',
+  test: 'test', tests: 'test', testing: 'test' };
 const DISPLAY = new RegExp(ASK + String.raw`(?:show|display|share|bring\s+up|pull\s+up|put\s+up)(?=[\s\p{P}\p{S}])`, 'iu');
 function cardTarget(text) {
   const verb = DISPLAY.exec(text);
@@ -43,7 +50,7 @@ const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)
 // keep old caption labels for rollback; the bot's own speech never wakes it (#62)
 const SELF_NAMES = Object.freeze(['You', 'Factory (AI)', 'RFactory Bot (AI)', 'RFactory Bot']);
 
-function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCardCorrection, selfNames = SELF_NAMES, notes = false, testWatch = false,
+function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCardCorrection, selfNames = SELF_NAMES, notes = false, testWatch = false, stageStop = false,
   captionsMode = false, recoverCaptionMoves = false }) {
   const blocks = new Map();
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
@@ -95,23 +102,28 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             .replace(/^[\s,.:;!?…–—-]+/, '').trim();
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
-          const slot = block.slots[i] ??= { history: [], moved: false, watched: false };
+          const slot = block.slots[i] ??= { history: [], moved: false, watched: false, stopped: false };
           const watch = testWatch && TEST_WATCH.exec(addressed);
+          const stop = stageStop && STOP.exec(addressed);
           const key = watch ? undefined : cardTarget(addressed);
           if (!accepted || slot.cardKey !== key) invalidate(slot);
-          const kind = watch ? 'watch' : key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate' : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
+          const kind = watch ? 'watch' : key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate'
+            : stop ? 'stop' : stageStop && !STOP_OTHER_TOPIC.test(addressed) && STOP_UNCLEAR.test(addressed) ? 'stop-clarify'
+              : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
-          // A question fragment can grow into a watch. Only the first complete watch owns this slot.
+          // A fragment can grow into a watch or stop. Each complete request dispatches once per slot.
           const canDispatch = watch
             ? !slot.watched && block.origin === origin
-            : key ? slot.cardKey !== key : !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+            : kind === 'stop' ? !slot.stopped
+              : key ? slot.cardKey !== key : !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
           // A final edit to the leave that closed watch intake must not interrupt its farewell.
           const replayedLeave = kind === 'leave' && slot.leaveOrigin && slot.leaveOrigin !== origin;
           if (!correctionsOnly && accepted && n && canDispatchMove && canDispatch && !replayedLeave) {
             if (kind === 'leave' && testWatch) slot.leaveOrigin = origin;
             if (watch) slot.watched = true;
+            if (kind === 'stop') slot.stopped = true;
             if (key) {
               slot.cardKey = key;
               slot.identity ??= {};
@@ -123,6 +135,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
               : second ? { secondOpinion: true, text: second[1] } : null;
             onAddressed({
               kind, ...(watch ? { key: `FCT-${watch[1]}`, origin } : {}),
+              ...(kind === 'stop' ? { target: { card_key: `FCT-${stop[2]}`, stage: STOP_STAGE[stop[1].toLowerCase()] } } : {}),
               ...(key ? { target: { view: 'card', card_key: key, slot: slot.identity } } : {}),
               text: addressed, speaker: block.speaker, id, ...(providerRequest ? { providerRequest } : {}),
             });

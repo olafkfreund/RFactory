@@ -2,10 +2,11 @@
 
 const { randomUUID } = require('node:crypto');
 const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
-const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
 const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
+const { UUID } = require('./meetings.js');
 
 const LIMIT = 10;
 const UNSAFE_DISPLAY = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
@@ -18,6 +19,54 @@ const NEEDS_ELEVATION = 'Needs elevation: active branch-write grant required.';
 const DESTINATION_CHANGED = 'The issue or repository destination could not be verified. Make a fresh proposal.';
 const FINAL = new Set(['done', 'done (started)', 'done, start failed', 'already done', 'failed', 'uncertain']);
 const reply = (status, text, action) => ({ status, text, ...(action ? { action } : {}) });
+const STOP_CHANGED = 'That run has changed or finished. Nothing was stopped.';
+const STOP_IN_PROGRESS = 'A stop is still in progress on that stage, or has only just finished. Try again shortly.';
+const STOP_ACCEPTED = new Map([
+  ['upstream_stop_unsupported', 'PFactory cannot interrupt a running plan.'],
+  ['no_upstream_id', 'CFactory has no upstream task to stop for it.'],
+  ['upstream_not_running', 'The service did not find the run.'],
+  ['upstream_unconfirmed', 'The service did not confirm the stop.'],
+]);
+const STOP_REFUSED = new Map([
+  ['run_not_found', STOP_CHANGED], ['already_terminal', STOP_CHANGED], ['revision_mismatch', STOP_CHANGED],
+  ['stop_in_progress', 'A stop is already in progress for that run.'], ['not_stoppable', 'That run cannot be stopped.'],
+]);
+const NO_STOP_TOOL = 'CFactory cannot stop a stage here. Nothing was sent.';
+
+function stopIdentity(found, { card_key, stage }, defaultRepository) {
+  const run = found.card?.stage_runs?.[stage];
+  if (found.card?.card_key !== card_key || !run || typeof run !== 'object' || Array.isArray(run) ||
+      run.service !== { plan: 'pfactory', code: 'aifactory', test: 'tfactory' }[stage]) return null;
+  const { run_id, revision, repository_id, status } = run;
+  const repository = found.repositoryId === undefined ? defaultRepository : found.repositoryId;
+  if (!['queued', 'dispatched'].includes(status) || typeof run_id !== 'string' || !UUID.test(run_id) ||
+      !Number.isSafeInteger(revision) || revision <= 0 || !Number.isInteger(repository_id) || repository_id !== repository) return null;
+  return { run_id, revision, repository_id, status };
+}
+
+function stopResult({ args }, result) {
+  const target = `${args.card_key}'s ${{ plan: 'planning', code: 'build', test: 'tests' }[args.stage]}`;
+  const { outcome, reason } = result || {};
+  const code = STOP_ACCEPTED.has(reason) || STOP_REFUSED.has(reason) ? reason : undefined;
+  switch (outcome) {
+    case 'refused':
+      if (['proposal-expired', 'action-expired'].includes(reason))
+        return { state: 'expired', status: 409, detail: 'This action has expired.' };
+      return { state: outcome, status: 409, detail: STOP_REFUSED.get(reason) || 'That run cannot be stopped.', reason: code };
+    case 'failed':
+      return { state: outcome, status: 200,
+        detail: `The stop of ${target} failed. ${result.detail === NO_STOP_TOOL ? NO_STOP_TOOL : 'Nothing was sent.'}` };
+    case 'stopped':
+      return { state: outcome, status: 200, detail: `${target} was stopped. Later stages are held.`, reason: code };
+    case 'stop accepted': {
+      const why = STOP_ACCEPTED.get(reason);
+      return { state: outcome, status: 200, reason: code,
+        detail: `The stop of ${target} was accepted, but it is not confirmed yet. ${why ? why + ' ' : ''}Later stages are held. Check the board.` };
+    }
+    default:
+      return { state: 'uncertain', status: 200, detail: `I'm not sure the stop of ${target} went through; check the board.` };
+  }
+}
 
 async function recoverActions(record, onRecovered) {
   for (const entry of record.unfinished()) {
@@ -152,6 +201,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   async function submit(proposal, speaker, {
     generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true, view, agentLive, origin,
+    stageStop = false,
   } = {}) {
     if (!enabled || !scope.writes_enabled) return reply(403, 'Changes are turned off here.');
     if (generation === undefined) return reply(409, 'There is no call right now.');
@@ -160,7 +210,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const source = view || target?.view || readSource;
     let repositories = target?.binding?.repositories;
     if (defaultRepositoryOnly) repositories = repositories?.filter((repo) => repo.id === scope.source.repository_id);
-    const checked = validate(proposal, { scope, snapshotKeys, redactor, repositories });
+    const checked = validate(proposal, { scope, snapshotKeys, redactor, repositories,
+      stageStop: stageStop === true && scope.stage_stop_enabled === true });
     if (!checked.ok) return reply(400, checked.reason);
     const { action, args } = checked.payload;
     const card_key = args.card_key || null;
@@ -182,6 +233,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       grantId = result.grant.grant_id;
     }
     let before = null;
+    let stop;
     let repositoryId = args.repository_id;
     if (card_key) {
       let found;
@@ -211,7 +263,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       before = found.card;
       if (repositories && !repositories.some((repo) => repo.id === found.repositoryId)) return reply(400, "I can't do that.");
       repositoryId = found.repositoryId;
+      if (action === 'stop_stage') {
+        stop = stopIdentity(found, args, scope.source.repository_id);
+        if (!stop) return reply(409, `Nothing is queued or running for that stage on ${card_key}.`);
+      }
     }
+    if (scope.stage_stop_enabled === true && stopInProgress(action, before)) return reply(409, STOP_IN_PROGRESS);
     const proof = evidence ? safe(closeEvidence(before)) : null;
     if (proof?.verdict === 'contradicted' && confirm !== hashPayload(proof)) {
       return { ...reply(409, 'The stage results contradict this.'), contradicted: true,
@@ -242,6 +299,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (safeArgs.acceptance_criteria) Object.freeze(safeArgs.acceptance_criteria);
     const payload = Object.freeze({ id: randomUUID(), action, ...(requiresElevation ? { grant_id: grantId } : {}), args: Object.freeze(safeArgs),
       effects: Object.freeze(structuredClone(effects)), card_key, card_updated_at: before?.updated_at || null,
+      ...(stop ? { stop: Object.freeze(stop) } : {}),
       ...(creationTarget ? { issue_creation_target: Object.freeze({ ...creationTarget }),
         repository_id: repositoryId ?? scope.source.repository_id } : {}),
       ...(before && args.description ? { prior_description: before.description, issue_ref: before.issue_ref } : {}),
@@ -415,6 +473,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
     let state;
     try {
+      const stopping = entry.payload.action === 'stop_stage';
       if (!enabled || !scope.writes_enabled || !live(entry)) state = 'expired';
       if (jiraOperation) {
         const { project_id, args } = entry.payload;
@@ -447,12 +506,19 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             refusalDetail = DESTINATION_CHANGED;
           }
         } catch { state = 'refused'; }
+        if (state && stopping) {
+          state = 'expired';
+          refusalDetail = STOP_CHANGED;
+        }
       }
       let before = null;
       if (!state && entry.payload.card_key) {
         try {
           const found = await entry.view.getCard(entry.payload.card_key);
-          if (found.error || !found.inRepository || found.card.updated_at !== entry.payload.card_updated_at ||
+          const changed = stopping
+            ? canonical(stopIdentity(found, entry.payload.args, scope.source.repository_id)) !== canonical(entry.payload.stop)
+            : found.card.updated_at !== entry.payload.card_updated_at;
+          if (found.error || !found.inRepository || changed ||
               (entry.payload.args.description && (found.card.card_key !== entry.payload.card_key ||
                 found.card.description !== entry.payload.prior_description || found.card.issue_ref !== entry.payload.issue_ref)) ||
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
@@ -461,15 +527,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               (entry.payload.evidence && canonical(safe(closeEvidence(found.card))) !== canonical(entry.payload.evidence))) state = 'expired';
           else before = found.card;
         } catch { state = 'expired'; } // re-check could not read the card: nothing was sent, so not uncertain
+        if (state && stopping) refusalDetail = STOP_CHANGED;
       }
       if (!state) {
         const snapshotKeys = entry.payload.card_key ? new Set([entry.payload.card_key]) : new Set();
         const proposal = { action: entry.payload.action, args: { ...entry.payload.args } };
         if (proposal.action === 'create_card' && !entry.binding) delete proposal.args.repository_id;
         const checked = validate(proposal, { scope, snapshotKeys, redactor,
-          repositories: entry.binding ? [repository] : undefined });
+          repositories: entry.binding ? [repository] : undefined, stageStop: stopping && scope.stage_stop_enabled === true });
         if (!checked.ok || canonical(checked.payload.args) !== canonical(entry.payload.args) ||
-            canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects)) state = entry.payload.args.description ? 'expired' : 'refused';
+            (!stopping && canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects))) state = entry.payload.args.description ? 'expired' : 'refused';
       }
       const dispatchGrant = checkBeforeSend?.();
       if (dispatchGrant?.reason === 'action-expired') state = 'expired';
@@ -487,8 +554,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const sendCheck = entry.authorized
           ? () => ({ ok: entry.authorized(email) && visible(entry.payload, email) })
           : checkBeforeSend;
-        // A description write also re-checks its lifetime at the send; the elevation, agent and approved-note checks still run.
-        const dispatchCheck = describing
+        // Discovery can outlast the proposal, so descriptions and stops re-check their lifetime at the send.
+        const dispatchCheck = describing || stopping
           ? () => withinLifetime(entry) ? sendCheck ? sendCheck() : { ok: true } : { ok: false, reason: 'proposal-expired' }
           : sendCheck;
         const targetApproval = entry.payload.issue_creation_target;
@@ -496,8 +563,19 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           const fresh = await entry.view.issueCreationTarget(entry.payload.repository_id, before);
           return canonical(fresh) === canonical(targetApproval);
         } };
-        try { result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation); }
+        try {
+          if (stopping) {
+            const { run_id, revision, repository_id } = entry.payload.stop;
+            result = await writer.apply('stop_stage', { ...entry.payload.args, run_id, revision, repository_id }, undefined, dispatchCheck);
+          } else result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation);
+        }
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
+        if (stopping) {
+          const { state, status, detail, reason } = stopResult(entry.payload, result);
+          const item = await finish(entry, state, { approved_by: base.approved_by, detail, ...(reason ? { reason } : {}) });
+          emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
+          return reply(status, item.detail, item);
+        }
         if (describing && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
           entry.budget.used -= reserved;
           const detail = result.reason === 'destination-changed' ? DESTINATION_CHANGED : DESCRIPTION_CONFLICT;
@@ -528,7 +606,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         return result;
       }
       state = conflict ? 'refused' : FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
-      const detail = conflict ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
+      const stageStopping = scope.stage_stop_enabled === true && result?.reason === 'stage_stopping' &&
+        ['plan_card', 'code_card', 'test_card', 'run_card'].includes(entry.payload.action);
+      const detail = stageStopping ? STOP_IN_PROGRESS : conflict ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
         ? DESCRIPTION_UNCONFIRMED : safe(result?.detail || '');
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
       const item = await finish(entry, state, { approved_by: base.approved_by, detail, card: safe(result?.card || null) });
@@ -541,7 +621,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             : `${target} changed and work started.`
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
               : state === 'done' ? `${target} changed.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
-      if (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed'))
+      if (stageStopping || (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed')))
         sentence = detail;
       else if (entry.payload.args.description && result?.card?.github_sync_error)
         sentence = state === 'done' ? detail : `${sentence} ${detail}`;

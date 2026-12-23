@@ -106,6 +106,15 @@ test('action panel attributes an agent key and a matching spoken display name se
   assert.deepEqual(labels, ['Proposed by MCP: writer (display name, not verified)', 'Proposed by agent key writer']);
 });
 
+test('a pending stop shows one plain-text attempt line', () => {
+  const { doc, byId } = shim();
+  for (const id of ['actions', 'actions-count', 'actions-pending', 'actions-history', 'history']) byId[id] = new Node('div');
+  handleCall(doc, { type: 'action-pending', action: { id: 'stop', state: 'pending', action: 'stop_stage',
+    card_key: 'FCT-9', stop: { run_id: '12345678-abcd-4abc-8abc-123456789abc', revision: 2, status: 'dispatched' } } });
+  assert.equal(byId['actions-pending'].all().filter(node =>
+    node.text === 'Run 12345678-abcd-4abc-8abc-123456789abc, revision 2, dispatched').length, 1);
+});
+
 test('action events render as text only, deduplicated by id, with the hash in the buttons', () => {
   const { doc, byId } = shim();
   for (const id of ['actions-pending', 'actions-history']) byId[id] = new Node('ul');

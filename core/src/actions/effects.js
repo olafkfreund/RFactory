@@ -28,7 +28,20 @@ function cardWriteNeedsElevation(action, args, effects) {
     Object.hasOwn(args, 'status') || effects.stages.includes('code'));
 }
 
+function stopInProgress(action, card) {
+  if (action === 'run_card') return Object.values(STAGE).some(stage => stateOf(card, stage) === 'stopping');
+  return Object.hasOwn(STAGE, action) && stateOf(card, STAGE[action]) === 'stopping';
+}
+
 function deriveEffects(action, args, cardBefore, creationTarget) {
+  if (action === 'stop_stage') {
+    const { card_key, stage } = args;
+    const name = { plan: 'planning', code: 'build', test: 'tests' }[stage];
+    let text = `Stop the ${name} on ${card_key}, '${cardBefore?.title || ''}', in ${SERVICE[stage]}. Later stages will not start by themselves.`;
+    if (stage === 'plan' && stateOf(cardBefore, stage) === 'dispatched')
+      text += ' PFactory cannot interrupt a running plan; the stop holds the later stages.';
+    return { startsWork: false, stages: [], github: false, text };
+  }
   const tier = args.tier || cardBefore?.tier;
   const status = args.status || cardBefore?.status;
   const stage = STAGE[action] || (action === 'run_card'
@@ -61,4 +74,4 @@ function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
