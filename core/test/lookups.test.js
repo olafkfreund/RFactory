@@ -391,6 +391,7 @@ test('linkedPulls posts one fixed query and keeps only this repository, sorted',
   const [url, init] = calls[0];
   assert.equal(url, 'https://api.github.com/graphql');
   assert.deepEqual([init.method, init.redirect, init.signal, init.headers.Authorization], ['POST', 'error', c.signal, 'Bearer test']);
+  assert.equal(init.headers['Content-Type'], 'application/json');
   const sent = JSON.parse(init.body);
   assert.match(sent.query, /closedByPullRequestsReferences\(first:50,includeClosedPrs:true\)/);
   assert.deepEqual(sent.variables, { owner: 'bound', repo: 'demo', number: 4 });

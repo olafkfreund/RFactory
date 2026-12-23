@@ -83,7 +83,7 @@ function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
       if (!validNumber(number)) throw new Error('invalid-number');
       const { owner, repo } = ctx.project.github;
       const body = await boundedJson(await fetcher('https://api.github.com/graphql', {
-        method: 'POST', redirect: 'error', signal: ctx.signal, headers,
+        method: 'POST', redirect: 'error', signal: ctx.signal, headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: LINKED_PULLS, variables: { owner, repo, number } }),
       }));
       const links = body.data?.repository?.issue?.closedByPullRequestsReferences;
