@@ -1249,12 +1249,19 @@ function renderInvestigation(doc) {
   clear(ul);
   for (const s of [...store.items.values()].reverse()) {
     const li = el(doc, 'li', undefined, 'card');
-    li.appendChild(el(doc, 'span', s.approval_text && s.state === 'proposed' ? s.approval_text
-      : `Investigate in ${s.repo} @ ${String(s.sha).slice(0, 7)}: ${s.request}`, 'action-text'));
+    const agent = s.origin?.kind === 'mcp';
+    const target = `Investigate in ${s.repo} @ ${String(s.sha).slice(0, 7)}`;
+    const summary = agent ? target : `${target}: ${s.request}`;
+    li.appendChild(el(doc, 'span', s.approval_text && s.state === 'proposed' ? s.approval_text : summary, 'action-text'));
+    if (agent) {
+      li.appendChild(el(doc, 'div', `Proposed by agent key ${s.origin.key_name}`, 'evidence'));
+      li.appendChild(el(doc, 'div', `Request from agent key ${s.origin.key_name}:`));
+      li.appendChild(el(doc, 'pre', s.request, 'action-payload'));
+    }
     const limits = s.limits || {};
     li.appendChild(el(doc, 'div', `Limits: ${limits.minutes} minutes, ${limits.tokens} tokens, ${limits.turns} turns`, 'evidence'));
     li.appendChild(el(doc, 'div', `State: ${investigationStateText(s)}`, 'evidence'));
-    if (s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
+    if (!agent && s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
     for (const sentence of s.test_sentences || []) li.appendChild(el(doc, 'div', sentence, 'evidence'));
     if (s.report) {
       const findings = s.report.findings;

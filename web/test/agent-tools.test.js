@@ -307,3 +307,32 @@ test('proposal checks both project allowlists and call state before submission',
   assert.deepEqual(seen, []);
   assert.deepEqual(submissions, []);
 });
+
+const investigationName = 'propose_investigation';
+const writeKey = { ...agent, scope: 'write' };
+const liveCall = { running: true, project: { id: 'repo:1' }, generation: 1 };
+
+for (const guard of ['idle', 'starting', 'key', 'deployment']) {
+  test('MCP investigation proposal requires both project allowlists: ' + guard, async () => {
+    const calls = [];
+    const { tools, reads, seen } = setup({ call: { ...liveCall, running: guard !== 'idle' }, slot: { starting: guard === 'starting' },
+      investigations: { requestAgent(...args) { calls.push(args); return { status: 202, investigation: { id: 'x' } }; } } });
+    if (guard === 'deployment') reads.allowed.delete('repo:1');
+    const key = guard === 'key' ? { ...writeKey, projects: ['repo:2'] } : writeKey;
+    assert.deepEqual(await tools.call(key, investigationName, { request: 'Check tests' }),
+      { tool: investigationName, project: '-', error: 'action-unavailable' });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(seen, []);
+  });
+}
+
+test('MCP investigation proposal rejects selectors and identity fields', async () => {
+  const calls = [];
+  const { tools } = setup({ call: liveCall, investigations: { requestAgent(...args) { calls.push(args); return { status: 403 }; } } });
+  for (const input of [...['project', 'show_log', 'email', 'generation', 'hash', 'origin', 'proposed_by'].map(key => ({ request: 'Check tests', [key]: 'forged' })),
+    {}, { request: 3 }, { request: 'Check tests', repository: null }]) {
+    assert.deepEqual(await tools.call(writeKey, investigationName, input),
+      { tool: investigationName, project: '-', error: 'bad-request' });
+  }
+  assert.deepEqual(calls, []);
+});

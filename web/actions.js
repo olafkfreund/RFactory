@@ -626,4 +626,4 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     startCall, endCall, recover };
 }
 
-module.exports = { createActionManager, recoverActions, actionVisible };
+module.exports = { UNSAFE_DISPLAY, createActionManager, recoverActions, actionVisible };
