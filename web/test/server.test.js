@@ -553,6 +553,36 @@ test('lookups on with writes and shares off: the record is created; off builds n
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('close PR evidence reads GitHub with the lookup token, and will not start without one', async () => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-close-pulls-'));
+  const writeKey = path.join(dir, 'write-key');
+  fs.writeFileSync(writeKey, `cfk_${'A'.repeat(16)}`, { mode: 0o600 });
+  const scope = { name: 'F', writes_enabled: true, close_pr_evidence_enabled: true,
+    source: { kind: 'cfactory', repository_id: 1, mcp_url: 'https://cfactory.example/mcp', write_key_file: writeKey,
+      github_read: { owner: 'olaf', repo: 'demo' } } };
+  const card = { card_key: 'FCT-9', title: 'Card', status: 'backlog', updated_at: '2026-11-17T11:00:00Z',
+    repository_id: 1, stage_runs: {}, issue_ref: 'olaf/demo#4' };
+  const sent = [];
+  const fetch = async (url, init) => {
+    sent.push([url, init.headers.Authorization]);
+    return new Response(JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: {
+      pageInfo: { hasNextPage: false }, nodes: [{ number: 7, state: 'MERGED', repository: { nameWithOwner: 'olaf/demo' } }] } } } } }));
+  };
+  const compose = (githubToken) => composeWrites({ scope, source: { getCard: async () => ({ card, inRepository: true }) },
+    brain: fakeBrain, redactor: makeRedactor([]), roles: rolesFor(ME, ME), dir, githubToken, fetch });
+  try {
+    await assert.rejects(compose(undefined), /close-pr-evidence-token/);
+    const { actions } = await compose('synthetic-read-token');
+    await actions.startCall(1, { projectId: 'project-a' });
+    const close = await actions.submit({ action: 'move_card', args: { card_key: 'FCT-9', status: 'done' } }, ME,
+      { generation: 1, snapshotKeys: new Set(['FCT-9']), evidence: true });
+    assert.equal(close.action.evidence.pull_request, 'olaf/demo#4: #7 merged');
+    assert.deepEqual(sent, [['https://api.github.com/graphql', 'Bearer synthetic-read-token']]);
+    await actions.startCall(2, { projectId: 'project-a' }); // expires the proposal and its timer
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the GitHub binding must be the board repository, or start-up fails', async () => {
   const { composeLookups } = require('../server.js');
   const redactor = makeRedactor([]);
@@ -1952,6 +1982,8 @@ test('workspace HTTP and event projections enforce project membership and reques
   const list = await (await get('/api/meetings?project=repo:1')).json();
   assert.equal(list.active_href, '/meetings/' + id);
   assert.deepEqual(list.meetings.map(({ id }) => id), [id]);
+  assert.equal(list.meetings[0].href, '/meetings/' + id);
+  assert.equal(list.meetings[0].state, 'in-call');
   for (const suffix of ['', '/events']) assert.equal((await get('/api/meetings/' + orphan + suffix)).status, 404);
 });
 
@@ -3070,4 +3102,24 @@ test('agreed card HTTP approval sends the listed description once and only retri
     assert.ok(journalRows().filter(row => row.origin === 'approved_note').every(row => row.args.description === description));
     assert.ok(!JSON.stringify([history, journalRows(), sends]).includes(marker));
   }
+});
+
+test('card review attempts need the switch and ?attempts=1, and are redacted', async (t) => {
+  const secret = 'synthetic-secret-value-0123456789';
+  const reads = [];
+  const attemptSource = { reviewData: async (key, opts) => {
+    reads.push(opts);
+    return { found: true, card: { card_key: key }, discussion: { available: false }, freshness: boardData.freshness,
+      ...(opts?.attempts ? { work: { state: 'ok', attempts: { plan: [], code: [], test: [{ task_id: 't', failing_tests: [`${'x'.repeat(490)}${secret}`] }] } } } : {}) };
+  } };
+  const app = (enabled) => start(t, { source: attemptSource, brain: fakeBrain, redactor: makeRedactor([secret]), scope: { review_attempts_enabled: enabled } });
+  const on = await app(true);
+  const text = await (await on('/api/review/AF-1?attempts=1')).text();
+  assert.equal(JSON.parse(text).attempts.test.length, 1);
+  assert.ok(!text.includes(secret.slice(0, 8)));
+  assert.equal((await on('/api/review/AF-1?attempts=1', {}, 'other@example.com')).status, 403);
+  for (const url of ['/api/review/AF-1', '/api/review/AF-1?attempts=true']) assert.equal((await (await on(url)).json()).attempts, undefined);
+  const off = await app(false);
+  assert.equal((await (await off('/api/review/AF-1?attempts=1')).json()).attempts, undefined);
+  assert.deepEqual(reads, [{ attempts: true }, undefined, undefined, undefined]);
 });

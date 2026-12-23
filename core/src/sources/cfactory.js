@@ -177,6 +177,22 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
     } catch {}
     return { available: false };
   }
+  // Keeps only `attempts`, from a reply that echoes the repository and card asked for. A failure is a state, never a failed review.
+  async function attemptsOf(card, card_key, repos, deadline) {
+    try {
+      if (card.card_key !== card_key) return { state: 'unavailable' };
+      const { tools = [] } = await withClient((current) => current.listTools(), deadline);
+      const input = tools.find((tool) => tool.name === 'cfactory_get_workitem')?.inputSchema?.properties;
+      if (!input?.repository_id || !input?.card_key) return { state: 'unsupported' };
+      // repository_id only: a correlation_key read can cross repositories
+      const repository_id = repositoryOf(card, repos);
+      const reply = await call('cfactory_get_workitem', deadline, { repository_id, card_key });
+      const { attempts } = reply;
+      if (reply.error || reply.repository_id !== repository_id || reply.card_key !== card_key ||
+          !attempts || typeof attempts !== 'object' || Array.isArray(attempts)) return { state: 'unavailable' };
+      return { state: 'ok', attempts };
+    } catch { return { state: 'unavailable' }; }
+  }
   return {
     async start() {
       if (!c) await connect();
@@ -220,7 +236,7 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const [{ cards, conflicting }, fresh] = await Promise.all([scopedCards(deadline), freshness(deadline)]);
       return { cards, conflicting, freshness: fresh, fetched_at: new Date().toISOString() };
     },
-    async reviewData(card_key) {
+    async reviewData(card_key, { attempts } = {}) {
       const deadline = Date.now() + timeoutMs;
       let repos, card;
       try { [repos, card] = await Promise.all([repoList(deadline), call('cfactory_get_card', deadline, { card_key })]); }
@@ -228,7 +244,9 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       if (!hasRepo(repos)) throw missingRepo();
       if (card.error || !card.card_key || !inScope(card, repos, ids)) return { found: false };
       const [discussion, sync] = await Promise.all([comments(card, deadline), freshness(deadline)]);
-      return { found: true, card, discussion, freshness: sync };
+      const result = { found: true, card, discussion, freshness: sync };
+      if (attempts) result.work = await attemptsOf(card, card_key, repos, deadline);
+      return result;
     },
     async resolveShareCard(key) {
       const { repository_id } = await shareCard(key);

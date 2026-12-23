@@ -375,6 +375,23 @@ test('a contradicted close proposes nothing, stores the evidence, and goes throu
   assert.equal(sets(f)[0].proposals.length, 1);
 });
 
+test('an accepted close stores its pull request line on the note, without a hash', async () => {
+  let pull_request = 'not checked';
+  const f = setup({ submit: async () => ({ status: 202, text: 'ok', action: { id: `c-${pull_request}`,
+    evidence: { card_key: 'FCT-9', stages: [], verdict: 'no contradiction found', pull_request } } }) });
+  f.manager.startCall(1, { writable: true });
+  say(f, { kind: 'decision', text: 'Close it.', cards: ['FCT-9'] });
+  say(f, { kind: 'decision', text: 'Close that too.', cards: ['FCT-9'] });
+  const set = sets(f)[0];
+  assert.equal((await f.manager.propose(set.id, set.notes[0].id, OWNER, { what: 'close' })).status, 202);
+  assert.equal(sets(f)[0].notes[0].close_evidence, undefined);
+  pull_request = 'owner/repo#4: #14 merged';
+  assert.equal((await f.manager.propose(set.id, set.notes[1].id, OWNER, { what: 'close' })).status, 202);
+  const stored = sets(f)[0].notes[1].close_evidence;
+  assert.deepEqual([stored.pull_request, stored.evidence_hash], [pull_request, undefined]);
+  assert.ok(stored.read_at);
+});
+
 test('no event is emitted for an ended set', async () => {
   const f = setup();
   f.manager.startCall(1, { writable: true });

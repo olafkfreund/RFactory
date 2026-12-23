@@ -217,7 +217,8 @@ test('start actions preserve the stage_stopping refusal reason and existing deta
   for (const action of ['test_card', 'run_card']) {
     const s = setup(t, reply({ error, reason: 'stage_stopping' }));
     assert.deepEqual(await s.writer.apply(action, { card_key: 'FCT-9' }, before),
-      { outcome: 'failed', detail: error, reason: 'stage_stopping', card: null });
+      { outcome: 'failed', detail: error, reason: 'stage_stopping', card: null,
+        started: { card_key: 'FCT-9', runs: [] } });
     assert.equal(s.calls.length, 1);
   }
 });
@@ -526,4 +527,52 @@ test('merge: an issue-creating description write needs both the binding and the 
     assert.equal(result.reason, reason);
     assert.equal(f.calls.length, outcome === 'done' ? 1 : 0);
   }
+});
+
+const RUN = '8ab849cf-36c9-4ec4-9d4e-b6fa3d112e99';
+const item = (stage, extra = {}) => ({ stage, run_id: RUN, revision: 3, repository_id: 2, status: 'dispatched', ...extra });
+const run = (stage) => ({ stage, run_id: RUN, repository_id: 2 });
+const started = (...stages) => ({ card_key: 'FCT-9', runs: stages.map(run) });
+
+test('started lists the receipted attempts, or null when they are unknown', async (t) => {
+  const staged = (dispatch_receipt) => ({ ...stageStarted, dispatch_receipt });
+  for (const [name, action, args, value, expected] of [
+    ['code_card', 'code_card', { card_key: 'FCT-9' }, staged([item('code')]), started('code')],
+    ['run_card three stages', 'run_card', { card_key: 'FCT-9' },
+      staged([item('plan'), item('code', { status: 'queued' }), item('test')]), started('plan', 'code', 'test')],
+    ['create_card takes the reply key', 'create_card', { title: 'x' }, { ...card, dispatch_receipt: [item('code')] }, started('code')],
+    ['error with a receipt', 'code_card', { card_key: 'FCT-9' }, { ...refused, dispatch_receipt: [item('code')] }, started('code')],
+    ['internal error with a receipt', 'code_card', { card_key: 'FCT-9' }, { error: 'Internal error', dispatch_receipt: [item('code')] }, started('code')],
+    ['null receipt', 'code_card', { card_key: 'FCT-9' }, staged(null), started()],
+    ['refusal without the key', 'code_card', { card_key: 'FCT-9' }, refused, started()],
+    ['create_card refusal', 'create_card', { title: 'x' }, refused, { card_key: null, runs: [] }],
+    ['internal error without the key', 'code_card', { card_key: 'FCT-9' }, { error: 'Internal error' }, null],
+    ['success without the key', 'code_card', { card_key: 'FCT-9' }, stageStarted, null],
+    ['not an array', 'code_card', { card_key: 'FCT-9' }, staged({}), null],
+    ['unknown stage', 'code_card', { card_key: 'FCT-9' }, staged([item('deploy')]), null],
+    ['stage twice', 'code_card', { card_key: 'FCT-9' }, staged([item('code'), item('code')]), null],
+    ['bad run_id', 'code_card', { card_key: 'FCT-9' }, staged([item('code', { run_id: 'x' })]), null],
+    ['bad revision', 'code_card', { card_key: 'FCT-9' }, staged([item('code', { revision: 0 })]), null],
+    ['bad repository', 'code_card', { card_key: 'FCT-9' }, staged([item('code', { repository_id: '2' })]), null],
+    ['bad status', 'code_card', { card_key: 'FCT-9' }, staged([item('code', { status: 'done' })]), null],
+    ['one bad item', 'run_card', { card_key: 'FCT-9' }, staged([item('plan'), null]), null],
+    ['another card', 'code_card', { card_key: 'FCT-8' }, staged([item('code')]), null],
+    ['runs without a card key', 'create_card', { title: 'x' }, { dispatch_receipt: [item('code')] }, null],
+  ]) {
+    const s = setup(t, reply(value));
+    assert.deepEqual((await s.writer.apply(action, args, before)).started, expected, name);
+  }
+});
+
+test('started is null after a lost reply and absent before the send and on stop', async (t) => {
+  for (const response of [{ isError: true, content: [] }, { content: [{ type: 'text', text: 'x' }] }, reply([1]),
+    () => { throw new Error('gone'); }]) {
+    const s = setup(t, response);
+    assert.equal((await s.writer.apply('code_card', { card_key: 'FCT-9' }, before)).started, null);
+  }
+  const s = setup(t);
+  const refusedLocally = await s.writer.apply('code_card', { card_key: 'FCT-9' }, before, () => ({ ok: false, reason: 'x' }));
+  assert.equal('started' in refusedLocally, false);
+  const stop = setup(t, reply(stopped), listStop);
+  assert.equal('started' in await stop.writer.apply('stop_stage', stopArgs), false);
 });

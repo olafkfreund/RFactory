@@ -34,6 +34,10 @@ const STOP_REFUSED = new Map([
   ['stop_in_progress', 'A stop is already in progress for that run.'], ['not_stoppable', 'That run cannot be stopped.'],
 ]);
 const NO_STOP_TOOL = 'CFactory cannot stop a stage here. Nothing was sent.';
+// Revoke's stops: a later stage is held before an earlier one ends.
+const REVOKE_ORDER = ['test', 'code', 'plan'];
+const STAGE_SERVICE = { plan: 'pfactory', code: 'aifactory', test: 'tfactory' };
+const STAGE_WORK = { plan: 'planning', code: 'build', test: 'tests' };
 
 function stopIdentity(found, { card_key, stage }, defaultRepository) {
   const run = found.card?.stage_runs?.[stage];
@@ -92,13 +96,15 @@ function actionVisible(item, email, mayViewJira) {
   return (!item.operation && item.origin !== 'approved_note') || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
 }
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null }) {
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null, closePulls = null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
   const history = [];
   const pending = new Map();
   const stopConfirmations = new Set();
+  const autoStop = scope?.elevated_builds_enabled === true && scope.stage_stop_enabled === true;
+  const grantRuns = new Map(); // grant_id -> attempts that actions approved under it started; kept in memory only
   let generation;
   let historyGeneration;
   let callTarget;
@@ -122,6 +128,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   function elevationLost(entry) {
     return entry.requiresElevation && !checkElevation(entry.grantCtx, entry.payload.grant_id).ok;
+  }
+
+  // null when not applicable; pulls: null when the read failed
+  async function linkedPulls(card) {
+    if (!closePulls) return null;
+    const issue = parseIssueRef(card?.issue_ref);
+    if (issue?.project.toLowerCase() !== `${closePulls.owner}/${closePulls.repo}`.toLowerCase()) return null;
+    let pulls = null;
+    try { pulls = await closePulls.linkedPulls(Number(issue.number), AbortSignal.timeout(5000)); } catch { /* shown as not checked */ }
+    return { ref: card.issue_ref, pulls };
   }
 
   function remember(item) {
@@ -222,8 +238,94 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (entry.state === 'pending') await finish(entry, 'expired', extra);
   }
 
+  // What to do with one attempt now: its stop identity, null (nothing to stop) or 'unknown'.
+  async function readAttempt({ view, card_key, stage, run_id, repository_id }) {
+    let found;
+    try { found = await view.getCard(card_key); } catch { return 'unknown'; }
+    const run = found?.card?.stage_runs?.[stage];
+    if (found?.error || found?.inRepository !== true || found.card?.card_key !== card_key || !run || typeof run !== 'object' ||
+        Array.isArray(run) || typeof run.run_id !== 'string' || !UUID.test(run.run_id) || run.service !== STAGE_SERVICE[stage] ||
+        run.repository_id !== repository_id) return 'unknown';
+    if (run.run_id !== run_id || ['done', 'failed', 'stopped', 'stopping'].includes(run.status)) return null;
+    return stopIdentity(found, { card_key, stage }, scope.source.repository_id) || 'unknown';
+  }
+
+  async function publishStop(item, row) {
+    try { await record.append(row); } catch { /* The stop already happened; still report it. */ }
+    publishFinished(row, item.generation);
+    emit('action-result', { generation: item.generation, text: row.detail }, item.generation);
+  }
+
+  // No grant check, work limit or current-call read here: a revoked grant's stops must still go out.
+  async function stopStarted(grant_id, item) {
+    const { card_key, stage } = item;
+    const rowFor = (text, fields) => safe({ id: randomUUID(), action: 'stop_stage', card_key: card_key || null,
+      args: { card_key, ...(stage ? { stage } : {}) }, grant_id, effects: { startsWork: false, stages: [], github: false, text },
+      proposed_by: 'Revoke', proposed_at: new Date(now()).toISOString(),
+      ...(item.project_id ? { project_id: item.project_id } : {}), ...fields });
+    if (!stage) {
+      const detail = `Revoke could not tell whether work on ${card_key || 'a new card'} is still running. Check the board.`;
+      return publishStop(item, rowFor(`Stop work on ${card_key || 'a new card'}.`, { state: 'uncertain', detail }));
+    }
+    const text = `Stop ${card_key}'s ${STAGE_WORK[stage]}.`;
+    const failed = `Revoke could not stop ${card_key}'s ${STAGE_WORK[stage]}. Check the board.`;
+    let attempt = await readAttempt(item);
+    if (attempt === null) return;
+    if (attempt === 'unknown') return publishStop(item, rowFor(text, { state: 'uncertain', detail: failed }));
+    const row = rowFor(text, { stop: attempt, state: 'executing' });
+    try { await record.append(row); } catch { /* Send anyway: a build left running is worse than a missing row. */ }
+    let result, settled;
+    for (let retried = false; ; retried = true) {
+      const { run_id, revision, repository_id } = attempt;
+      try { result = await writer.apply('stop_stage', { card_key, stage, run_id, revision, repository_id }); }
+      catch { result = { outcome: 'uncertain' }; }
+      if (result?.reason !== 'revision_mismatch' || retried) break;
+      attempt = await readAttempt(item);
+      if (attempt === null) { settled = { state: 'refused', detail: STOP_CHANGED }; break; }
+      if (attempt === 'unknown') { result = { outcome: 'uncertain' }; break; }
+    }
+    if (!settled) {
+      settled = stopResult(row, result);
+      if (!['stopped', 'stop accepted'].includes(settled.state)) settled = { ...settled, detail: failed };
+    }
+    const { state, detail, reason } = settled;
+    const done = safe({ ...row, state, detail, ...(reason ? { reason } : {}) });
+    await publishStop(item, done);
+    if (state === 'stop accepted' && generation === item.generation)
+      confirmStop({ view: item.view, generation: item.generation, payload: row }, done);
+  }
+
+  // One grant's stops run one at a time, and a failure does not stop the next.
+  function flushRevoked(held) {
+    const rank = item => item.stage ? REVOKE_ORDER.indexOf(item.stage) : REVOKE_ORDER.length;
+    for (const item of held.items.splice(0).sort((a, b) => rank(a) - rank(b))) {
+      if (item.run_id) {
+        if (held.seen.has(item.run_id)) continue;
+        held.seen.add(item.run_id);
+      }
+      held.chain = held.chain.then(() => stopStarted(held.grant_id, item)).catch(() => {});
+    }
+  }
+
+  function trackStarted(held, entry, started) {
+    if (started === undefined) return;
+    const from = { view: entry.view, generation: entry.generation, project_id: entry.payload.project_id ?? entry.project_id };
+    if (started === null) held.items.push({ ...from, card_key: entry.payload.card_key });
+    else for (const run of started.runs) held.items.push({ ...from, card_key: started.card_key, ...run });
+    if (held.revoked) flushRevoked(held);
+  }
+
   if (scope?.elevated_builds_enabled === true) grants?.subscribe((event, sessionId) => {
-    if (event.type !== 'grant-updated' || !['revoked', 'expired', 'ended'].includes(event.state)) return;
+    if (event.type !== 'grant-updated') return;
+    if (autoStop && event.state === 'granted')
+      grantRuns.set(event.grant_id, { grant_id: event.grant_id, revoked: false, items: [], seen: new Set(), chain: Promise.resolve() });
+    if (!['revoked', 'expired', 'ended'].includes(event.state)) return;
+    const held = grantRuns.get(event.grant_id);
+    grantRuns.delete(event.grant_id);
+    if (held && event.state === 'revoked') {
+      held.revoked = true;
+      flushRevoked(held);
+    }
     for (const entry of pending.values()) {
       if (entry.requiresElevation && (entry.grantCtx.sessionId === sessionId || entry.payload.grant_id === event.grant_id))
         expire(entry, { reason: 'grant-' + event.state, detail: NEEDS_ELEVATION }).catch(() => {});
@@ -341,9 +443,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       }
     }
     if (scope.stage_stop_enabled === true && stopInProgress(action, before)) return reply(409, STOP_IN_PROGRESS);
-    const proof = evidence ? safe(closeEvidence(before)) : null;
+    let proof = null;
+    if (evidence) {
+      const linked = await linkedPulls(before);
+      if (callGeneration !== generation) return reply(409, 'The call has ended.');
+      proof = safe(closeEvidence(before, linked));
+    }
     if (proof?.verdict === 'contradicted' && confirm !== hashPayload(proof)) {
-      return { ...reply(409, 'The stage results contradict this.'), contradicted: true,
+      const text = proof.pull_request === 'not checked' ? 'The stage results contradict this.' : 'The stage or pull request results contradict this.';
+      return { ...reply(409, text), contradicted: true,
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
     let creationTarget;
@@ -528,6 +636,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     entry.state = 'executing';
     pending.delete(id);
     entry.budget.used += reserved;
+    // Captured here, not looked up after the write, so a revoke during the write is seen on it.
+    const grantRecord = autoStop && entry.requiresElevation ? grantRuns.get(entry.payload.grant_id) : undefined;
     const jiraOperation = entry.payload.operation;
     if (jiraOperation) entry.decision = { decision_hash: hash, attribution: preview(entry, email).attribution };
     const base = { ...entry.payload, hash: entry.hash, ...entry.decision, approved_by: String(email).trim().toLowerCase(),
@@ -595,7 +705,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       let before = null;
       if (!state && entry.payload.card_key) {
         try {
-          const found = await entry.view.getCard(entry.payload.card_key);
+          let found = await entry.view.getCard(entry.payload.card_key);
+          const linked = entry.payload.evidence ? await linkedPulls(found.card) : null;
+          // the card can change during the pull request read: judge it as it is now
+          if (linked) found = await entry.view.getCard(entry.payload.card_key);
           const changed = stopping
             ? canonical(stopIdentity(found, entry.payload.args, scope.source.repository_id)) !== canonical(entry.payload.stop)
             : found.card.updated_at !== entry.payload.card_updated_at;
@@ -605,7 +718,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
               (entry.payload.args.description && found.card.issue_ref && entry.binding &&
                 parseIssueRef(found.card.issue_ref)?.project !== repository.path) ||
-              (entry.payload.evidence && canonical(safe(closeEvidence(found.card))) !== canonical(entry.payload.evidence))) state = 'expired';
+              (entry.payload.evidence && (!live(entry) || (linked && found.card.issue_ref !== linked.ref) ||
+                canonical(safe(closeEvidence(found.card, linked))) !== canonical(entry.payload.evidence)))) state = 'expired';
           else before = found.card;
         } catch { state = 'expired'; } // re-check could not read the card: nothing was sent, so not uncertain
         if (state && stopping) refusalDetail = STOP_CHANGED;
@@ -651,7 +765,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             result = await writer.apply('stop_stage', { ...entry.payload.args, run_id, revision, repository_id }, undefined, dispatchCheck);
           } else result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation);
         }
-        catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
+        catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.', started: null }; }
+        if (grantRecord) trackStarted(grantRecord, entry, result?.started);
         if (stopping) {
           const { state, status, detail, reason } = stopResult(entry.payload, result);
           const item = await finish(entry, state, { approved_by: base.approved_by, detail, ...(reason ? { reason } : {}) });

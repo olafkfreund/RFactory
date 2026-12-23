@@ -262,6 +262,12 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     if (result?.status === 202) {
       claim.id = result.action?.id;
       if (claim.state === 'submitting') claim.state = 'pending';
+      const proof = what === 'close' ? result.action?.evidence : null;
+      if (proof && proof.pull_request !== 'not checked') {
+        // looked up again: an edit during the wait replaced the note object
+        const current = set.notes.find((n) => n.id === found.id);
+        if (current) current.close_evidence = { ...proof, read_at: iso() };
+      }
       emit(set);
       return reply(202, result.text);
     }
