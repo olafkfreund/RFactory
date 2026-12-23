@@ -30,6 +30,7 @@ function setup(options = {}) {
   const listeners = new Set();
   let n = 0;
   const fake = { calls,
+    agreedCardArgs: note => ({ title: note.text, status: 'backlog' }),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     emit(event) { for (const fn of listeners) fn(event); },
     async submit(proposal, who, opts) {
@@ -37,11 +38,12 @@ function setup(options = {}) {
       if (options.submit) return options.submit(proposal, who, opts);
       return { status: 202, text: 'ok', action: { id: `a${++n}` } };
     } };
-  const manager = createNotesManager({ record, redactor: makeRedactor([KEY]),
-    roles: options.roles ?? loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,other@example.com', RFACTORY_APPROVERS: 'owner@example.com' }),
-    actions: 'actions' in options ? options.actions : fake, publication: options.publication, clock });
+  const roles = options.roles ?? loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,other@example.com', RFACTORY_APPROVERS: 'owner@example.com' });
+  const redactor = makeRedactor([KEY]);
+  const actions = options.createActions?.({ clock, record, redactor, roles }) ?? ('actions' in options ? options.actions : fake);
+  const manager = createNotesManager({ record, redactor, roles, actions, publication: options.publication, clock });
   manager.subscribe((event) => events.push(event));
-  return { manager, clock, lines, events, fake, calls, record };
+  return { manager, clock, lines, events, fake, calls, record, actions };
 }
 
 const say = (f, raw, generation = 1) => f.manager.note(raw, { snapshotKeys: KEYS, speaker: 'Someone', generation });
@@ -456,6 +458,7 @@ async function publicationSetup(options = {}) {
   };
   const roles = { has: (email, role) => signers.has(email) && role === 'approver' };
   const f = setup({ ...options, publication, roles });
+  await f.actions?.recover?.();
   const set = await ended(f, { project });
   await approveFor(f, set, OWNER, project.id);
   const request = { setId: set.id, email: OWNER, projectId: project.id, repositoryId: '42',
@@ -924,3 +927,92 @@ test('a decision delivered before agreed-card staging returns stays on the note'
   const [proposal] = sets(f, project.id)[0].proposals;
   assert.deepEqual([proposal.id, proposal.state, proposal.card_key], ['early', 'done', 'CARD-1']);
 });
+
+function agreedActions(repository, flags, writes) {
+  return ({ clock, record, redactor, roles }) => require('../actions.js').createActionManager({
+    enabled: true, scope: { writes_enabled: true, notes_enabled: true, agreed_items_enabled: true,
+      source: { repository_id: repository.id }, ...flags },
+    roles, redactor, record: { ...record, unfinished: () => [] }, clock: { now: () => clock.now() },
+    rebind: async projectId => ({ projectId, writable: true, repositories: [repository] }),
+    writer: { apply: async (...args) => { writes.push(args); return { outcome: 'done' }; } },
+  });
+}
+
+async function agreedNotes(owners) {
+  const project = { id: 'project', name: 'Factory', repositories: [{ id: 2, path: 'owner/board' }] };
+  const writes = [];
+  const f = setup({ createActions: agreedActions(project.repositories[0], { agreed_card_details_enabled: true }, writes) });
+  await f.actions.recover();
+  f.clock.t = Date.parse('2026-12-23T23:59:00Z');
+  f.manager.startCall(1, { project, writable: true });
+  for (const owner of owners) say(f, { kind: 'action', text: 'Review the plan.', owner });
+  f.clock.t += 120000;
+  f.manager.endCall();
+  const list = () => sets(f, project.id)[0];
+  const propose = note => f.manager.propose(list().id, note.id, OWNER, { what: 'agreed_card' }, project.id);
+  return { ...f, list, propose, writes, project };
+}
+
+test('agreed card carries the approved owner', async () => {
+  const f = await agreedNotes(['Ada']);
+  const set = f.list();
+  assert.equal((await approveFor(f, set, OWNER, f.project.id)).status, 200);
+  assert.equal((await f.propose(set.notes[0])).status, 202);
+  const [item] = f.actions.list(false, OWNER).pending;
+  assert.equal(item.args.description, 'Owner: Ada\nFrom the standup notes of 2026-12-23.');
+  assert.match(item.effects.text, /description is included on the card only/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('owner spacing change voids the page approval', async () => {
+  const f = await agreedNotes(['Ada Lovelace']);
+  const set = f.list(), [note] = set.notes;
+  assert.equal((await f.manager.edit(set.id, note.id, OWNER, {
+    kind: 'action', text: note.text, owner: 'Ada  Lovelace' }, f.project.id)).status, 200);
+  assert.equal(f.list().markdown, set.markdown);
+  assert.equal((await f.manager.approve(set.id, OWNER, set.hash, f.project.id)).status, 409);
+  assert.equal(f.list().state, 'open');
+});
+
+test('agreed card without an owner lists and stages just the start date source', async () => {
+  const f = await agreedNotes([undefined]);
+  assert.equal((await approveFor(f, f.list(), OWNER, f.project.id)).status, 200);
+  const [note] = f.list().notes;
+  assert.equal(note.agreed_card_description, 'From the standup notes of 2026-12-23.');
+  assert.equal((await f.propose(note)).status, 202);
+  assert.equal(f.actions.list().pending[0].args.description, note.agreed_card_description);
+});
+
+for (const flags of [{}, { agreed_card_details_enabled: false }]) {
+  test('agreed card preserves legacy approval, payload and publication with details ' +
+      (Object.hasOwn(flags, 'agreed_card_details_enabled') ? 'false' : 'absent'), async () => {
+    const { hashPayload } = require('@rfactory/core/src/actions/allowlist.js');
+    const f = await publicationSetup({ createActions: agreedActions({ id: 42, path: 'org/notes' }, flags, []) });
+    const list = () => sets(f, 'p1')[0];
+    const set = list(), note = set.notes.find(n => n.kind === 'action');
+    const markdown = toMarkdown(set, { approver: OWNER, redactor: makeRedactor([KEY]) });
+    const page = notesHash({ text: markdown, setId: set.id, projectId: 'p1' });
+    const hash = hashPayload({ page, actions: [{ id: note.id, text: note.text }] });
+    assert.equal(set.hash, hash);
+    assert.equal(note.can_propose_agreed_card, true);
+    assert.ok(!Object.hasOwn(note, 'agreed_card_description'));
+    const download = () => f.manager.download(set.id, 'p1').then(file => file.body);
+    const bytes = await download();
+    assert.equal(bytes, markdown);
+    const preview = await f.pub.preview(f.request);
+    assert.equal(preview.markdown, bytes);
+    assert.equal((await f.manager.propose(set.id, note.id, OWNER, { what: 'agreed_card' }, 'p1')).status, 202);
+    const row = f.lines.find(entry => entry.state === 'proposed');
+    const payload = { id: row.id, origin: 'approved_note', action: 'create_card',
+      args: { title: note.text, status: 'backlog', repository_id: 42 },
+      effects: { startsWork: false, stages: [], github: true, text: "Create card 'Write the plan.'. This opens or updates its GitHub issue." },
+      project_id: 'p1', repository_id: 42, repository_path: 'org/notes', note_id: note.id,
+      set_id: set.id, meeting_id: null, source_hash: hash, proposed_by: OWNER, proposed_at: set.ended_at,
+      expires_at: new Date(Date.parse(set.ended_at) + 600000).toISOString() };
+    assert.deepEqual(row, { ...payload, hash: hashPayload(payload), state: 'proposed' });
+    assert.equal(list().notes.find(n => n.id === note.id).can_propose_agreed_card, undefined);
+    assert.equal(await download(), bytes);
+    assert.equal((await f.pub.confirm(f.confirmWith(preview))).outcome, 'succeeded');
+    assert.deepEqual(f.writes.map(write => write.content), [bytes]);
+  });
+}

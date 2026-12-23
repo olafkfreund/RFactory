@@ -125,11 +125,27 @@ Remove `agreed_card_details_enabled` from the scope or set it to `false` and res
 
 ## Deviations
 
-None yet.
+- Steps 3 and 4 went to Codex in one run (a751e255), in order, not two runs. No code deviation in any step.
+- The worktree has no `node_modules`, and `web` resolves `@rfactory/core` to the main checkout through `NODE_PATH`. The manager's checks therefore ran in a scratch copy of the working tree whose `web/node_modules/@rfactory/core` points at the copy's own `core`, with `playwright-core` and `graphql` linked from existing installs. The red runs used the same layout with the sources of f2f834c and the new test files.
 
 ## Evidence
 
-None yet.
+Manager-run, 2026-12-23, on the uncommitted working tree over f2f834c. Coder runs: step 1 99c1964b, step 2 cb5bf9a0, steps 3 and 4 a751e255 (all Codex).
+
+- 1: `cd core && node --test test/scope.test.js` → 59 passed, 0 failed, 0 skipped
+- 2: `cd core && node --test test/notes.test.js test/cfactory-write.test.js test/actions.test.js` → 100 passed, 0 failed, 0 skipped
+- 2: `cd web && node --test test/notes.test.js test/server.test.js test/actions.test.js test/call.test.js` → 428 passed, 0 failed, 0 skipped
+- 2 red: `cd web && node --test --test-name-pattern='agreed card carries the approved owner' test/notes.test.js` → pass 0, fail 1 on the f2f834c sources (AssertionError: the staged description is undefined); pass 1 after the change
+- 2 red: `cd web && node --test --test-name-pattern='owner spacing change voids the page approval' test/notes.test.js` → pass 0, fail 1 on the f2f834c sources (`200 !== 409`); pass 1 after the change
+- 3: `cd web && node --test test/app.test.js` → 62 passed, 0 failed, 0 skipped
+- 4: `cd web && CHROMIUM_BIN="$(command -v chromium)" RFACTORY_REQUIRE_BROWSER=1 node --test test/meeting-browser.test.js` → 2 passed, 0 failed, 0 skipped
+- 4: `cd core && node --test` → 661 tests, 660 passed, 0 failed, 1 skipped (the existing owner-only tenant check)
+- 4: `cd web && CHROMIUM_BIN="$(command -v chromium)" RFACTORY_REQUIRE_BROWSER=1 node --test` → 770 passed, 0 failed, 0 skipped
+- 4: `graphify update .` → graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
+- O1: `cd web && node --test test/notes.test.js test/server.test.js test/app.test.js test/meeting-browser.test.js` → 225 passed, 0 failed, 0 skipped: the listed, staged and previewed description match, with zero writes before the Actions approval (Chromium cases not skipped)
+- O2: `cd web && node --test test/notes.test.js test/actions.test.js test/server.test.js` → 271 passed, 0 failed, 0 skipped: both red tests now pass; one write with the exact text, `uncertain` after a post-send conflict, re-proposal after the capability refusal
+- O3: `cd core && node --test test/scope.test.js` → 59 passed; flag absent and `false` equal the independently computed legacy hash, payload, download and publication bytes (`web/test/notes.test.js`); both refused-owner fixtures pass (`web/test/server.test.js`)
+- Not checked: O4 (the deployed CFactory's description capability and reply shape), which is post-merge. One earlier full core run in the scratch copy failed `version probe timeout leaves no child` once and passed on the rerun; the diff does not touch that code.
 
 ## Review triage
 
@@ -144,3 +160,9 @@ Plan review, Codex read-only, run 5a0f4200 (2026-12-23). Verdict NOT READY; it c
 - codex-plan r1 F6 the expiry wording edit missed the pre-dispatch branch at `web/actions.js:521-525` => fixed (plan/2026-12-23-58-agreed-card-owner.md step 2: both paths cited and their text asserted)
 
 Not re-reviewed: the brief allows one plan review round, so Codex has not seen these fixes.
+
+Diff review, agy read-only in plan mode, run 29c2aa35 (2026-12-23), given the plan, the working-tree diff against origin/main without `graphify-out`, and the reviewer contract. Verdict READY.
+
+- agy-diff r1: 0 findings
+
+It confirmed by reading: one builder feeds eligibility, the hash and staging; the three result-state changes apply only to approved-note cards; the flag-off paths are unchanged; every step 2 test exists; every changed file belongs to a step. It could not run tests (no shell) and did not see `graphify-out/**`.

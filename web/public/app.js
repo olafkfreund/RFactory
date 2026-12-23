@@ -652,6 +652,10 @@ function renderNote(doc, set, n, store) {
     propose.addEventListener('click', () => postNote(doc,
       `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
     li.appendChild(propose);
+    if (typeof n.agreed_card_description === 'string') {
+      li.appendChild(el(doc, 'pre', n.agreed_card_description, 'action-payload'));
+      li.appendChild(el(doc, 'div', 'Proposing keeps this text in the action record for 90 days.', 'evidence'));
+    }
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');
