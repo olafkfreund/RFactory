@@ -226,6 +226,15 @@ printf '{"writes_enabled":true,"shares_enabled":true,"agents":[{"name":"claude-c
 chmod 600 "$RFACTORY_CONFIG/scope.cluster.json"
 FAKE_AGENTS=on refused
 
+# the optional meetings opt-in: a boolean only
+for value in true false; do
+  agent_fixture; sed -i "s/\"scope\":\"read\"/\"scope\":\"read\",\"meetings\":$value/" "$RFACTORY_CONFIG/scope.cluster.json"
+  FAKE_AGENTS=on run --dry-run
+done
+for value in '"yes"' 1 null 'true,"extra":1'; do
+  agent_fixture; sed -i "s/\"scope\":\"read\"/\"scope\":\"read\",\"meetings\":$value/" "$RFACTORY_CONFIG/scope.cluster.json"
+  FAKE_AGENTS=on refused
+done
 # #59: Atlassian bindings
 R='"jira_read":{"cloud_id":"c1","email":"reader@example.test","token_file":"/run/rfactory/keys/atlassian-reader"}'
 W='"jira_write":{"project":"KAN","token_file":"/run/rfactory/keys/atlassian-writer"}'

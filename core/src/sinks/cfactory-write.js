@@ -27,6 +27,32 @@ const STOP_REASONS = new Set([
   'run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable',
 ]);
 
+const RECEIPT_STAGES = new Set(['plan', 'code', 'test']);
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const positive = (value) => Number.isSafeInteger(value) && value > 0;
+
+// What a write started, from CFactory's dispatch_receipt: { card_key, runs }, or null when unknown.
+function startedFrom(result, args) {
+  const cardKey = result.card_key ?? result.card?.card_key ?? args.card_key;
+  if (args.card_key !== undefined && cardKey !== args.card_key) return null;
+  let receipt = result.dispatch_receipt;
+  if (receipt === undefined && !Object.hasOwn(result, 'dispatch_receipt') &&
+      typeof result.error === 'string' && result.error !== 'Internal error') receipt = null;
+  if (receipt === null) return { card_key: typeof cardKey === 'string' ? cardKey : null, runs: [] };
+  if (!Array.isArray(receipt)) return null;
+  const stages = new Set();
+  const runs = [];
+  for (const item of receipt) {
+    if (!item || !RECEIPT_STAGES.has(item.stage) || stages.has(item.stage) ||
+        typeof item.run_id !== 'string' || !UUID.test(item.run_id) || !positive(item.revision) ||
+        !positive(item.repository_id) || !['dispatched', 'queued'].includes(item.status)) return null;
+    stages.add(item.stage);
+    runs.push({ stage: item.stage, run_id: item.run_id, repository_id: item.repository_id });
+  }
+  if (runs.length && typeof cardKey !== 'string') return null;
+  return { card_key: typeof cardKey === 'string' ? cardKey : null, runs };
+}
+
 const validKey = (key) => /^(?:cfk|acw)_[A-Za-z0-9]{16,}$/.test(key);
 
 function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, timeoutMs, fetch }) {
@@ -132,7 +158,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       const bindingCheck = stopWrite ? undefined : checkBinding;
       const deadline = Date.now() + timeoutMs;
       const uncertain = stopWrite ? { outcome: 'uncertain', card: null }
-        : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null };
+        : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null, started: null };
       let timer;
       let expired = false;
       let sent = false;
@@ -194,39 +220,43 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
           return uncertain;
         return { outcome, reason: STOP_REASONS.has(result.reason) ? result.reason : undefined, card: null };
       }
-      if (descriptionWrite && typeof result.error === 'string') {
-        if (result.reason === 'description_conflict') return { outcome: 'refused', reason: result.reason, detail: DESCRIPTION_CONFLICT, card: null };
-        if (result.reason === 'description_not_saved') return { outcome: 'failed', reason: result.reason, detail: 'The issue description could not be saved. Check the card and any linked issue.', card: null };
-        return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: 'CFactory refused the description write.', card: null };
-      }
-      if (descriptionWrite && !confirmsDescription(action, args, before, result, creation?.target)) return uncertain;
-      if (typeof result.error === 'string')
-        return result.error === 'Internal error'
-          ? uncertain
-          : { outcome: 'failed', detail: safe(result.error), card: null,
-            ...(STAGES.has(action) && result.reason === 'stage_stopping' ? { reason: result.reason } : {}) };
-      if (STAGES.has(action)) {
-        if (!result.stage || typeof result.stage.ok !== 'boolean' || typeof result.stage.dispatched !== 'boolean')
+      const started = startedFrom(result, args);
+      const classify = () => {
+        if (descriptionWrite && typeof result.error === 'string') {
+          if (result.reason === 'description_conflict') return { outcome: 'refused', reason: result.reason, detail: DESCRIPTION_CONFLICT, card: null };
+          if (result.reason === 'description_not_saved') return { outcome: 'failed', reason: result.reason, detail: 'The issue description could not be saved. Check the card and any linked issue.', card: null };
+          return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: 'CFactory refused the description write.', card: null };
+        }
+        if (descriptionWrite && !confirmsDescription(action, args, before, result, creation?.target)) return uncertain;
+        if (typeof result.error === 'string')
+          return result.error === 'Internal error'
+            ? uncertain
+            : { outcome: 'failed', detail: safe(result.error), card: null,
+              ...(STAGES.has(action) && result.reason === 'stage_stopping' ? { reason: result.reason } : {}) };
+        if (STAGES.has(action)) {
+          if (!result.stage || typeof result.stage.ok !== 'boolean' || typeof result.stage.dispatched !== 'boolean')
+            return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
+          const { stage } = result;
+          return {
+            outcome: !stage.ok ? 'failed' : stage.dispatched ? 'done (started)' : 'already done',
+            detail: safe(stage.reason || (stage.dispatched ? 'Work started.' : 'Work did not start.')),
+            card: safe(result.card),
+          };
+        }
+        if (typeof result.card_key !== 'string')
           return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
-        const { stage } = result;
+        const startsWork = deriveEffects(action, args, before).startsWork;
+        const stage = result.tier === 'hard' ? 'plan' : 'code';
+        const dispatched = result.stage_runs?.[stage]?.status === 'dispatched';
         return {
-          outcome: !stage.ok ? 'failed' : stage.dispatched ? 'done (started)' : 'already done',
-          detail: safe(stage.reason || (stage.dispatched ? 'Work started.' : 'Work did not start.')),
-          card: safe(result.card),
+          outcome: startsWork ? (dispatched && result.status !== 'blocked' ? 'done (started)' : 'done, start failed') : 'done',
+          detail: descriptionWrite && result.github_sync_error
+            ? 'The card description was saved. Issue sync reported an error. Check the linked issue.'
+            : startsWork ? (dispatched && result.status !== 'blocked' ? 'Work started.' : 'The card changed, but work did not start.') : 'Card updated.',
+          card: safe(result),
         };
-      }
-      if (typeof result.card_key !== 'string')
-        return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
-      const startsWork = deriveEffects(action, args, before).startsWork;
-      const stage = result.tier === 'hard' ? 'plan' : 'code';
-      const dispatched = result.stage_runs?.[stage]?.status === 'dispatched';
-      return {
-        outcome: startsWork ? (dispatched && result.status !== 'blocked' ? 'done (started)' : 'done, start failed') : 'done',
-        detail: descriptionWrite && result.github_sync_error
-          ? 'The card description was saved. Issue sync reported an error. Check the linked issue.'
-          : startsWork ? (dispatched && result.status !== 'blocked' ? 'Work started.' : 'The card changed, but work did not start.') : 'Card updated.',
-        card: safe(result),
       };
+      return { ...classify(), started };
     },
   };
 }

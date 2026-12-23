@@ -97,7 +97,8 @@ try:
                 raise ValueError('invalid projects')
             allowed.add(project['id'])
     for agent in scope_agents or []:
-        if not isinstance(agent, dict) or set(agent) != {'name', 'key_file', 'scope', 'projects'}:
+        if not isinstance(agent, dict) or set(agent) - {'meetings'} != {'name', 'key_file', 'scope', 'projects'} or \
+                not isinstance(agent.get('meetings', False), bool):
             raise ValueError('invalid agent entry')
         name = agent.get('name')
         if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9-]{1,32}', name) or name in agent_names:

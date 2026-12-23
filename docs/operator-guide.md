@@ -54,7 +54,7 @@ Linear counts completed issues as done, started as in progress, and triage, back
 
 Use the scope examples for the five standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
-To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
+To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals. With `stage_stop_enabled: true` also set, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not. The list of started stages is kept in memory, so a restart forgets it. Check the board when told to.
 
 ### Local Git clone
 

@@ -91,6 +91,8 @@ Revert the commit. Remove Atlassian bindings from `scope.cluster.json` before re
 - A U+FEFF (byte-order mark) anywhere in an Atlassian credential file is refused, and one leading a CFactory or agent key file is ignored in the reuse comparison: the app's `trim()` drops it and Python's `strip()` does not, so reuse passed the bootstrap check. Refusal cases added. Made after the agy diff review, which did not see it.
 - The test's output-leak pattern matches any `synthetic` value, ignoring case, so it also covers the refusal-case values.
 
+- README.md no longer names the GitOps repository in the Atlassian line: `core/test/readme.test.js` forbids that name in the public README, and the full core suite (not among this plan's named checks) caught it when main was merged in. The operator guide keeps the name.
+
 ## Evidence
 
 - 1: `bash deploy/k8s/bootstrap-secrets.test.sh` → `bootstrap-secrets tests passed` (also with `PYTHONOPTIMIZE=2`)
@@ -110,3 +112,5 @@ Revert the commit. Remove Atlassian bindings from `scope.cluster.json` before re
 - codex r1 F3 Medium: a writer-only success fixture is not a valid scope => fixed (plan step 1: reader plus writer)
 - codex r1 F4 Medium: O4 had no failing case => fixed (plan step 2: refused-only case)
 - agy-diff r1: 0 findings
+- claude-latefix r1: 1 findings
+- claude-latefix r1 F1 BOM strip only at the file start differs from JS trim for contrived mid-whitespace BOMs => rejected: the leading-BOM case is the realistic one; the reuse check is a second defence and refusing more is fail-safe
