@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 169
 tiers:
   1: "standard — a new classifier of an untrusted HTTP reply, with unit tests"
