@@ -1952,6 +1952,8 @@ test('workspace HTTP and event projections enforce project membership and reques
   const list = await (await get('/api/meetings?project=repo:1')).json();
   assert.equal(list.active_href, '/meetings/' + id);
   assert.deepEqual(list.meetings.map(({ id }) => id), [id]);
+  assert.equal(list.meetings[0].href, '/meetings/' + id);
+  assert.equal(list.meetings[0].state, 'in-call');
   for (const suffix of ['', '/events']) assert.equal((await get('/api/meetings/' + orphan + suffix)).status, 404);
 });
 

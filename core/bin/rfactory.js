@@ -13,6 +13,7 @@ const USAGE = [
   '  review --project <id-or-slug> [card_key]',
   '  <approve|reject> <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>',
   '  stop <share|investigation> <id> --project <id-or-slug>',
+  '  investigations <id> --follow --project <id-or-slug>',
   '  join --project <id-or-slug> [--listen auto|platform|audio] <link>',
 ].join('\n');
 
@@ -22,7 +23,7 @@ function argumentsFor(args) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       url: { type: 'string' }, project: { type: 'string' }, listen: { type: 'string' },
       hash: { type: 'string', multiple: true },
-      json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      json: { type: 'boolean' }, follow: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     } });
   } catch { throw failure(2, USAGE); }
   const { values, positionals: [command, arg, ...rest] } = parsed;
@@ -33,9 +34,11 @@ function argumentsFor(args) {
   if (decision) {
     const kinds = command === 'stop' ? ['share', 'investigation'] : ['action', 'share', 'investigation'];
     if (!kinds.includes(arg) || rest.length !== 1 || !/^[\w-]{1,64}$/.test(rest[0])) throw failure(2, USAGE);
-  } else if (rest.length || (arg !== undefined && !['join', 'review'].includes(command))) {
+  } else if (rest.length || (arg !== undefined && !['join', 'review', 'investigations'].includes(command))) {
     throw failure(2, USAGE);
   }
+  if ((values.follow && command !== 'investigations') || (command === 'investigations' &&
+      (values.follow ? !/^[\w-]{1,64}$/.test(arg ?? '') : arg !== undefined))) throw failure(2, USAGE);
   if (command === 'approve' || command === 'reject') {
     if (values.hash?.length !== 1 || !/^[a-f0-9]{64}$/.test(values.hash[0])) throw failure(2, USAGE);
   } else if (values.hash !== undefined) throw failure(2, USAGE);
@@ -47,7 +50,7 @@ function argumentsFor(args) {
   const project = values.project ?? process.env.RFACTORY_PROJECT;
   if (scoped && !project?.trim()) throw failure(2, 'A project is required. Use --project or RFACTORY_PROJECT.');
   return {
-    command, arg, proposalId: rest[0], hash: values.hash?.[0], project, listen: values.listen, json: values.json,
+    command, arg, proposalId: rest[0], hash: values.hash?.[0], project, listen: values.listen, json: values.json, follow: values.follow,
     url: values.url ?? (process.env.RFACTORY_URL || DEFAULT_URL),
   };
 }
@@ -112,7 +115,7 @@ async function main(args) {
     const { type, ...data } = hideToken(event, session.access_token);
     return print({ type, ...data }, [sanitize(type), ...human(data, undefined, '  ')]);
   });
-  if (command === 'heard') return;
+  if (command === 'heard' || options.follow) return;
   const safe = hideToken(result, session.access_token);
   if (command === 'status') {
     const { call, ...config } = safe;

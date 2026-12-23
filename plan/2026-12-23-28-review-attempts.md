@@ -120,3 +120,4 @@ Set `review_attempts_enabled` false (or remove it) and restart; or revert the me
 - agy-diff r1: 2 findings
 - agy-diff r1 F1 graphify-out was not regenerated => fixed (graphify-out/graph.json)
 - agy-diff r1 F2 arrays accepted as records; epoch-zero or numeric observed_at sorts as undated => fixed (core/src/review.js) for arrays; rejected: timestamps: CFactory sends ISO strings, so only a malformed payload is affected, and only its sort order
+- claude-latefix r1: 0 findings

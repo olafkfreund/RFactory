@@ -725,6 +725,22 @@ test('agents: C1 rules, switch and output', () => {
     assert.deepEqual(secrets, [key, agentKey]);
     assert.ok(!('key' in scope.agents[0]));
 
+    f.scope.agents = [entry({ meetings: true })];
+    fs.writeFileSync(path.join(dir, 'scope.json'), JSON.stringify(f.scope));
+    const opted = {};
+    const optedScope = loadScope(path.join(dir, 'scope.json'), env, [], opted);
+    assert.equal(opted.agents[0].meetings, true);
+    assert.equal(optedScope.agents[0].meetings, true);
+    assert.ok(!('key' in optedScope.agents[0]));
+    f.scope.agents = [entry({ meetings: false })];
+    fs.writeFileSync(path.join(dir, 'scope.json'), JSON.stringify(f.scope));
+    const off = {};
+    loadScope(path.join(dir, 'scope.json'), env, [], off);
+    assert.ok(!('meetings' in off.agents[0])); // false adds nothing to the identity
+    for (const meetings of ['yes', 1, null]) fails([entry({ meetings })], 'invalid-agents');
+    fails([entry({ meetings: true, extra: 1 })], 'invalid-agents');
+    f.scope.agents = [entry()];
+
     const second = keyPath('b', 'rfk_' + 'b'.repeat(32));
     assert.equal(f.load([], env).source.repository_id, 2);
     f.scope.agents = [entry(), entry({ name: 'b', key_file: second, projects: ['repo:3'] })];

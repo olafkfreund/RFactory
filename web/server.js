@@ -6,7 +6,7 @@ const { summarise } = require('@rfactory/core/src/items.js');
 const { projectProviders } = require('@rfactory/core/src/scope.js');
 const { createReads, refusal, describe, CARD_KEY } = require('./reads.js');
 const { createVmSpawn, platformOf } = require('./vm-call.js');
-const { createMeetings, meetingMember, UUID } = require('./meetings.js');
+const { createMeetings, meetingMember, listMeetings, UUID } = require('./meetings.js');
 
 const { cliDecisionAuthorized } = require('./cli-decision-auth.js');
 
@@ -129,12 +129,9 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     if (url === '/api/meetings' && req.method === 'GET') {
       const projectId = query.get('project');
       if (!meetingAccess(email, projectId)) return unavailable(res);
-      const list = meetings.recent(projectId).filter(meetingAvailable);
-      const active = list.find((record) => record.state === 'active');
-      return json(res, 200, { meetings: list.map((record) => ({ id: record.id, href: meetingHref(record.id),
-        state: record.state === 'active' ? call?.meetingState?.(record.id)?.state ?? 'joining' : record.state,
-        started_at: new Date(record.startedAt).toISOString(), ended_at: record.endedAt === null ? null : new Date(record.endedAt).toISOString(),
-      })), active_href: active ? meetingHref(active.id) : null });
+      const { meetings: list, activeId } = listMeetings(meetings, projectId, (id) => call?.meetingState?.(id));
+      return json(res, 200, { meetings: list.map((record) => ({ ...record, href: meetingHref(record.id) })),
+        active_href: activeId ? meetingHref(activeId) : null });
     }
     const match = /^(\/api)?\/meetings\/([^/]+)(?:\/(events|questions))?$/.exec(url);
     if (!match || !UUID.test(match[2])) return unavailable(res);
@@ -851,14 +848,17 @@ async function composeLookups({ scope, key, redactor, token, tokens = {}, jiraTo
 }
 
 // #27: the agents' MCP listener, over its own bounded source (views share their parent's client, so never the page's).
-async function composeAgents({ scope, agents, key, redactor, call, slot, actions, shares, investigations, record, commit, port = 8090,
+async function composeAgents({ scope, agents, key, redactor, call, slot, actions, shares, investigations, record, commit, meetings, port = 8090,
   createSource = require('@rfactory/core/src/sources/cfactory.js').createCfactorySource }) {
   if (!agents?.length) return null;
   const source = createSource({ mcpUrl: scope.source.mcp_url, key, repositoryId: scope.source.repository_id, redactor, bounded: true });
   await source.start();
   const reads = createReads({ scope });
   const readGrant = call?.grantStatus ? () => call.grantStatus() : undefined;
-  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit });
+  const workspaces = scope.meeting_workspaces;
+  const readMeetings = meetings && workspaces ? (id) => (Object.hasOwn(workspaces.members, id)
+    ? listMeetings(meetings, id, (meetingId) => call?.meetingState?.(meetingId)).meetings : null) : undefined;
+  const tools = require('./agent-tools.js').createAgentTools({ reads, source, redactor, call, readGrant, readMeetings, slot, actions, shares, investigations, record, commit });
   const endpoint = require('@rfactory/core/src/agent-endpoint.js').createAgentEndpoint({ agents, tools, port });
   const url = await endpoint.start();
   return { endpoint, url, source, close: async () => { await endpoint.close(); await source.close?.(); } };
@@ -1006,7 +1006,7 @@ async function main() {
       ...(runner ? { runner, spawn: createVmSpawn({ runner, scope: scope.name }) } : {}) });
   }
   const commit = process.env.RFACTORY_COMMIT || '';
-  const agents = await composeAgents({ scope, agents: extras.agents, key: secrets[0], redactor, call, slot, actions, shares, investigations, record, commit });
+  const agents = await composeAgents({ scope, agents: extras.agents, key: secrets[0], redactor, call, slot, actions, shares, investigations, record, commit, meetings });
   console.log(agents ? `agents: on (${extras.agents.length})` : 'agents: off');
   return createApp({ source, scope, redactor, roles, call, schedule, actions, shares, investigations, notes, desktop, profiles: runner ? { runner, scope: scope.name } : null,
     commit, slot, meetings, zoomEnabled: Boolean(runner) && process.env.RFACTORY_ZOOM_CALLS === '1' }).listen(Number(process.env.PORT) || 8080, '127.0.0.1');
