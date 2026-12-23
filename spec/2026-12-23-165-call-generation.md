@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 165
 intent: intent/2026-12-23-165-call-generation.md
 ---
