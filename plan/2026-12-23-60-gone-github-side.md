@@ -134,9 +134,24 @@ None yet.
 
 ## Evidence
 
+- 1: `cd core && node --test test/e2e-inventory.test.js` → tests 32, pass 32, fail 0
+- 1 red: `cd core && node --test --test-name-pattern "gone" test/e2e-inventory.test.js` on a scratch copy of the pre-step sources with the new tests → tests 9, pass 2, fail 7 (the acknowledged case throws `inventory-ambiguous`)
+- 1: `node --test --test-name-pattern "legacy record without gone" test/e2e-inventory.test.js` on the pre-step sources → the pinned hash assertion passes; the test then stops at `invalid-holds` for the `gone` key, as expected before the change
+- 2: `cd core && node --test test/e2e-remove.test.js` → tests 61, pass 61, fail 0 (4 new `gone` tests)
+- 3: `grep -n "## Repositories already gone" docs/e2e-removal-runbook.md && grep -c "RFACTORY_CONFIG" docs/e2e-removal-runbook.md && grep -c "0600" docs/e2e-removal-runbook.md` → line 77, 1, 2; read-through by the manager: host config copy, `gone` list, stale hold line, set without a repository, canary carry-forward note and CLI reference line are all present and match the code
+- 4: `cd core && node --test test/e2e-inventory.test.js test/e2e-remove.test.js` → tests 93, pass 93, fail 0
+- 4: `cd web && node --test test/containerfile.test.js` → tests 3, pass 3, fail 0
+- 4: `git diff --stat origin/main -- core/tools/e2e-remove.js` → empty; `graphify update .` → Code graph updated
+- O1: `cd core && node --test --test-name-pattern "gone" test/e2e-inventory.test.js` → all pass (unacknowledged missing kept P5 → `inventory-ambiguous`)
+- O2: `cd core && node --test --test-name-pattern "gone" test/e2e-inventory.test.js` → all pass (acknowledged entry, project and card stay kept; Markdown line)
+- O3: `cd core && node --test --test-name-pattern "gone" test/e2e-inventory.test.js` → all pass (refusal table, also with an approved list supplied)
+- O4: `cd core && node --test --test-name-pattern "gone" test/e2e-remove.test.js` → tests 4, pass 4, fail 0
+- O5: docs/e2e-removal-runbook.md
+
 ## Review triage
 
 - codex-plan r1: 3 findings
 - codex-plan r1 F1 [blocker] D2 accepted a missing P5 entry that shares a project with a P1 set, whose project is then not in `kept.projects` (D4 broken) => fixed (spec/2026-12-23-60-gone-github-side.md)
 - codex-plan r1 F2 `gone` must validate against fresh kept entries also when an approved list is supplied, with tests through `build()` for a vanished entry and a reappeared repository => fixed (plan/2026-12-23-60-gone-github-side.md)
 - codex-plan r1 F3 O5's grep could pass with incomplete instructions; add a read-through and the CFactory-only canary carry-forward case => fixed (plan/2026-12-23-60-gone-github-side.md)
+- agy-diff r1: 0 findings
