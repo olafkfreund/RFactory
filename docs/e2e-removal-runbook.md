@@ -22,6 +22,7 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
 - **Take inventory:** `node core/bin/e2e-inventory.js --holds <holds.json> [--factories <factories.json>] --out <list.json>`
 - **Compare against approved list:** `node core/bin/e2e-inventory.js --holds <holds.json> [--factories <factories.json>] --check <list.json> [--after]`
 - **Exit codes:** `0` ok / zero diffs, `1` drift or incomplete removal (`--check`), `2` invalid or conflicting flags, `4` read/validation error (`error: <fixed-code>`).
+- **Holds file:** the lists `holds`, `releases` and `archive`, and optionally `gone` (see "Repositories already gone").
 
 ### `core/tools/e2e-remove.js`
 
@@ -44,6 +45,20 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
 
 ## Pre-flight gates
 
+**Host config (before any run on the host):** the host's `~/.config/rfactory/scope.json` names the pod's read-key path (`/run/rfactory/cfactory-read-key`), which does not exist on the host, so both tools stop with `key-read-failed`. Use a private copy for every inventory and removal command in this runbook:
+
+```bash
+umask 077
+mkdir -m 0700 ~/.config/rfactory/e2e-config
+jq --arg key "$HOME/.config/rfactory/cfactory-read-key" '.source.key_file = $key' \
+  ~/.config/rfactory/scope.json > ~/.config/rfactory/e2e-config/scope.json
+cp ~/.config/rfactory/scope.cluster.json ~/.config/rfactory/e2e-config/scope.cluster.json
+chmod 0600 ~/.config/rfactory/e2e-config/*.json
+export RFACTORY_CONFIG=~/.config/rfactory/e2e-config
+```
+
+Keep both project allowlists as they are; change only the key path. For the write key pass `--write-key-file ~/.config/rfactory/cfactory-write-key` to `core/tools/e2e-remove.js`. Use the same config directory for a list and for every check or apply against it. Never print a key file.
+
 1. **Gate 1 — Campaign finished:** Obtain explicit confirmation on the agent bus from the campaign session that the `e2e-*` campaign is finished, no run needs the repositories under `olafkfreund` or `Freundcloud`, and nothing outside the factories uses the public repositories. Record the answer and event ID on issue #60.
 2. **Factories inspection:** Inspect AIFactory, PFactory, and TFactory read-only for every listed project (or obtain written owner acceptance of any gap).
 3. **Fresh inventory:** Take a fresh read-only inventory (choose a new output filename because `--out` uses exclusive creation):
@@ -58,6 +73,22 @@ This runbook governs live removal and archiving of `e2e-*` test sets across CFac
    Post the Markdown table and the `hash` (`<sha256>`) on issue #60.
 4. **Gate 2 — Owner approval:** Wait for the owner to reply on issue #60 with `OK <sha256>`.
 5. **Agent bus announcement:** Announce the upcoming shared-factory cleanup on the agent bus before running any `--apply` step.
+
+## Repositories already gone
+
+A GitHub repository may be gone before this runbook starts. The inventory never guesses; each case needs the step below. Do them before the fresh inventory of the pre-flight gates.
+
+**A kept `e2e-…-P5-…` entry without its repository.** Only `P1` names are removable sets. An `olafkfreund/e2e-YYYYMMDD-P5-<n>` CFactory entry is a kept entry, and the inventory stops with `inventory-ambiguous` when a kept entry's GitHub repository is missing. The owner acknowledges each such entry in a comment on issue #60; add one line per entry to the optional `gone` list of the holds file:
+
+```json
+"gone": [ {"repository_id": 40, "by": "<owner>", "link": "<issue-comment-url>"} ]
+```
+
+A line has exactly these three keys. It is accepted only for a kept `P5` entry whose repository is really missing. It is refused (`invalid-holds`) for entries `1` and `2`, the default entry, the kept project, a scope project, a `P1` set, a project shared with a set, any other kept repository, an unknown or repeated ID, and an entry whose repository exists again. The entry, its project and its cards stay kept and are never removal targets. The Markdown lists each acknowledgement under "Releases and archive lines"; the hash covers it. Any other missing kept repository (for example `olafkfreund/tfactory-testing`) still stops the inventory: restore it or ask the owner.
+
+**A hold line whose set is gone.** A `holds`, `releases` or `archive` line that matches no set stops the inventory with `invalid-holds`; the tool cannot tell a stale line from a typo. Confirm that the CFactory entry and the GitHub repository are both absent, then remove the line from the holds file for the next inventory. Keep the old holds file unchanged for every check against a list that was approved with it.
+
+**A `P1` set without its repository.** The set is `held` with `unpaired`. To remove its CFactory side, the owner authorizes on issue #60 and the holds file gets a `releases` line `{"repository_id": <id>, "kind": "unpaired", "by": "<owner>", "link": "<issue-comment-url>"}`; every other reason of the set still holds it. Once the set is `remove`, its actions are the card deletions, the entry deletion and the manual AIFactory unregistration only. `--phase github` has nothing to do for it. After the CFactory removal the set disappears from the next inventory entirely, so do not write a carry-forward release line for it.
 
 ## Offline dry-run verification
 
@@ -132,6 +163,8 @@ Verify card-then-entry deletion on one `remove` set that has a `backlog` card (`
 4. Repeat the handoff for both canaries. Write the next inventory to `e2e-list-bulk.json` and obtain Gate 2 approval before bulk removal.
 
 ### Carry each CFactory canary into the next approval
+
+This handoff applies to a canary whose GitHub repository survives its CFactory removal. A canary that had no GitHub repository (see "Repositories already gone") is gone from the next inventory; skip the handoff for it and check only that it is absent.
 
 Keep each approved list with the holds and factories files used to produce it. Before editing, copy the previous holds file to `e2e-holds-2.json` for Canary 2 or `e2e-holds-bulk.json` for bulk removal. Use that copy with `--holds` for the new inventory and every apply or check against its list. If factory observations change, save the refreshed facts in a new file and use its path with that list. From the canary's original approved row, record the exact GitHub full name, `node_id`, and `entry.aifactory_project_id` (including a JSON null) on issue #60. The surviving GitHub repository now lacks a CFactory entry, so a fresh inventory would normally classify it as held for `unpaired` and `not-checked`.
 

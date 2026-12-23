@@ -115,15 +115,34 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
   const kept = { entries: keptEntries, projects: keptProjects, cards: keptCards.sort(order),
     connections: sorted(connections.map((c) => ({ id: c.id, provider: c.provider, label: c.label })), (c) => c.id),
     github: sorted(keptEntries.map((e) => ({ full_name: e.project, exists: known.has(e.project.toLowerCase()) })), (e) => e.full_name) };
+  const scopeIds = new Set([...scopes.cluster, ...scopes.p620]);
+  if (!plain(holds) || Object.keys(holds).some((key) => !['holds', 'releases', 'archive', 'gone'].includes(key)) ||
+      !['holds', 'releases', 'archive'].every((key) => Array.isArray(holds[key])) ||
+      (Object.hasOwn(holds, 'gone') && !Array.isArray(holds.gone))) invalid('invalid-holds');
+  const gonePaths = new Set();
+  for (const line of Object.hasOwn(holds, 'gone') ? holds.gone : []) {
+    if (!plain(line) || Object.keys(line).length !== 3 ||
+        !['repository_id', 'by', 'link'].every((key) => Object.hasOwn(line, key))) invalid('invalid-holds');
+    const { repository_id: id, by, link } = line;
+    if (!Number.isSafeInteger(id) || id <= 0 || typeof by !== 'string' || !by.trim() ||
+        typeof link !== 'string' || !linkPattern.test(link)) invalid('invalid-holds');
+    const matches = keptEntries.filter((entry) => entry.id === id);
+    if (matches.length !== 1 || [1, 2, cfactory.default_repository_id].includes(id)) invalid('invalid-holds');
+    const entry = matches[0];
+    const projectId = entry.aifactory_project_id ?? `repo:${id}`;
+    if (!/^olafkfreund\/e2e-\d{8}-P5-\d+$/i.test(entry.project) ||
+        projectId === '5d78d4b9-35f9-4445-92c1-78f3ff60a494' || scopeIds.has(projectId) ||
+        !keptProjects.some((p) => p.id === projectId) || known.has(entry.project.toLowerCase()) ||
+        gonePaths.has(entry.project)) invalid('invalid-holds');
+    gonePaths.add(entry.project);
+  }
   if ([1, 2].some((id) => !keptEntries.some((e) => e.id === id)) ||
       !keptProjects.some((p) => p.id === '5d78d4b9-35f9-4445-92c1-78f3ff60a494') ||
-      !kept.connections.some((c) => c.id === 1) || kept.github.some((g) => !g.exists) ||
+      !kept.connections.some((c) => c.id === 1) || kept.github.some((g) => !g.exists && !gonePaths.has(g.full_name)) ||
       sets.some((set) => [1, 2].includes(set.entry?.id) || set.project?.id === '5d78d4b9-35f9-4445-92c1-78f3ff60a494')) {
     invalid('inventory-ambiguous');
   }
 
-  if (!plain(holds) || Object.keys(holds).some((key) => !['holds', 'releases', 'archive'].includes(key)) ||
-      !['holds', 'releases', 'archive'].every((key) => Array.isArray(holds[key]))) invalid('invalid-holds');
   const targets = (line) => sets.filter((set) => line.repository_id !== undefined
     ? set.entry?.id === line.repository_id : set.key === line.github.toLowerCase());
   for (const list of ['holds', 'releases', 'archive']) {
@@ -155,7 +174,7 @@ function build({ cfactory, github, scopes, factories, holds, approved }) {
     order(a.kind ?? '', b.kind ?? ''));
   const recordedHolds = Object.fromEntries(['holds', 'releases', 'archive'].map((key) => [key, sortLines(holds[key])
     .map((line) => Object.fromEntries(Object.entries(line).map(([k, v]) => [k, k === 'github' ? v.toLowerCase() : v])))]));
-  const scopeIds = new Set([...scopes.cluster, ...scopes.p620]);
+  if (Object.hasOwn(holds, 'gone')) recordedHolds.gone = sorted(holds.gone, (line) => line.repository_id).map((line) => ({ ...line }));
   for (const set of sets) {
     // An owner-released CFactory canary still has GitHub and manual work on the next list.
     const carry = holds.releases.find(line => line.node_id && line.github.toLowerCase() === set.key);
@@ -272,6 +291,7 @@ function compareAfter(approved, fresh) {
   for (const field of ['kept', 'default_repository_id', 'scopes']) {
     if (JSON.stringify(canon(approved[field])) !== JSON.stringify(canon(fresh[field]))) changes.push(`changed ${field}`);
   }
+  if (JSON.stringify(canon(approved.holds?.gone)) !== JSON.stringify(canon(fresh.holds?.gone))) changes.push('changed holds.gone');
   return changes;
 }
 
@@ -433,6 +453,10 @@ function render(record) {
   lines.push('', '## Releases and archive lines', '');
   const lineOf = (kind, l) => `- ${code(kind)} ${code(l.repository_id ?? l.github)} by ${code(l.by)} ${code(l.link)}`;
   const recorded = [...record.holds.releases.map((l) => lineOf(l.kind, l)), ...record.holds.archive.map((l) => lineOf('archive', l))];
+  for (const line of record.holds.gone ?? []) {
+    const entry = record.kept.entries.find((e) => e.id === line.repository_id);
+    recorded.push(`- ${code('gone')} ${code(`${line.repository_id} ${entry.project}`)} by ${code(line.by)} ${code(line.link)}`);
+  }
   lines.push(...(recorded.length ? recorded : ['- none']));
   lines.push('', '## Holds', '', ...(record.holds.holds.length ? record.holds.holds.map((l) => `- ${code(l.repository_id ?? l.github)} ${code(l.reason)}`) : ['- none']));
   lines.push('', '## Kept', '',
