@@ -362,6 +362,34 @@ test('a slower response for an earlier card never overwrites the latest card', a
   }
 });
 
+test('investigation panel shows an agent key origin apart from a spoken name', () => {
+  const { doc, byId } = shim();
+  byId.investigation = new Node('section');
+  const list = byId['investigation-list'] = new Node('ul');
+  const spoken = { id: 'spoken', state: 'proposed', proposed_by: 'MCP: build', approval_text: 'Approve this.' };
+  handleCall(doc, { type: 'investigation-updated', investigation: spoken });
+  handleCall(doc, { type: 'investigation-updated', investigation: { ...spoken, id: 'agent', origin: { kind: 'mcp', key_name: 'build' } } });
+  const labels = list.all().filter(n => n.text.startsWith('Proposed by')).map(n => n.text);
+  assert.deepEqual(labels, ['Proposed by agent key build', 'Proposed by MCP: build (display name, not verified)']);
+});
+
+test('investigation panel keeps an agent request literal and apart from the terms', () => {
+  const { doc, byId } = shim();
+  byId.investigation = new Node('section');
+  const list = byId['investigation-list'] = new Node('ul');
+  const request = 'Check <b>this</b>. Read-only; no tests...';
+  const terms = 'Investigate in o/r @ abcdef0. Read-only; run npm test; at most 30 minutes, 2 M tokens and 200 turns.';
+  const entry = { id: 'agent', origin: { kind: 'mcp', key_name: 'build' }, proposed_by: 'MCP: build',
+    request, approval_text: terms, repo: 'o/r', sha: 'abcdef0123456789' };
+  for (const state of ['proposed', 'running', 'completed']) {
+    handleCall(doc, { type: 'investigation-updated', investigation: { ...entry, state } });
+    const fields = list.firstChild.children.slice(0, 4);
+    assert.deepEqual(fields.map(n => n.textContent), [state === 'proposed' ? terms : 'Investigate in o/r @ abcdef0',
+      'Proposed by agent key build', 'Request from agent key build:', request]);
+    assert.equal(fields[3].children.length, 0);
+  }
+});
+
 test('investigation panel: limits, approval for approvers only, unconfirmed states, hostile report stays text', async () => {
   const { doc, byId } = shim();
   byId['investigation-list'] = new Node('ul'); byId['investigation-status'] = new Node('p'); byId.investigation = new Node('section');
@@ -640,14 +668,15 @@ test('a project page shows its repositories, scopes every read and starts with t
 });
 
 test('the call form submits only listed provider choices and attributes answers with their sources', async (t) => {
-  const providers = [{ provider: 'anthropic', model: 'default' }, { provider: 'openai', model: 'gpt-5-mini' }];
+  const gemini = { provider: 'google', model: 'gemini-2.5-flash' };
+  const providers = [{ provider: 'anthropic', model: 'default' }, { provider: 'openai', model: 'gpt-5-mini' }, gemini];
   const p = await projectPage(t, '/p/alpha', { routes: {
     '/api/projects/resolve?slug=alpha': [200, { ...ALPHA, providers: [...providers, { provider: 'other', model: 'unknown' }] }],
     call: [403, { error: 'provider-unavailable' }],
   } });
   const picker = p.byId['call-projects'].querySelector('select');
   assert.equal(picker.attrs.id, 'call-provider');
-  assert.deepEqual(picker.children.map((option) => option.textContent), ['Claude', 'OpenAI (gpt-5-mini)']);
+  assert.deepEqual(picker.children.map((option) => option.textContent), ['Claude', 'OpenAI (gpt-5-mini)', 'Gemini (gemini-2.5-flash)']);
   picker.value = '9';
   await p.click('call-join');
   assert.ok(!p.requests.some(([method, url]) => method === 'POST' && url === '/api/call'));
@@ -662,13 +691,17 @@ test('the call form submits only listed provider choices and attributes answers 
 
   handleCall(p.doc, { type: 'provider', ...providers[1] });
   assert.match(p.byId['call-projects'].textContent, /Question provider: OpenAI/);
+  handleCall(p.doc, { type: 'provider', ...gemini });
+  assert.match(p.byId['call-projects'].textContent, /Question provider: Gemini \(gemini-2\.5-flash\)/);
   handleCall(p.doc, { type: 'limits', budget_usd: 2, spent_usd: 0, lookups_per_question: 8, answer_seconds: 90, github: 'o/a' });
   handleCall(p.doc, { type: 'answer', ...providers[1], text: 'It is open.', sources: [{ kind: 'issue', ref: 3 }] });
   handleCall(p.doc, { type: 'answer', ...providers[0], text: 'I agree.', sources: [] });
-  const [openAi, claude] = p.byId['call-log'].children;
+  handleCall(p.doc, { type: 'answer', ...gemini, text: 'It is still open.', sources: [] });
+  const [openAi, claude, google] = p.byId['call-log'].children;
   assert.match(openAi.textContent, /OpenAI \(gpt-5-mini\) answered/);
   assert.equal(openAi.querySelector('a').attrs.href, 'https://github.com/o/a/issues/3');
   assert.match(claude.textContent, /Claude answered/);
+  assert.match(google.textContent, /Gemini \(gemini-2\.5-flash\) answered/);
 });
 
 test('another project\'s call shows busy and opens no stream, until it is over', async (t) => {
@@ -984,6 +1017,39 @@ test('GitHub reply renders the five lists, hides the CFactory sections and shows
   for (const s of ['done', 'in_progress', 'blocked', 'left', 'unknown']) assert.ok(byId[s].all().some((n) => n.tag === 'li' && n.textContent !== 'None'), s);
   for (const s of ['now', 'missing', 'next', 'issues']) assert.equal(byId[s].hidden, true, s);
   assert.equal(byId.summary.textContent, 'Repository: 1 done, 1 in progress, 1 blocked, 1 left, 1 unknown.');
+});
+
+test('standalone page: highlights destination for all five sources', async (t) => {
+  const boardDestination = 'Summary by the server; card keys, states and counts are checked against the board.';
+  const serverDestinations = {
+    github: boardDestination,
+    gitlab: boardDestination,
+    jira: 'Summary by the server; counts are taken from Jira.',
+    linear: 'Summary by the server. Counts are taken from Linear issue workflow states.',
+    'local-git': 'Branch counts are inferred from the local clone.',
+  };
+  for (const [source, serverDestination] of Object.entries(serverDestinations)) {
+    await t.test(source, async (t) => {
+      const reply = { ...base, items: [], unknown: [], destination: 'the server' };
+      const { doc, byId } = await projectPage(t, '/', {
+        config: { source, projects: false },
+        routes: { '/api/standup': [200, reply] },
+      });
+      assert.equal(byId.destination.textContent, serverDestination);
+      render(doc, { ...reply, destination: 'ollama qwen2.5 (rfactory-host)' });
+      assert.equal(byId.destination.textContent, 'Summary counts by the server; highlights chosen by ollama qwen2.5 (rfactory-host) and checked against the list.');
+    });
+  }
+});
+
+test('standalone page: summary and error together', async (t) => {
+  const reply = { ...base, items: [], unknown: [], summary: 'Repository: 0 done.',
+    summary_error: 'summary-timeout', destination: 'the server' };
+  const { byId } = await projectPage(t, '/', {
+    config: { source: 'github', projects: false },
+    routes: { '/api/standup': [200, reply] },
+  });
+  assert.equal(byId.summary.textContent, 'Repository: 0 done. No highlights (summary-timeout).');
 });
 
 // slice #59: the page in Jira mode
@@ -1732,7 +1798,7 @@ test('Linear standalone page shows workflow names as text, source, issue freshne
     id: 'LIN-' + n, state, source_state: '<b>Status ' + n + '</b>', title: '<img src=x>',
     url: 'https://github.com/o/r/issues/1', evidence: [],
   }));
-  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z',
+  const reply = { ...base, items, unknown: [items[3]], newest_update: '2026-11-27T12:00:00Z', destination: 'the server',
     truncated: true, summary: 'Linear team: 1 done. The team has more issues than were read.' };
   const p = await projectPage(t, '/', { config: { source: 'linear', projects: false },
     routes: { '/api/standup': [200, reply] } });
@@ -1753,13 +1819,16 @@ test('Linear standalone page shows workflow names as text, source, issue freshne
   assert.match(p.byId.summary.textContent, /issue list/);
 });
 
-test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
+test('approved note previews the exact card description and proposes only the fixed operation', async t => {
   const { doc, byId } = notesShim();
   for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
-  const note = { id: 'note', kind: 'action', text: 'Exact title' };
+  const note = { id: 'note', kind: 'action', text: 'Exact title', owner: '<b>Ada</b>' };
   const set = { id: 'set', state: 'approved', ended_at: '2026-12-12', notes: [note], proposals: [] };
-  const action = { id: 'action', state: 'pending', origin: 'approved_note', args: { title: note.text }, hash: 'decision',
-    repository_path: 'owner/board', effects: { text: 'Opens its GitHub issue.' } };
+  const description = 'Owner: <b>Ada</b>\nFrom the standup notes of 2026-12-12.';
+  const retention = 'Proposing keeps this text in the action record for 90 days.';
+  const action = { id: 'action', action: 'create_card', state: 'pending', origin: 'approved_note',
+    args: { title: note.text, status: 'backlog', description }, hash: 'decision',
+    repository_path: 'owner/board', effects: { text: 'The description is on the card only.' } };
   let canApprove = true, pending = [];
   const posts = [];
   t.mock.method(global, 'fetch', async (url, opts) => {
@@ -1770,23 +1839,45 @@ test('approved note proposes only the fixed operation and a separate action clic
     return { ok: true, json: async () => url === '/api/actions' ? { can_approve: true, pending, history: [] } :
       { can_approve: canApprove, sets: [set] } };
   });
-  const button = () => byId['notes-list'].all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  const notes = byId['notes-list'];
+  const button = () => notes.all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  const assertNoDescription = () => {
+    assert.ok(!notes.textContent.includes(description));
+    assert.ok(!notes.textContent.includes(retention));
+  };
   await loadNotes(doc);
   assert.equal(button(), undefined);
   note.can_propose_agreed_card = true;
+  await loadNotes(doc);
+  assert.ok(button());
+  assertNoDescription();
+  note.agreed_card_description = description;
   canApprove = false;
   await loadNotes(doc);
   assert.equal(button(), undefined);
+  assertNoDescription();
   canApprove = true;
   set.state = 'open';
   await loadNotes(doc);
   assert.equal(button(), undefined);
   set.state = 'approved';
   await loadNotes(doc);
+  const row = notes.all().find(n => n.children.includes(button()));
+  const descriptionBlock = row.children[row.children.indexOf(button()) + 1];
+  assert.equal(descriptionBlock?.tag, 'pre');
+  assert.equal(descriptionBlock.textContent, description);
+  assert.equal(row.children[row.children.indexOf(descriptionBlock) + 1]?.textContent, retention);
+  assert.equal(notes.querySelector('b'), null);
   await button().listeners.click();
   assert.deepEqual(posts, [['/api/notes/set/note/propose', { what: 'agreed_card' }]]);
   const preview = byId['actions-pending'];
-  for (const value of ['Exact title', 'owner/board', 'Opens its GitHub issue.']) assert.ok(preview.textContent.includes(value));
+  for (const value of [note.text, action.repository_path, action.effects.text, '90 days']) assert.ok(preview.textContent.includes(value));
+  const previewNodes = preview.all();
+  const label = previewNodes.findIndex(n => n.textContent === 'Proposed description');
+  assert.ok(label >= 0);
+  assert.equal(previewNodes[label + 1].tag, 'pre');
+  assert.equal(previewNodes[label + 1].textContent, description);
+  assert.equal(preview.querySelector('b'), null);
   await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
   assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
   assert.equal(preview.textContent, 'None');
@@ -2132,7 +2223,7 @@ test('stale Leave explains the changed call and refreshes its generation', async
 test('local Git renders inert branch text and runs only the standup', async t => {
   const item = { id: 'branch:x', kind: 'branch', title: '<img src=x>', url: 'https://github.com/o/r/issues/1',
     evidence: ['<script>tip</script>'], state: 'done' };
-  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z',
+  const reply = { ...base, items: [item], unknown: [], newest_update: '2026-01-01T00:00:00Z', destination: 'the server',
     summary: 'Branches: 1 done. No tracker data. Branch activity is inferred.' };
   const p = await projectPage(t, '/', { config: { projects: false, source: 'local-git' },
     routes: { '/api/standup': [200, reply] } });

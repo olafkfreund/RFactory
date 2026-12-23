@@ -59,6 +59,12 @@ The config check refuses includes (including conditional includes), aliases, fil
 
 Members can access static pages, `GET /api/config` and `POST /api/standup`. Each run rereads local and cached origin refs, favors local branches on duplicate names, and returns up to 100 branches ordered by newest usable tip time then name. Each direct tip, including the default, must be a locally available commit of at most 256 KiB uncompressed. The pack directory may contain up to 4,096 entries. Its scan and all Git commands share a ten-second deadline. Each Git process has a 128 MiB address-space limit, including during ancestry traversal. Total Git output is limited to 2 MiB. An unsupported clone or exceeded limit yields a fixed source error, with `source-timeout` for the deadline.
 
+## Brain highlights
+
+The [Brain highlights example](../README.md#brain-highlights) shows the required `brain` block and `summary_brain_enabled: true`. It works for all five standalone sources. Enable it with both `summary_brain_enabled: true` and `RFACTORY_SUMMARY_BRAIN=on`. Approve the destination with the switch off: set the scope value to `false` and the environment value to `off`, then run `node core/bin/rfactory-standup.js approve-destination --scope <file>` from the repository root. Paste the printed hash into `brain.approved_hash`, then switch both values on.
+
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Errors are `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` and `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+
 ## Jira follow-ups
 
 Approved Jira follow-ups from call notes are off by default. Standalone Jira (`source.kind: "jira"`) stays read-only.

@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const OPENAI_URL = 'https://api.openai.com/v1';
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
 function destinationHash({ kind, base_url, model }) {
   return createHash('sha256').update(`${kind}|${base_url}|${model}`).digest('hex');
@@ -16,6 +17,17 @@ function checkOpenAiDestination(config, env = process.env) {
   if (config.provider !== 'openai' || config.base_url !== OPENAI_URL ||
       typeof config.model !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(config.model) ||
       destinationHash({ ...config, kind: 'openai' }) !== config.approved_hash) throw new Error('destination-changed');
+}
+
+function checkGeminiDestination(config, env = process.env) {
+  if (Object.entries(env).some(([key, value]) => /^(?:GEMINI_|GOOGLE_(?:GENAI_|GEMINI_))/i.test(key) ||
+      /^(?:GOOGLE_API_KEY|(?:HTTPS?|ALL)_PROXY|NODE_USE_ENV_PROXY)$/i.test(key) ||
+      (/^NODE_TLS_REJECT_UNAUTHORIZED$/i.test(key) && value === '0'))) {
+    throw new Error('destination-override');
+  }
+  if (config.provider !== 'google' || config.base_url !== GEMINI_URL ||
+      typeof config.model !== 'string' || config.model.length > 80 || !/^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(config.model) ||
+      destinationHash({ ...config, kind: 'google' }) !== config.approved_hash) throw new Error('destination-changed');
 }
 
 function checkClaudeModel(config) {
@@ -62,4 +74,4 @@ function checkClaudeHome(home) {
   if (hasOverride(value)) throw new Error('destination-override');
 }
 
-module.exports = { destinationHash, resolveDestination, claudeHash, checkClaudeHome, checkOpenAiDestination, checkClaudeModel };
+module.exports = { destinationHash, resolveDestination, claudeHash, checkClaudeHome, checkOpenAiDestination, checkGeminiDestination, checkClaudeModel };

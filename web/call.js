@@ -28,7 +28,7 @@ const SORRY = "Sorry, I can't answer that right now.";
 const ANSWER_MS = 90000; // #51: a lookup answer, counted from the question's arrival
 const repositoryName = (project) => project?.github ? `${project.github.owner}/${project.github.repo}` : null;
 const usd = (n) => Math.round(n * 1e6) / 1e6;
-const providerName = (provider) => provider === 'openai' ? 'OpenAI' : 'Claude';
+const providerName = (provider) => provider === 'openai' ? 'OpenAI' : provider === 'google' ? 'Gemini' : 'Claude';
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
 const CREDENTIAL_REFUSED = 'That request seems to contain a credential, so I did not pass it on. Please ask again without it.';
@@ -58,7 +58,8 @@ function sourcesOf(reads) {
 function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tts, avatar, random = Math.random,
   redactor, clock = globalThis, quietMs = 1500, botCmd = BOT_CMD, actions = null, desktop = null, shares = null, investigations = null, notes = null, runner = null,
   listen = 'auto', language = 'en', sttUrl = process.env.RFACTORY_STT_URL, sttSecretFile = process.env.RFACTORY_STT_SECRET_FILE,
-  stt = null, lookups = null, endpoint = null, lookupUrl = null, lookupsFor = null, project = null, scope = null, record = null, grants = null, openAi = null, meetings = null }) {
+  stt = null, lookups = null, endpoint = null, lookupUrl = null, lookupsFor = null, project = null, scope = null, record = null, grants = null, openAi = null, gemini = null, meetings = null }) {
+  const remote = { openai: openAi, google: gemini };
   const lookupsOn = !!(lookups && scope?.lookups_enabled);
   const budget = scope?.lookup_budget_usd ?? 2;
   let sttConfigured = !!stt;
@@ -419,7 +420,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         if (signal.aborted || stale()) break;
         const { provider } = choice;
         const approved = projectProviders(scope, c.projectId).find((config) => sameProvider(config, choice));
-        if (!approved || (provider === 'openai' && !openAi)) {
+        if (!approved || (provider !== 'anthropic' && !remote[provider])) {
           recordLookup(c, question, { outcome: 'provider-unavailable', provider, model: choice.model });
           responses.push({ provider, model: choice.model, text: NO_PROVIDER, ...(privateTurn ? { failed: true } : {}) });
           continue;
@@ -438,9 +439,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           if (provider === 'anthropic') checkClaudeModel(approved);
           const remaining = usd(budget - c.lookupSpend);
           const params = { deadline, question: question.text, signal, ...(privateTurn ? { privateTurn: true } : {}) };
-          // Race both providers: Stop must release the queue even if transport ignores cancellation.
-          const result = await Promise.race([aborted, provider === 'openai'
-            ? openAi(approved, snap, { ...params, onCost: (amount) => { cost = amount; }, lookup: {
+          // Stop must release the queue even if the provider ignores cancellation.
+          const result = await Promise.race([aborted, provider !== 'anthropic'
+            ? remote[provider](approved, snap, { ...params, onCost: (amount) => { cost = amount; }, lookup: {
               tools: endpoint.toolsFor(token), budgetUsd: remaining,
               remaining: () => endpoint.remaining(token), call: (name, args) => endpoint.call(token, name, args),
             } })
@@ -968,7 +969,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const providerChoices = projectProviders(scope, binding?.projectId).map(({ provider, model }) => ({ provider, model }));
     const provider = choice ? providerChoices.find((option) => sameProvider(option, choice)) :
       providerChoices.find((option) => sameProvider(option, CLAUDE)) ?? providerChoices[0];
-    if (!provider || (provider.provider === 'openai' && (!openAi || !lookupsOn))) throw new Error('provider-unavailable');
+    if (!provider || (provider.provider !== 'anthropic' && (!remote[provider.provider] || !lookupsOn))) throw new Error('provider-unavailable');
     const providerSelection = providerChoices.length > 1 || !sameProvider(provider, CLAUDE);
     const platform = platformOf(link) ?? 'teams';
     const selected = resolveListen({ listen: override === undefined ? listen : override, platform, sttConfigured });
@@ -1011,7 +1012,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (!c.stopping) stopCall(c, 'child exited');
     });
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
-    child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
+    child.stderr.on('data', (data) => logFor(c, child.safeStderr || selected !== 'audio' ? data.toString() : `child stderr: ${data.length} bytes`));
     try {
       c.hearing = createHearing({ onCardCorrection: (slot) => {
         c.queue = c.queue.filter((item) => item.target?.slot !== slot);
@@ -1056,7 +1057,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       }
       notes?.startCall(generation, { ...(c.meetingId ? { meetingId: c.meetingId } : {}), project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
         writable: !!(actions && (!binding || binding.writable)) });
-      if (investigations) Promise.resolve(investigations.startCall(generation, ...(target ? [target] : []))).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
+      if (investigations) Promise.resolve(investigations.startCall(generation, ...(target ? [{ ...target, isLive: () => isLive(c) }] : []))).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
       if (shares) Promise.resolve(shares.startCall(generation, { desktop: shareDesktop, ...target })).catch((error) => logFor(c, `shares start failed: ${error.message}`));
       if (binding) emit({ type: 'project', id: binding.projectId, name: binding.name, repositories: binding.repositories });
       emit({ type: 'voice', voice: c.voice });

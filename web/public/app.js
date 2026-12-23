@@ -158,8 +158,12 @@ function render(doc, data, now = Date.now()) {
   doc.getElementById('age').textContent = `As of ${clock(data.fetched_at)} (${ago(data.fetched_at, now)}) · ${newest}`;
   const pill = doc.getElementById('stale');
   if (pill) pill.hidden = !stale;
-  doc.getElementById('summary').textContent = data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
+  doc.getElementById('summary').textContent = data.summary && data.summary_error
+    ? `${data.summary} No highlights (${data.summary_error}).`
+    : data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
+  doc.getElementById('destination').textContent = sourceKinds.has(doc) && data.destination && data.destination !== 'the server'
+    ? `Summary counts by the server; highlights chosen by ${data.destination} and checked against the list.`
+    : linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
   const card = doc.getElementById('summary-card');
@@ -177,7 +181,7 @@ const scopeWith = (projectId, url) => (projectId !== undefined
   : url);
 const UNAVAILABLE = "This project isn't available for calls";
 const PROVIDER_UNAVAILABLE = 'The selected provider is not available for this project.';
-const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI' };
+const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI', google: 'Gemini' };
 const providerStatuses = new WeakMap();
 
 function formatProvider(provider, model) {
@@ -654,6 +658,10 @@ function renderNote(doc, set, n, store) {
     propose.addEventListener('click', () => postNote(doc,
       `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
     li.appendChild(propose);
+    if (typeof n.agreed_card_description === 'string') {
+      li.appendChild(el(doc, 'pre', n.agreed_card_description, 'action-payload'));
+      li.appendChild(el(doc, 'div', 'Proposing keeps this text in the action record for 90 days.', 'evidence'));
+    }
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');
@@ -1243,12 +1251,19 @@ function renderInvestigation(doc) {
   clear(ul);
   for (const s of [...store.items.values()].reverse()) {
     const li = el(doc, 'li', undefined, 'card');
-    li.appendChild(el(doc, 'span', s.approval_text && s.state === 'proposed' ? s.approval_text
-      : `Investigate in ${s.repo} @ ${String(s.sha).slice(0, 7)}: ${s.request}`, 'action-text'));
+    const agent = s.origin?.kind === 'mcp';
+    const target = `Investigate in ${s.repo} @ ${String(s.sha).slice(0, 7)}`;
+    const summary = agent ? target : `${target}: ${s.request}`;
+    li.appendChild(el(doc, 'span', s.approval_text && s.state === 'proposed' ? s.approval_text : summary, 'action-text'));
+    if (agent) {
+      li.appendChild(el(doc, 'div', `Proposed by agent key ${s.origin.key_name}`, 'evidence'));
+      li.appendChild(el(doc, 'div', `Request from agent key ${s.origin.key_name}:`));
+      li.appendChild(el(doc, 'pre', s.request, 'action-payload'));
+    }
     const limits = s.limits || {};
     li.appendChild(el(doc, 'div', `Limits: ${limits.minutes} minutes, ${limits.tokens} tokens, ${limits.turns} turns`, 'evidence'));
     li.appendChild(el(doc, 'div', `State: ${investigationStateText(s)}`, 'evidence'));
-    if (s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
+    if (!agent && s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
     for (const sentence of s.test_sentences || []) li.appendChild(el(doc, 'div', sentence, 'evidence'));
     if (s.report) {
       const findings = s.report.findings;

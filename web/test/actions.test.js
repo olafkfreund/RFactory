@@ -23,7 +23,7 @@ function setup(options = {}) {
   const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
     grants: options.grants, scope: { ...(options.stageStop !== undefined ? { stage_stop_enabled: options.stageStop } : {}),
-      agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
+      agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
@@ -1117,6 +1117,7 @@ test('conflict and unconfirmed results use fixed copy in history, response and s
     const result = await approve(f, await proposal(f));
     assert.equal(result.status, status);
     assert.match(result.text, expected);
+    assert.equal(result.action.state, outcome);
     assert.equal(f.entries.at(-1).detail, result.text);
     assert.equal(f.events.at(-1).action.text, result.text);
     assert.equal(f.calls.length, 1);
@@ -1474,3 +1475,64 @@ test('merge: an elevated description write keeps the elevation, lifetime and con
     assert.equal(f.entries.at(-1).state, { 'grant lost': 'refused', 'lifetime over': 'expired', conflict: 'refused', sent: 'done' }[name], name);
   }
 });
+
+for (const change of ['mismatched text', 'linked issue', 'description conflict', 'binding drift', 'access lost',
+  'expired during discovery', 'expired before discovery']) {
+  test('approved note description dispatch with ' + change, async t => {
+    const entered = deferred(), release = deferred(), sends = [];
+    const owner = 'owner@example.com', projectId = binding.projectId;
+    let repository = binding.repositories[0], access = true, expiresAt, discoveries = 0;
+    const writer = descriptionWriter(t, {
+      async listTools() {
+        discoveries++;
+        entered.resolve();
+        await release.promise;
+        return { tools: [{ name: 'cfactory_create_card', inputSchema: { properties: { description: { type: 'string' } } } }] };
+      },
+      callTool(request) {
+        sends.push(request);
+        const result = change === 'description conflict' ? { error: 'Conflict', reason: 'description_conflict' }
+          : { card_key: 'FCT-7', issue_ref: change === 'linked issue' ? 'owner/first#7' : null,
+              description: change === 'mismatched text' ? 'Other' : request.arguments.description };
+        return { content: [{ text: JSON.stringify(result) }] };
+      },
+    });
+    const f = setup({ agreed: true, agreedDetails: true, writer,
+      rebind: async () => ({ projectId, writable: true, repositories: [repository] }),
+      append: row => { if (row.state === 'executing' && change === 'expired before discovery') f.clock.t = expiresAt; } });
+    await f.manager.recover();
+    const notes = require('../notes.js').createNotesManager({ actions: f.manager, roles: { has: () => access },
+      record: f.record, redactor: makeRedactor([]), clock: { now: () => f.clock.now(), setTimeout, clearTimeout } });
+    notes.startCall(1, { project: { id: projectId, repositories: [repository] }, writable: true });
+    notes.note({ kind: 'action', text: 'Check logs', owner: 'Ada' }, { generation: 1 });
+    notes.endCall();
+    const [set] = notes.list(owner, projectId).sets;
+    assert.equal((await notes.approve(set.id, owner, set.hash, projectId)).status, 200);
+    const propose = () => notes.propose(set.id, set.notes[0].id, owner, { what: 'agreed_card' }, projectId);
+    assert.equal((await propose()).status, 202);
+    const [action] = f.manager.list().pending;
+    expiresAt = Date.parse(action.expires_at);
+    const approving = approve(f, action);
+    if (change !== 'expired before discovery') {
+      await Promise.race([entered.promise, approving.then(() => assert.fail('expected capability discovery'))]);
+      if (change === 'binding drift') repository = { ...repository, path: 'other/board' };
+      if (change === 'access lost') access = false;
+      if (change === 'expired during discovery') f.clock.t = expiresAt;
+      release.resolve();
+    }
+    const result = await approving;
+    assert.equal(discoveries, change === 'expired before discovery' ? 0 : 1);
+    if (['mismatched text', 'linked issue', 'description conflict'].includes(change)) {
+      assert.deepEqual(sends, [{ name: 'cfactory_create_card', arguments: action.args }]);
+      assert.equal(result.action.state, 'uncertain');
+      assert.equal((await propose()).status, 409);
+    } else {
+      assert.deepEqual(sends, []);
+      assert.equal(result.status, 409);
+      if (change.startsWith('expired')) {
+        assert.equal(result.text, 'This action has expired.');
+        assert.equal(f.entries.at(-1).state, 'expired');
+      }
+    }
+  });
+}

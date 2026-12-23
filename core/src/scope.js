@@ -4,10 +4,11 @@ const path = require('node:path');
 const { STATES } = require('./items.js');
 const { makeRedactor } = require('./redact.js');
 const { toWhisperLanguage } = require('./stt-languages.js');
-const { checkOpenAiDestination, checkClaudeModel } = require('./brains/destination.js');
+const { checkOpenAiDestination, checkGeminiDestination, checkClaudeModel, destinationHash } = require('./brains/destination.js');
 const portraits = require('../../bot/avatars/manifest.json').portraits;
 
 const DESTINATIONS = new Set(['third-party', 'rfactory-host', 'other-machine']);
+const STANDALONE_SOURCES = new Set(['jira', 'github', 'gitlab', 'linear', 'local-git']);
 const LISTEN = new Set(['auto', 'platform', 'audio']);
 const name = (v) => typeof v === 'string' && /^(?!\.{1,2}$)[\w.-]+$/.test(v);
 const CLAUDE = Object.freeze({ provider: 'anthropic', model: 'default' });
@@ -16,18 +17,21 @@ function projectProviders(scope, projectId) {
   return scope?.projects?.allow.find((project) => project.id === projectId)?.providers ?? [CLAUDE];
 }
 
-function openAiKey(file) {
-  let key;
+function readProviderKey(file, provider, pattern) {
+  let key, identity;
   try {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     try {
-      const stat = fs.fstatSync(fd);
-      if (stat.isFile() && (stat.mode & 0o7777) === 0o600) key = fs.readFileSync(fd, 'utf8').trim();
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (stat.isFile() && (stat.mode & 0o7777n) === 0o600n) {
+        key = fs.readFileSync(fd, 'utf8').trim();
+        identity = `${stat.dev}:${stat.ino}`;
+      }
     } finally { fs.closeSync(fd); }
-  } catch { throw new Error('openai-key-file'); }
-  if (key === undefined) throw new Error('openai-key-file-mode');
-  if (!/^sk-[A-Za-z0-9_-]{16,}$/.test(key)) throw new Error('invalid-openai-key');
-  return key;
+  } catch { throw new Error(`${provider}-key-file`); }
+  if (key === undefined) throw new Error(`${provider}-key-file-mode`);
+  if (!pattern.test(key)) throw new Error(`invalid-${provider}-key`);
+  return { key, identity };
 }
 
 // auto: Meet keeps its captions, the other platforms use own transcription when it is configured.
@@ -189,7 +193,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const text = fs.readFileSync(file, 'utf8');
   if (makeRedactor([]).toModel(text) !== text) throw new Error('scope-credential');
   const scope = JSON.parse(text);
-  if (scope.elevated_builds_enabled === true && ['jira', 'github', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind)) throw new Error('invalid-scope');
+  if (scope.elevated_builds_enabled === true && STANDALONE_SOURCES.has(scope.source?.kind)) throw new Error('invalid-scope');
   if (['jira', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind) &&
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
@@ -210,6 +214,18 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (Object.hasOwn(scope, 'shares_enabled') && typeof scope.shares_enabled !== 'boolean') throw new Error('shares-enabled');
   if (scope.shares_enabled === true && env.RFACTORY_SHARES !== 'on') throw new Error('shares-enabled');
   if (scope.shares_enabled !== true && env.RFACTORY_SHARES && env.RFACTORY_SHARES !== 'off') throw new Error('shares-enabled-env');
+  if (Object.hasOwn(scope, 'summary_brain_enabled') && typeof scope.summary_brain_enabled !== 'boolean') throw new Error('summary-brain-enabled');
+  if (scope.summary_brain_enabled === true) {
+    if (env.RFACTORY_SUMMARY_BRAIN !== 'on') throw new Error('summary-brain-enabled');
+    const { brain } = scope;
+    const url = typeof brain?.base_url === 'string' && URL.parse(brain.base_url);
+    if (!STANDALONE_SOURCES.has(scope.source?.kind) || brain?.kind !== 'ollama' ||
+        !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href) ||
+        typeof brain.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/.test(brain.model) ||
+        !['rfactory-host', 'other-machine'].includes(brain.destination) ||
+        Object.hasOwn(brain, 'api_key_env') || Object.hasOwn(brain, 'key_file') ||
+        brain.approved_hash !== destinationHash(brain)) throw new Error('invalid-summary-brain');
+  } else if (env.RFACTORY_SUMMARY_BRAIN !== undefined && env.RFACTORY_SUMMARY_BRAIN !== 'off') throw new Error('summary-brain-enabled-env');
   if (Object.hasOwn(scope, 'card_shares_enabled') &&
       (typeof scope.card_shares_enabled !== 'boolean' || (scope.card_shares_enabled && scope.shares_enabled !== true))) throw new Error('card-shares-enabled');
   if (Object.hasOwn(scope, 'elevated_builds_enabled') && typeof scope.elevated_builds_enabled !== 'boolean') throw new Error('elevated-builds-enabled');
@@ -231,6 +247,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (env.RFACTORY_AGREED_ITEMS !== 'on' || scope.source?.kind !== 'cfactory' || !scope.projects ||
         !scope.notes_enabled || !scope.writes_enabled) throw new Error('agreed-items-enabled');
   } else if (env.RFACTORY_AGREED_ITEMS && env.RFACTORY_AGREED_ITEMS !== 'off') throw new Error('agreed-items-enabled-env');
+  if (Object.hasOwn(scope, 'agreed_card_details_enabled') &&
+      (typeof scope.agreed_card_details_enabled !== 'boolean' ||
+        (scope.agreed_card_details_enabled === true && scope.agreed_items_enabled !== true))) throw new Error('agreed-card-details-enabled');
   if (Object.hasOwn(scope, 'lookups_enabled') && typeof scope.lookups_enabled !== 'boolean') throw new Error('lookups-enabled');
   if (Object.hasOwn(scope, 'test_watch_enabled') && typeof scope.test_watch_enabled !== 'boolean') throw new Error('test-watch-enabled');
   if (scope.test_watch_enabled && (scope.source?.kind !== 'cfactory' || !scope.projects)) throw new Error('test-watch-enabled');
@@ -253,7 +272,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
             email !== email.toLowerCase()) || new Set(emails).size !== emails.length) throw invalid();
     }
   }
-  const providerKeys = new Map();
+  const openAiKeys = new Map();
+  const googleKeys = new Map();
+  const keyOwners = new Map();
   if (Object.hasOwn(scope, 'projects')) {
     if (scope.source?.kind !== 'cfactory') throw new Error('invalid-projects'); // projects come from CFactory
     const onlyKey = (o, key) => !!o && Object.keys(o).sort().join() === key.split(',').sort().join();
@@ -290,12 +311,20 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
             continue;
           }
           if (!onlyKey(config, 'provider,model,base_url,approved_hash,key_file,input_usd_per_million,output_usd_per_million') ||
-              config.provider !== 'openai' || typeof config.key_file !== 'string' || !path.isAbsolute(config.key_file) ||
+              !['openai', 'google'].includes(config.provider) || typeof config.key_file !== 'string' || !path.isAbsolute(config.key_file) ||
               ![config.input_usd_per_million, config.output_usd_per_million].every((price) => Number.isFinite(price) && price > 0 && price <= 10000)) throw new Error('invalid-providers');
-          checkOpenAiDestination(config, env);
+          if (config.provider === 'google') checkGeminiDestination(config, env);
+          else checkOpenAiDestination(config, env);
         }
-        for (const config of p.providers) {
-          if (config.provider === 'openai' && !providerKeys.has(config.key_file)) providerKeys.set(config.key_file, openAiKey(config.key_file));
+        for (const { provider, key_file } of p.providers) {
+          if (provider === CLAUDE.provider) continue;
+          const keys = provider === 'google' ? googleKeys : openAiKeys;
+          if (keys.has(key_file)) continue;
+          const pattern = provider === 'google' ? /^[A-Za-z0-9_-]{20,200}$/ : /^sk-[A-Za-z0-9_-]{16,}$/;
+          const { key, identity } = readProviderKey(key_file, provider, pattern);
+          if (keyOwners.has(identity) && keyOwners.get(identity) !== provider) throw new Error('invalid-providers');
+          keyOwners.set(identity, provider);
+          keys.set(key_file, key);
         }
       }
       if (Object.hasOwn(p, 'jira_read')) {
@@ -415,8 +444,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       if (!/^[!-~]{8,}$/.test(token) || token.includes(':')) throw new Error('invalid-confluence-token');
       const peers = [source.write_key_file, source.notes_publication_key_file, source.github_read?.token_file,
         ...projects.flatMap(p => [p.jira_read?.token_file, p.jira_write?.token_file, ...(p.github_read ?? []).map(r => r.token_file)]),
-        ...(scope.agents ?? []).map(a => a.key_file), ...providerKeys.keys()];
-      const loaded = [key, githubToken, ...projectTokens, ...providerKeys.values(), ...(agents ?? []).map(a => a.key), ...secrets];
+        ...(scope.agents ?? []).map(a => a.key_file), ...openAiKeys.keys(), ...googleKeys.keys()];
+      const loaded = [key, githubToken, ...projectTokens, ...openAiKeys.values(), ...googleKeys.values(), ...(agents ?? []).map(a => a.key), ...secrets];
       if (loaded.includes(token)) throw new Error('confluence-credential-reuse');
       for (const peer of new Set(peers.filter(Boolean))) {
         const other = readPrivateFile(peer, [file], { optional: true });
@@ -455,6 +484,12 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       (typeof scope.brain.home !== 'string' || !path.isAbsolute(scope.brain.home) ||
        !/^(?:[a-fA-F0-9]{64})?$/.test(scope.brain.approved_hash) ||
        !DESTINATIONS.has(scope.brain.destination))) throw new Error('invalid-scope');
+  if (googleKeys.size) {
+    const otherCredentials = new Set([key, githubToken, ...projectTokens, ...(agents ?? []).map(a => a.key), ...openAiKeys.values(), ...secrets]);
+    for (const googleKey of googleKeys.values()) {
+      if (otherCredentials.has(googleKey)) throw new Error('provider-credential-reuse');
+    }
+  }
   if (key) secrets.push(key);
   if (githubToken) { secrets.push(githubToken); extras.githubToken = githubToken; } // after the key: secrets[0] stays CFactory's
   if (linearToken) { secrets.push(linearToken); extras.linearToken = linearToken; }
@@ -466,7 +501,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   }
   secrets.push(...projectTokens);
   if (agents) { for (const a of agents) secrets.push(a.key); extras.agents = agents; }
-  if (providerKeys.size) { secrets.push(...providerKeys.values()); extras.openAiKeys = providerKeys; }
+  if (openAiKeys.size) { secrets.push(...openAiKeys.values()); extras.openAiKeys = openAiKeys; }
+  if (googleKeys.size) { secrets.push(...googleKeys.values()); extras.googleKeys = googleKeys; }
   return scope;
 }
 

@@ -60,6 +60,52 @@ test('stage stop requires a boolean and a writable CFactory source', t => {
   assert.throws(() => f.load([], env), /^Error: invalid-scope$/);
 });
 
+test('summary brain: switch mismatch, unsupported pair, key, URL credentials and hash mismatch are refused', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const on = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const fails = (env, message) => assert.throws(() => f.load([], env), { message });
+  fails(on, 'summary-brain-enabled-env');
+  f.scope.summary_brain_enabled = false;
+  fails({ RFACTORY_SUMMARY_BRAIN: '' }, 'summary-brain-enabled-env');
+  assert.deepEqual(f.load([], { RFACTORY_SUMMARY_BRAIN: 'off' }), f.scope);
+  f.scope.summary_brain_enabled = 'true';
+  fails(on, 'summary-brain-enabled');
+  f.scope.summary_brain_enabled = true;
+  fails({}, 'summary-brain-enabled');
+
+  const brain = { kind: 'ollama', base_url: 'http://localhost:11434/v1', model: 'demo/model:1', destination: 'rfactory-host' };
+  brain.approved_hash = destinationHash(brain);
+  f.scope.brain = brain;
+  fails(on, 'invalid-summary-brain'); // CFactory source
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  for (const source of [
+    { kind: 'github', owner: 'demo', repo: 'repo' },
+    { kind: 'gitlab', project: 'demo/repo', token_file: f.keyFile },
+    { kind: 'jira', project: 'DEMO', cloud_id: id, email: 'user@example.test', token_file: f.keyFile },
+    { kind: 'linear', team_id: id, token_file: f.keyFile },
+    { kind: 'local-git', repo_path: '/demo/repo' },
+  ]) {
+    f.scope.source = source;
+    assert.deepEqual(f.load([], on), f.scope);
+  }
+  for (const override of [
+    { kind: 'openai-compat' }, { api_key_env: '' }, { key_file: null }, { destination: 'third-party' },
+    { model: 'invalid model' }, { model: 123 }, { model: 'a'.repeat(81) },
+    ...['invalid', 'ftp://example.test', 'http://demo@example.test', 'https://:demo@example.test',
+      'https://example.test/?x=1', 'https://example.test/#part', 'https://example.test/?', 'https://example.test/#']
+      .map(base_url => ({ base_url })),
+  ]) {
+    f.scope.brain = { ...brain, ...override };
+    f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+    fails(on, 'invalid-summary-brain');
+  }
+  f.scope.brain = { ...brain, base_url: 'https://example.test/v1', destination: 'other-machine' };
+  fails(on, 'invalid-summary-brain');
+  f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+  assert.deepEqual(f.load([], on), f.scope);
+});
+
 test('provider choices are project-specific, destination approved and backed by a private key file', (t) => {
   const f = fixture(); t.after(f.cleanup);
   const keyFile = path.join(path.dirname(f.keyFile), 'broker-openai');
@@ -100,6 +146,85 @@ test('provider choices are project-specific, destination approved and backed by 
   assert.deepEqual(f.load([], { NODE_EXTRA_CA_CERTS: '/etc/ssl/local.pem', NODE_TLS_REJECT_UNAUTHORIZED: '1' }), f.scope);
   fs.chmodSync(keyFile, 0o644);
   assert.throws(() => f.load(), /openai-key-file-mode/);
+});
+
+test('a project approves a Gemini destination with a broker key and refuses changed or overridden ones', (t) => {
+  const f = fixture(); t.after(f.cleanup);
+  const keyFile = f.keyFile + '-google';
+  const credential = 'g'.repeat(32);
+  fs.writeFileSync(keyFile, credential, { mode: 0o600 });
+  const approve = (config) => ({ ...config, approved_hash: destinationHash({ ...config, kind: config.provider }) });
+  const gemini = approve({ provider: 'google', model: 'gemini-2.5-flash',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', key_file: keyFile,
+    input_usd_per_million: 1, output_usd_per_million: 5 });
+  const primary = { id: 'repo:2', providers: [gemini] };
+  const secondary = { id: 'repo:3', providers: [gemini] };
+  f.scope.lookups_enabled = true;
+  f.scope.projects = { allow: [primary] };
+
+  const secrets = [], extras = {};
+  assert.deepEqual(projectProviders(f.load(secrets, { OPENAI_API_KEY: '' }, extras), primary.id), [gemini]);
+  assert.equal(extras.googleKeys.get(keyFile), credential);
+  assert.equal(makeRedactor(secrets).toModel(`credential ${credential}`), 'credential [redacted]');
+
+  for (const [providers, message] of [
+    [[gemini, gemini], 'invalid-providers'],
+    [[{ ...gemini, key_file: 'relative' }], 'invalid-providers'],
+    [[{ ...gemini, output_usd_per_million: 0 }], 'invalid-providers'],
+    [[{ ...gemini, model: 'gemini-2.5-pro' }], 'destination-changed'],
+    [[approve({ ...gemini, base_url: 'https://wrong.example/v1beta' })], 'destination-changed'],
+    ...['gemini-a..b', 'gemini-a/b', 'gpt-5-mini', 'gemini-' + 'a'.repeat(74)].map((model) =>
+      [[approve({ ...gemini, model })], 'destination-changed']),
+  ]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message });
+  }
+  primary.providers = [gemini];
+  for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GEMINI_BASE_URL',
+    'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY']) {
+    assert.throws(() => f.load([], { [name]: '' }), { message: 'destination-override' });
+  }
+  assert.throws(() => f.load([], { NODE_TLS_REJECT_UNAUTHORIZED: '0' }), { message: 'destination-override' });
+
+  fs.chmodSync(keyFile, 0o644);
+  assert.throws(() => f.load(), { message: 'google-key-file-mode' });
+  fs.chmodSync(keyFile, 0o600);
+  fs.writeFileSync(keyFile, 'g'.repeat(5));
+  assert.throws(() => f.load(), { message: 'invalid-google-key' });
+
+  const shared = 'sk-' + 's'.repeat(32);
+  fs.writeFileSync(keyFile, shared);
+  const openAi = approve({ ...gemini, provider: 'openai', model: 'gpt-5-mini', base_url: 'https://api.openai.com/v1' });
+  for (const providers of [[openAi, gemini], [gemini, openAi]]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  const linkedFile = keyFile + '-link';
+  fs.symlinkSync(keyFile, linkedFile);
+  primary.providers = [openAi];
+  secondary.providers = [{ ...gemini, key_file: linkedFile }];
+  for (const allow of [[primary, secondary], [secondary, primary]]) {
+    f.scope.projects.allow = allow;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  f.scope.projects.allow = [primary, secondary];
+  primary.providers = secondary.providers = [gemini];
+  const sharedExtras = {};
+  assert.deepEqual(f.load([], {}, sharedExtras), f.scope);
+  assert.equal(sharedExtras.googleKeys.get(keyFile), shared);
+
+  f.scope.projects.allow = [primary];
+  const sourceLink = f.keyFile + '-link';
+  fs.symlinkSync(f.keyFile, sourceLink);
+  for (const key_file of [f.keyFile, sourceLink]) {
+    primary.providers = [{ ...gemini, key_file }];
+    assert.throws(() => f.load(), { message: 'provider-credential-reuse' });
+  }
+
+  primary.providers = [{ provider: 'anthropic', model: 'default' }, openAi];
+  const openAiExtras = {};
+  assert.deepEqual(f.load([], { GEMINI_API_KEY: '' }, openAiExtras), f.scope);
+  assert.equal(Object.hasOwn(openAiExtras, 'googleKeys'), false);
 });
 
 test('avatar accepts anchored ids, non-empty choices and random, and rejects invalid values', () => {
@@ -1184,6 +1309,26 @@ test('agreed items require paired opt-in, projects, notes and writes', t => {
       key === 'writes_enabled' ? { RFACTORY_WRITES: 'off' } : {}) }), /agreed-items-enabled/);
     f.scope[key] = orig;
   }
+});
+
+test('agreed card details are optional and require agreed items when enabled', t => {
+  const { f, env } = jiraWriteFixture(t);
+  f.scope.agreed_items_enabled = true;
+  const on = { ...env, RFACTORY_AGREED_ITEMS: 'on' };
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = false;
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = true;
+  assert.deepEqual(f.load([], on), f.scope);
+
+  const error = { message: 'agreed-card-details-enabled' };
+  f.scope.agreed_card_details_enabled = 'yes';
+  assert.throws(() => f.load([], on), error);
+  f.scope.agreed_card_details_enabled = true;
+  f.scope.agreed_items_enabled = false;
+  assert.throws(() => f.load([], env), error);
+  delete f.scope.agreed_items_enabled;
+  assert.throws(() => f.load([], env), error);
 });
 
 test('local Git binds one absolute clone path without opening it', t => {

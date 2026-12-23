@@ -473,3 +473,108 @@ test('MCP proposal rejects caller selectors and identity fields', async t => {
   assert.deepEqual(f.events, []);
   assert.deepEqual(f.rows, []);
 });
+
+const investigationTool = 'propose_investigation';
+const investigationCall = { running: true, project: { id: ALPHA }, generation: 1 };
+const investigationRequest = 'Trace the missing tests. Read-only; no tests...';
+
+async function investigationClients(t, options) {
+  const made = await compose({ agents: [...agents, ...writeAgents], call: investigationCall, ...options });
+  t.after(() => made.close());
+  const connect = key => agentClient(t, made.url, { Authorization: 'Bearer ' + key });
+  return { client: await connect(writeAgents[0].key), connect };
+}
+
+test('MCP investigation proposal reaches browser approval', async t => {
+  const rows = [], writes = [], reads = [];
+  const record = { append: async entry => rows.push(entry), unfinishedInvestigations: () => [],
+    readDay: async () => rows.map((entry, i) => ({ entry, line: i + 1 })) };
+  const binding = { projectId: ALPHA, repositories: [{ id: 2, path: 'o/a' }] };
+  const view = { investigationContext: async id => ({ repository_id: id, repo: 'o/a', sha: 'a'.repeat(40), test_command: 'npm test' }) };
+  const writer = {
+    createInvestigationCard: async (...args) => { writes.push(['card', ...args]); return { card_key: 'AF-1' }; },
+    investigate: async (card, args) => { writes.push(['investigate', card, args.request]); return { run_id: 'run-1' }; },
+  };
+  const investigations = require('../investigations.js').createInvestigationManager({ enabled: true,
+    scope: { ...scope, source: { ...scope.source, kind: 'cfactory' }, investigations_enabled: true }, redactor, roles, record, writer, rebind: async () => binding });
+  await investigations.recover();
+  await investigations.startCall(investigationCall.generation, { binding, view, isLive: () => true });
+  const { client } = await investigationClients(t, { investigations, record, createSource: () => ({ ...world(),
+    forRepositories(ids) { reads.push(ids); return { ...view, investigateAvailable: async () => true }; } }) });
+  const { base } = await page(t, { investigations, call: investigationCall,
+    roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: APPROVER + ',reader@example.com', RFACTORY_APPROVERS: APPROVER }) });
+  const result = await answer(tool(client, investigationTool, { request: investigationRequest, repository: 'a' }));
+  assert.equal(result.state, 'pending');
+  assert.deepEqual(reads, [[2]]);
+  const projectQuery = '?project=' + ALPHA;
+  const route = base + '/api/investigations';
+  const response = await fetch(route + projectQuery, { headers: { 'X-Forwarded-Email': APPROVER } });
+  assert.equal(response.status, 200);
+  const [item] = (await response.json()).pending;
+  assert.deepEqual(result, { id: item.id, state: 'pending' });
+  assert.equal(rows.length, 1);
+  for (const entry of [item, rows[0]]) {
+    assert.equal(entry.state, 'proposed');
+    assert.equal(entry.id, item.id);
+    assert.deepEqual(entry.origin, { kind: 'mcp', key_name: 'writer' });
+    assert.equal(entry.request, investigationRequest);
+    assert.equal(entry.approval_text, 'Investigate in o/a @ aaaaaaa. Read-only; runs `npm test`; at most 30 minutes, 2 M tokens and 200 turns.');
+  }
+  const approvals = await answer(tool(client, 'approvals', { project: ALPHA }));
+  const saved = await answer(tool(client, 'record', { project: ALPHA }));
+  for (const entry of [approvals.investigations.pending[0], saved.lines[0]]) {
+    assert.equal(entry.id, item.id);
+    for (const field of ['origin', 'proposed_by', 'hash']) assert.equal(Object.hasOwn(entry, field), false);
+  }
+  const approve = (headers, hash = item.hash) => fetch(route + '/' + item.id + '/approve' + projectQuery, {
+    method: 'POST', headers: { Origin: base, 'X-RFactory-Action': '1', ...headers }, body: JSON.stringify({ hash }) });
+  const approver = { 'X-Forwarded-Email': APPROVER };
+  assert.equal((await approve({ Authorization: 'Bearer ' + writeAgents[0].key })).status, 401);
+  assert.equal((await approve({ 'X-Forwarded-Email': 'reader@example.com' })).status, 403);
+  assert.equal((await approve(approver, 'wrong')).status, 409);
+  assert.deepEqual(writes, []);
+  assert.equal((await approve(approver)).status, 200);
+  assert.deepEqual(writes, [['card', investigationRequest, 2], ['investigate', 'AF-1', investigationRequest]]);
+});
+
+test('MCP investigation proposal is hidden from read keys and disabled compositions', async t => {
+  const managerCalls = [], reads = [];
+  const createSource = () => world({ onRead: name => reads.push(name) });
+  const investigations = { requestAgent(...args) { managerCalls.push(args); return { status: 403 }; } };
+  const { client, connect } = await investigationClients(t, { investigations, createSource });
+  const listed = (await client.listTools()).tools.find(item => item.name === investigationTool);
+  assert.deepEqual(listed?.inputSchema, { type: 'object', properties: { request: { type: 'string' }, repository: { type: 'string' } },
+    required: ['request'], additionalProperties: false });
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  for (const [other, key] of [[await connect(KEY), 'a'],
+    [(await investigationClients(t, { investigations, call: null, createSource })).client, 'writer'],
+    [(await investigationClients(t, { investigations: null, createSource })).client, 'writer'],
+    [(await investigationClients(t, { investigations: {}, createSource })).client, 'writer']]) {
+    assert.ok(!(await other.listTools()).tools.some(item => item.name === investigationTool));
+    assert.deepEqual(await answer(tool(other, investigationTool, { request: investigationRequest })), { error: 'bad-request' });
+    assert.equal(logs.at(-1), 'rfactory-agents: ' + key + ' unknown - bad-request');
+  }
+  assert.deepEqual(managerCalls, []);
+  assert.deepEqual(reads, []);
+});
+
+test('MCP investigation proposal audits metadata only', async t => {
+  const marker = 'synthetic-context-error';
+  let status = 403;
+  const investigations = { requestAgent() { return { status, text: marker, investigation: { id: 'proposal-1' } }; } };
+  const { client } = await investigationClients(t, { investigations });
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(line));
+  const propose = args => answer(tool(client, investigationTool, { request: investigationRequest, ...args }));
+  assert.deepEqual(await propose({ project: ALPHA }), { error: 'bad-request' });
+  for (const [code, error] of [[400, 'bad-request'], [403, 'action-refused'], [409, 'action-unavailable'], [500, 'source-error'], [503, 'source-error']]) {
+    status = code;
+    assert.deepEqual(await propose(), { error });
+  }
+  status = 202;
+  assert.deepEqual(await propose(), { id: 'proposal-1', state: 'pending' });
+  assert.deepEqual(logs, ['rfactory-agents: writer propose_investigation - bad-request',
+    ...['bad-request', 'action-refused', 'action-unavailable', 'source-error', 'source-error', 'ok']
+      .map(code => 'rfactory-agents: writer propose_investigation ' + ALPHA + ' ' + code)]);
+});
