@@ -119,3 +119,4 @@ None.
 - Step 1 redaction also covers mixed-case `pwd` keys, percent-encoded redirect URLs, and literal apostrophes in Zoom web-client URLs. Configured secrets and passcodes are matched against the original string so overlapping spans are fully redacted.
 - Step 4's probe and policy edits are deferred until the lead records two IPv4 addresses inside `zoom.cidrs` verified on TCP 443 from the cluster node. The local runner tests cover the current policy and probe list.
 - Step 7 is deferred pending the Step 6 join, speak, and clean Stop result and observed Zoom page text. Step 8's default decision is deferred until all four Slice 2 live results are recorded.
+- Step 7's third bullet was done early by `plan/2026-12-23-1-vm-refusal-reason.md` (2026-12-23): `web/vm-call.js` forwards the runner's refusal code only, never a `message` value, and `web/call.js` shows it in own-transcription mode. Step 7's first and second bullets still wait for step 6.
