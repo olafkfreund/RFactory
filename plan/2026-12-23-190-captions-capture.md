@@ -111,9 +111,21 @@ Revert the PR. Projects without `hearing_capture` never saw a change. On a test 
 
 ## Deviations
 
-None yet.
+- Step 2: the test `hearing capture emits nothing for a caption that settles after the call stops` passes on the pre-step code too, because that code emits no caption events at all. Its red run is a mutation instead: the `c.stopping || c.closed` guard removed from the step-2 code (see Evidence `2 red`). No plan content changed.
 
 ## Evidence
+
+- 1 red: `cd core && node --test --test-name-pattern='onScan' test/hearing.test.js` (pre-step hearing.js) → fail 1 (`actual: []`, no scan)
+- 1: `cd core && node --test --test-name-pattern='onScan' test/hearing.test.js` → pass 1, fail 0; `cd core && node --test test/hearing.test.js` → 50 pass, 0 fail
+- 2 red: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` (pre-step web/call.js) → pass 4, fail 1 (`hearing capture reports a settled caption block once with its remainders`)
+- 2 red: `cd web && node --test --test-name-pattern='settles after the call stops' test/call.test.js` (step-2 code with the stop guard removed) → pass 0, fail 1
+- 2: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 5, fail 0
+- 3: `node --test --test-name-pattern='callevents keeps heard' desktop/verify/verify.test.js` → pass 1, fail 0
+- O1: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 5 (`hearing capture reports a settled caption block once with its remainders`)
+- O2: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 5 (`hearing capture is off without the project switch or without a project`, both audio capture tests unchanged)
+- O3: `cd core && node --test --test-name-pattern='onScan' test/hearing.test.js` → pass 1
+- O4: `node --test --test-name-pattern='callevents keeps heard' desktop/verify/verify.test.js` → pass 1
+- final: `cd web && node --test` → tests 971, pass 971, fail 0; `cd core && node --test` → tests 762, pass 761, fail 0, skipped 1; `node --test desktop/verify/verify.test.js` → tests 97, pass 97, fail 0
 
 ## Review triage
 
@@ -121,3 +133,4 @@ None yet.
 - agy-plan r1 F1 [blocker] the `caption-<id>` id is not redacted; a credential in the bot's untrusted `msg.id` would leak, and callevents timings keep `id` => fixed (D4 and step 2: the id goes through `captured()`, plus a test with a secret id)
 - agy-plan r1 F2 `onScan` emits without checking `c.stopping`/`c.closed`; a hearing quiet timer that fires after `stopCall` could emit a late event => fixed (D4 and step 2: the guard, plus a test that settles after the call stops)
 - agy-plan r1 F3 test gaps: no `dispatched: false` scan, no `correctionsOnly` path, no platform case with the switch absent => fixed (step 1 and step 2 tests added)
+- agy-diff r1: 0 findings (verdict READY; the test runs marked unverified because the review had no shell)

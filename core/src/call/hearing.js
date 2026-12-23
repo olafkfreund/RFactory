@@ -52,7 +52,7 @@ const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)
 const SELF_NAMES = Object.freeze(['You', 'Factory (AI)', 'RFactory Bot (AI)', 'RFactory Bot']);
 
 function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCardCorrection, selfNames = SELF_NAMES, notes = false, testWatch = false, stageStop = false,
-  captionsMode = false, recoverCaptionMoves = false }) {
+  captionsMode = false, recoverCaptionMoves = false, onScan }) {
   const blocks = new Map();
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
 
@@ -95,12 +95,16 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
         const wake = new RegExp(pattern);
         let match = wake.exec(block.text);
         let i = 0;
+        // #190: what the hearing kept after each wake, reported once per full scan
+        const remainders = [];
+        let dispatched = false;
         while (match) {
           const next = wake.exec(block.text);
           const rest = block.text.slice(match.index + match[0].length);
           const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest));
           const addressed = block.text.slice(match.index + match[0].length, next?.index ?? block.text.length)
             .replace(/^[\s,.:;!?…–—-]+/, '').trim();
+          if (accepted) remainders.push(addressed);
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
           const slot = block.slots[i] ??= { history: [], moved: false, watched: false, stopped: false };
@@ -134,6 +138,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             const second = SECOND_OPINION.exec(addressed);
             const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : /^open/i.test(ask[1]) ? 'openai' : 'google', text: ask[2] }
               : second ? { secondOpinion: true, text: second[1] } : null;
+            dispatched = true;
             onAddressed({
               kind, ...(watch ? { key: `FCT-${watch[1]}`, origin } : {}),
               ...(kind === 'stop' ? { target: { card_key: `FCT-${stop[2]}`, stage: STOP_STAGE[stop[1].toLowerCase()] } } : {}),
@@ -145,6 +150,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           match = next;
         }
         block.slots.slice(i).forEach(invalidate);
+        if (!correctionsOnly) onScan?.({ id, text: block.text, dispatched, remainders });
       };
       if (settled) dispatch();
       else {

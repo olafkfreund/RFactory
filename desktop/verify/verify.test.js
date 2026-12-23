@@ -70,9 +70,10 @@ test('callevents filter in timings mode keeps no text and no names', () => {
 
 test('callevents keeps heard id and addressed but never text', () => {
   const { filter } = require('./callevents');
-  const event = { type: 'heard', id: 'audio-3', text: 'factory and which of those is the oldest?', addressed: false };
+  const event = { type: 'heard', id: 'audio-3', text: 'factory and which of those is the oldest?', addressed: false, remainders: ['which of those'] };
   assert.deepEqual(filter(event, { now: NOW }), { received_at: NOW.toISOString(), type: 'heard', id: 'audio-3', addressed: false });
   assert.equal(filter(event, { now: NOW, full: true }).text, event.text);
+  assert.deepEqual(filter(event, { now: NOW, full: true }).remainders, event.remainders); // #190
   assert.deepEqual(filter({ type: 'heard', id: 7, addressed: 'yes', text: 'x' }, { now: NOW }), { received_at: NOW.toISOString(), type: 'heard' });
 });
 

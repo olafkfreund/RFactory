@@ -86,11 +86,12 @@ The scope field `language` (default `'en'`) takes a BCP-47 language tag (such as
 
 ## Seeing what the bot heard (test projects only)
 
-To debug hearing in an `audio` call, a project's `projects.allow` entry may set `"hearing_capture": true` (a boolean; any other value fails the scope load with `invalid-projects`). It is off by default. Turn it on only for a synthetic test project, never for a project whose calls have real people in them, and remove it when you have what you need.
+To debug hearing in a call, a project's `projects.allow` entry may set `"hearing_capture": true` (a boolean; any other value fails the scope load with `invalid-projects`). It is off by default. Turn it on only for a synthetic test project, never for a project whose calls have real people in them, and remove it when you have what you need.
 
-- With it on, in `audio` mode only, every settled transcription turn adds one `{ type: 'heard', id, text, addressed }` event to that project's call event stream (`GET /api/call/events`). `addressed` says whether the hearing woke on the turn.
-- `text` gets the same redaction as a question's text: `[redacted]` when it holds a spoken credential, otherwise redacted text cut to 300 characters.
-- The event is not replayed to a stream opened later and not written to any log. No audio is kept. Platform-caption calls and calls with no project never emit it.
+- With it on, in `audio` mode, every settled transcription turn adds one `{ type: 'heard', id, text, addressed }` event to that project's call event stream (`GET /api/call/events`). `addressed` says whether the hearing woke on the turn.
+- In captions (`platform`) mode, a caption block that holds the wake adds one `{ type: 'heard', id: 'caption-<id>', text, addressed, remainders }` event each time it settles (no change for the hearing's quiet window), never per partial update. `text` is the block's full caption text as the hearing received it; `remainders` holds what the hearing kept after each wake, so a word lost by the captions shows in `text` and a word lost by the hearing shows only in `remainders`. `addressed` says whether the scan dispatched a request. Caption blocks without the wake are never emitted.
+- `text`, each remainder and the caption id get the same redaction as a question's text: `[redacted]` when it holds a spoken credential, otherwise redacted text cut to 300 characters (the id to 64). When the block's text is `[redacted]`, so is every remainder.
+- The event is not replayed to a stream opened later and not written to any log. No audio is kept. Calls with no project never emit it.
 - Read it with `node desktop/verify/callevents.js <project_id> --full`. The default timings mode keeps only `id` and `addressed`.
 
 ## Waking the bot
@@ -111,7 +112,7 @@ The bot answers only a request that opens with its name. The name is "Factory" o
 | --- | --- | --- | --- |
 | `listen` | `'auto' \| 'platform' \| 'audio'` | `'auto'` | Default hearing source for calls in this scope. Validated by `loadScope` (`invalid-listen` on bad values). Can be overridden per call from the page before joining. |
 | `language` | `string` (BCP-47) | `'en'` | Call language tag. Its lowercase primary subtag must be one of the 100 codes in `WHISPER_LANGUAGES` (`unsupported-language` on bad values). |
-| `projects.allow[].hearing_capture` | `boolean` | absent (off) | Test projects only: emit a `heard` event with the text of each audio turn. See "Seeing what the bot heard". |
+| `projects.allow[].hearing_capture` | `boolean` | absent (off) | Test projects only: emit a `heard` event with the text of each audio turn and each settled woken caption block. See "Seeing what the bot heard". |
 
 ### Web server environment variables
 
