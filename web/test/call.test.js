@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createCallManager } = require('../call.js');
+const { createVmSpawn } = require('../vm-call.js');
 const { createActionManager } = require('../actions.js');
 const { createInvestigationManager } = require('../investigations.js');
 const { createGrantManager } = require('../grants.js');
@@ -626,10 +627,27 @@ test('audio log events contain counts and timing but no child or STT canary text
     f.children[0].output(audio(0)); await flush(); f.clock.tick(1000); await flush();
     const stopping = f.manager.stop(); f.children[0].close(); await stopping;
     const logs = f.events.filter((e) => e.type === 'log').map((e) => e.message);
+    assert.ok(logs.includes(`child stderr: ${Buffer.byteLength(canary)} bytes`));
     assert.ok(logs.some((line) => /stt ms=\d+ bytes=2/.test(line)));
     assert.ok(logs.some((line) => /stt pending=0 dropped=0/.test(line)));
     assert.ok(logs.every((line) => !line.includes(canary)));
   } finally { f.restore(); }
+});
+
+test('VM refusal reaches the call log in audio and platform modes', async () => {
+  const runner = { create: async () => ({ status: 409, body: { error: 'capacity', message: 'canary.internal' } }) };
+  for (const listen of ['audio', 'platform']) {
+    const f = setup({ stt: { transcribe: async () => ({ text: '' }) }, extra: { spawn: createVmSpawn({ runner }) } });
+    try {
+      await f.manager.start('https://teams.live.com/meet/123', { listen });
+      await flush();
+      const logs = f.events.filter((e) => e.type === 'log').map((e) => e.message.trim());
+      assert.equal(logs.filter((line) => line === 'desktop call failed: runner refused: capacity').length, 1,
+        `${listen} logs: ${JSON.stringify(logs)}`);
+      assert.ok(logs.every((line) => !/^child stderr: \d+ bytes$/.test(line)));
+      assert.ok(!JSON.stringify(f.events).includes('canary.internal'));
+    } finally { f.restore(); }
+  }
 });
 
 test('a failed Zoom join cannot expose the invite passcode in the web call log', async () => {

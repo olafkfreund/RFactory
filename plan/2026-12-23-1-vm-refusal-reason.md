@@ -115,12 +115,28 @@ Revert the merge commit and re-pin the previous web image in factory-gitops. No 
 
 ## Deviations
 
-None yet.
+- The worktree had no `node_modules`. The coders and the red runs used `NODE_PATH` pointing at the main checkout's modules (the wave's coder brief). For the full suites the manager then ran `npm ci` in `core/`, `web/` and `bot/` inside the worktree (ignored by git).
+- Step 3's check: `npm --prefix core test` passed in 1 of 3 runs. The other 2 failed one test, `version probe timeout leaves no child; next snapshot succeeds`, a timing test in `core/`, where this plan changes no file. Not fixed here.
+- Step 1 marks its own errors with a small `CallFailure` class instead of a property on `Error`; the plan gave the property only as an example.
 
 ## Evidence
+
+- 1: `node --test web/test/vm-call.test.js` → tests 11, pass 11, fail 0
+- 1 red: `node --test --test-name-pattern "vm spawn: failure text" web/test/vm-call.test.js` → on the pre-fix `web/vm-call.js`: tests 2, pass 0, fail 2
+- 2: `node --test web/test/call.test.js` → tests 158, pass 158, fail 0
+- 2: `npm --prefix web test` → tests 760, pass 758, fail 0, skipped 2
+- 2 red: `node --test --test-name-pattern "VM refusal reaches the call log" web/test/call.test.js` → on the pre-fix `web/call.js`: tests 1, pass 0, fail 1 (audio logs: `child stderr: 46 bytes`)
+- 3: plan/2026-11-26-1-zoom-guest-calls.md
+- 3: `graphify update .` → Code graph updated
+- 3: `npm --prefix web test && npm --prefix core test && npm --prefix bot test` → web 758 of 760 pass, 0 fail; core 658 of 659 pass, 0 fail (third run; see Deviations); bot 94 of 99 pass, 0 fail, 5 skipped
+- O1: `node --test --test-name-pattern "VM refusal reaches the call log" web/test/call.test.js` → tests 1, pass 1, fail 0
+- O2: `node --test --test-name-pattern "vm spawn: failure text" web/test/vm-call.test.js` → tests 2, pass 2, fail 0
+- O3: `node --test --test-name-pattern "audio log events contain counts" web/test/call.test.js` → tests 1, pass 1, fail 0
 
 ## Review triage
 
 - codex r1: 2 findings
 - codex r1 F1 [blocker] an unknown runner refusal (`body.error` holding exception text) was replaced by `runner refused` without the raw value reaching `errorLog`, so the operator lost the diagnostic O2 promises; the test could not tell `error` from `message` => fixed (plan/2026-12-23-1-vm-refusal-reason.md)
 - codex r1 F2 the plan said "Approved spec decisions" while intent and spec are uncommitted drafts and the message policy is still listed as an open question => fixed (plan/2026-12-23-1-vm-refusal-reason.md)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 [blocker] the full `web`, `core` and `bot` suites that steps 2 and 3 name had not passed in the worktree (missing `node_modules`); no code, privacy or scope defect found in the diff => fixed (plan/2026-12-23-1-vm-refusal-reason.md)
