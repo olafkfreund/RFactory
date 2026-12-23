@@ -190,11 +190,15 @@ test('start is refused when a CFACTORY_*KEY* variable is set', () => {
   assert.match(r.stderr, /key-in-environment/);
 });
 
-function fakeCall() {
+function fakeCall(startGeneration = 1) {
   const subs = new Set();
   const latest = new Map();
   const m = { running: false, started: [], options: [], stopped: [], subs,
-    start: async (link, opts) => { if (m.running) throw new Error('busy'); m.running = true; m.started.push(link); m.options.push(opts); },
+    start: async (link, opts) => {
+      if (m.running) throw new Error('busy');
+      m.running = true; m.started.push(link); m.options.push(opts);
+      return startGeneration;
+    },
     stop: async (reason) => { m.running = false; m.stopped.push(reason); },
     current: () => [...latest.values()],
     subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn); },
@@ -627,6 +631,18 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
   return { w, get, reply, begin, hang, stop };
 }
 
+test('POST /api/call returns the generation of the call it started', async (t) => {
+  for (const bound of [true, false]) {
+    await t.test(bound ? 'bound' : 'unbound', async (t) => {
+      const call = fakeCall(7);
+      Object.defineProperty(call, 'generation', { get: () => 8 });
+      const get = await start(t, { call, source: bound ? projectWorld().source : source, scope: bound ? scope52 : undefined });
+      const response = await post(get, { link: LINK, ...(bound && { project_id: ALPHA }) });
+      assert.deepEqual([response.status, await response.json()], [202, { ok: true, generation: 7 }]);
+    });
+  }
+});
+
 test('composeProviders hands each Google entry its own key', async () => {
   const { composeProviders } = require('../server.js');
   const { destinationHash } = require('../../core/src/brains/destination.js');
@@ -687,7 +703,7 @@ test('call start rejects out-of-project models before dispatch and only publishe
   }
   assert.equal(f.w.children.length, 0);
   assert.deepEqual(dispatched, []);
-  assert.deepEqual(await post(ALPHA, openAi), [202, { ok: true }]);
+  assert.deepEqual(await post(ALPHA, openAi), [202, { ok: true, generation: 1 }]);
   assert.deepEqual(f.w.call.current().find(({ type }) => type === 'provider'), { type: 'provider', ...openAi });
   f.w.children[0].stdout.emit('data', JSON.stringify({ type: 'heard', id: 'q', speaker: 'Caller', text: 'Factory, is it ready?' }) + '\n');
   for (let attempt = 0; !dispatched.length && attempt < 25; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));

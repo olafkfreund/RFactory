@@ -136,7 +136,8 @@ function bash(script, { node = 'exit 0', env = {} } = {}) {
 }
 
 // Run the whole readiness script with local command fakes; no browser or server is contacted.
-function readiness({ foreign = false, httpCode = 200, refused = false, markStopped = true, live = false, leftAfter = '',
+function readiness({ postReply = { ok: true, generation: 7 }, statusGeneration = 7,
+  foreign = false, httpCode = 200, refused = false, markStopped = true, live = false, leftAfter = '',
   limits = '2.0', invalidAnswer = false, deleteDelay = 0, statusDelay = 0, stopWait = 3 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readiness-'));
   const verify = path.join(dir, 'desktop', 'verify');
@@ -173,7 +174,7 @@ printf '%s %s %s\n' "$method" "$route" "$body" >> '${dir}/calls.log'
 code=200
 case "$method $route" in
   'POST call')
-    ${refused ? "code=409; echo '{\"error\":\"busy\"}'" : `rm -f '${dir}/stopped'; printf '%s' "$body" | jq -r .listen > '${dir}/mode'; echo '{"ok":true}'`} ;;
+    ${refused ? "code=409; echo '{\"error\":\"busy\"}'" : `rm -f '${dir}/stopped'; printf '%s' "$body" | jq -r .listen > '${dir}/mode'; echo '${JSON.stringify(postReply)}'`} ;;
   'DELETE call')
     echo "delete max $max" >> '${dir}/calls.log'
     sleep ${deleteDelay}
@@ -184,8 +185,8 @@ case "$method $route" in
     if [ -f '${dir}/stopped' ]; then
       echo "status max $max" >> '${dir}/calls.log'
       sleep ${statusDelay}
-      echo '{"running":false,"starting":false,"generation":7}'
-    else echo '${foreign ? '{"running":true,"starting":false,"generation":7,"project":{"id":"foreign-project"}}' : '{"running":true,"starting":false,"busy":false,"generation":7}'}'; fi ;;
+      echo '{"running":false,"starting":false,"generation":${statusGeneration}}'
+    else echo '{"running":true,"starting":false,"generation":${statusGeneration},${foreign ? '"project":{"id":"foreign-project"}' : '"busy":false'}}'; fi ;;
 esac > "$output"
 echo "$code"
 `, { mode: 0o755 });
@@ -239,7 +240,8 @@ esac
 }
 
 // Standup forks these local fakes through the same entry points as a live run.
-function standup({ script = path.join(__dirname, 'standup.sh'), busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false } = {}) {
+function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok: true, generation: 7 }, statusGeneration = 7,
+  busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
@@ -271,9 +273,10 @@ if (method === 'GET') {
     else fs.writeFileSync(remainingPolls, String(polls - 1));
   }
   const running = fs.existsSync(marker) || ${busy};
-  reply = { running, starting: false, busy: false, ...(running && { generation: 7 }) };
+  reply = { running, starting: false, busy: false, ...(running && { generation: ${statusGeneration} }) };
 }
 if (method === 'POST' && route === '/api/call') {
+  reply = ${JSON.stringify(postReply)};
   fs.writeFileSync(marker, '');
   if ('${interrupt}' === 'start') process.kill(Number(process.env.STANDUP_TEST_PID), 'SIGTERM');
 }
@@ -330,7 +333,7 @@ if (script.endsWith('/callevents.js')) {
         if (id === 'p1-ask' && '${wrongAsk}' === 'ambiguous') rows[0].text = 'a different question';
         if (id === 'p1-ask' && '${wrongAsk}' === 'unexpected') rows.push({ type: 'action-pending' });
         if (turn.kind === 'ask') rows.push({ type: 'answer', text: 'synthetic' });
-        if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: 7,
+        if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: ${statusGeneration},
           set: { id: 'synthetic-set', notes: [{ id: 'new', kind: 'action', text: 'update the runbook', owner: 'Dev' }] } });
         if (turn.kind === 'leave') rows.push({ type: 'log', message: 'stopping: asked' },
           { type: 'state', state: 'stopped' }, { type: 'ended' });
@@ -392,6 +395,36 @@ function assertStandupReaped(result, n) {
     const pid = Number(line.split(' ')[line.startsWith('guest ') ? 2 : 3]);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   }
+}
+
+function assertGenerationRefused(result, check) {
+  assert.ifError(result.error);
+  assert.deepEqual(result.log.filter(line => /^(reader|DELETE) /.test(line)), []);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(result.stdout.split('\n').includes(`FAIL ${check}-generation: check the call page; a call may be running`), result.stdout);
+}
+
+test('standup takes the generation from its own POST', () => {
+  assertGenerationRefused(standup({ statusGeneration: 8, interrupt: 'note' }), 'standup');
+});
+
+test('standup uses the confirmed POST generation for its reader and interrupt cleanup', () => {
+  const result = standup({ postReply: { ok: true, generation: 23, extra: true }, statusGeneration: 23, interrupt: 'note' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  assert.deepEqual(result.log.filter(line => line.startsWith('reader ')).map(line => line.split(' ').slice(0, 3)),
+    [['reader', 'dummy-project', '23']]);
+  assert.deepEqual(result.log.filter(line => line.startsWith('DELETE ')), ['DELETE /api/call {"generation":23}']);
+});
+
+for (const generation of [undefined, 0, '7', 9007199254740992]) {
+  const postReply = { ok: true, generation };
+  test(`standup refuses POST generation ${JSON.stringify(generation)}`, () => {
+    assertGenerationRefused(standup({ postReply }), 'standup');
+  });
+  test(`readiness refuses POST generation ${JSON.stringify(generation)}`, () => {
+    assertGenerationRefused(readiness({ postReply }), 'readiness-platform');
+  });
 }
 
 const standupDiscard = 'POST /api/notes/synthetic-set/discard?project=dummy-project {}';
@@ -533,6 +566,18 @@ test('standup validates the origin, participant count and audio before starting'
   }
 });
 
+test('readiness takes the generation from its own POST', () => {
+  assertGenerationRefused(readiness({ statusGeneration: 8 }), 'readiness-platform');
+});
+
+test('readiness uses the confirmed POST generation for each reader and cleanup', () => {
+  const r = readiness({ postReply: { ok: true, generation: 23, extra: true }, statusGeneration: 23 });
+  assert.ifError(r.error);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(r.log.filter(line => line.startsWith('reader ')), ['reader dummy-project 23', 'reader dummy-project 23']);
+  assert.deepEqual(r.log.filter(line => line.startsWith('DELETE ')), ['DELETE call {"generation":23}', 'DELETE call {"generation":23}']);
+});
+
 test('readiness closes an idle stream and stops each started mode with its generation', () => {
   const r = readiness();
   assert.equal(r.status, 1, r.stderr);
@@ -545,7 +590,7 @@ test('readiness closes an idle stream and stops each started mode with its gener
 test('readiness rejects foreign legacy status before reader or exit-trap DELETE', () => {
   for (const options of [{ foreign: true }, { httpCode: 403 }]) {
     const r = readiness(options);
-    assert.equal(r.status, 1);
+    assertGenerationRefused(r, 'readiness-platform');
     assert.match(r.stdout, /PASS readiness-platform-start/);
     assert.deepEqual(r.log.map(l => l.trim().split(' ').slice(0, 2).join(' ')), ['POST call', 'GET scoped']);
   }

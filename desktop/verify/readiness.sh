@@ -236,17 +236,23 @@ for mode in platform audio; do
     continue
   fi
   pass "readiness-$mode-start"
+  # #165: the call is named by its own POST reply; GEN (which arms the exit-trap DELETE) is set only once status agrees
+  if ! post_gen=$(jq -er '.generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' <<<"$r"); then
+    fail "readiness-$mode-generation" 'check the call page; a call may be running'
+    exit 1
+  fi
   status_base=${WEB_BASE:-$VERIFY_SERVER_URL}
   project_query=$(jq -nr --arg p "$VERIFY_PROJECT_ID" '$p | @uri')
   if ! http_code=$(printf 'cookie: %s\n' "$VERIFY_APPROVER_COOKIE" | curl -sS --max-time "$WEB_MAX" -X GET -H @- \
       -o "$WORK/status.json" -w '%{http_code}' "${status_base%/}/api/call/status?project=$project_query") ||
     [ "$http_code" != 200 ] ||
-    ! validated=$(jq -ser 'select(length == 1) | .[0] |
-      select(keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false) |
-      .generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' "$WORK/status.json"); then
-    die 'check the call page; a call may be running'
+    ! jq -es --argjson gen "$post_gen" 'length == 1 and (.[0] |
+      keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false
+      and .generation == $gen)' "$WORK/status.json" >/dev/null; then
+    fail "readiness-$mode-generation" 'check the call page; a call may be running'
+    exit 1
   fi
-  GEN=$validated
+  GEN=$post_gen
   pass "readiness-$mode-generation"
 
   VERIFY_SERVER_URL=$status_base node "$ROOT/desktop/verify/callevents.js" "$VERIFY_PROJECT_ID" "$GEN" --full >"$EV" 2>"$EV.err" &

@@ -100,7 +100,22 @@ None yet.
 
 ## Evidence
 
+- 1: `cd web && node --test --test-name-pattern "generation" test/server.test.js test/call.test.js` → tests 9, pass 9, fail 0
+- 1: `cd web && node --test test/server.test.js test/call.test.js` → tests 291, pass 291, fail 0
+- 2: `cd desktop && node --test --test-name-pattern "generation" verify/verify.test.js` → tests 17, pass 17, fail 0
+- 2: `cd desktop && node --test verify/verify.test.js` → tests 89, pass 89, fail 0
+- 2 red: `cd desktop && node --test --test-name-pattern "generation" verify/verify.test.js` (scratch copy: new verify.test.js, pre-step standup.sh and readiness.sh) → tests 17, pass 7, fail 10; both "takes the generation from its own POST" tests and the eight "refuses POST generation" tests fail
+- 3: `cd web && npm test` → tests 932, pass 932, fail 0, skipped 0
+- 3: `cd desktop && npm test` → tests 399, pass 374, fail 0, skipped 25 (browser tests, `playwright-core` not installed in desktop/)
+- 3: `cd core && node --test test/rfactory.test.js` → tests 18, pass 18, fail 0
+- 3: `graphify update .` → Code graph updated
+- O1: `cd web && node --test --test-name-pattern "generation" test/server.test.js test/call.test.js` → tests 9, pass 9, fail 0
+- O2: `cd desktop && node --test --test-name-pattern "generation" verify/verify.test.js` → tests 17, pass 17, fail 0
+- O3: `cd desktop && node --test --test-name-pattern "generation" verify/verify.test.js` → tests 17, pass 17, fail 0
+
 ## Review triage
+
+- agy-diff r1: 0 findings
 
 - codex-plan r1: 4 findings
 - codex-plan r1 F1 [blocker] step 2's tests pass with a hard-coded generation 7 => fixed (plan/2026-12-23-165-call-generation.md)

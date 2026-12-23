@@ -2167,6 +2167,21 @@ const viewFor = (title) => ({ snapshot: async () => ({ items: [{ id: 'FCT-1', st
     freshness: { state: 'current', last_polled_at: 'today' }, fetched_at: 'today' }) });
 const endCall = async (f) => { const stopping = f.manager.stop(); f.children.at(-1).close(); await stopping; };
 
+test('start resolves to the generation it assigned', async (t) => {
+  const f = setup();
+  t.after(f.restore);
+  const first = await f.manager.start('link');
+  assert.equal(first, 1);
+  assert.equal(first, f.manager.generation);
+  await endCall(f);
+
+  const next = await f.manager.start('link');
+  assert.equal(next, 2);
+  assert.equal(next, f.manager.generation);
+  await assert.rejects(f.manager.start('link'), /busy/);
+  await endCall(f);
+});
+
 test('Meet delivers a completed caption move to scoped pending actions only once', async () => {
   const binding = bindingFor('Alpha', [1]);
   const readKeys = [], requests = [], writes = [];

@@ -204,12 +204,18 @@ if ! response=$(approver POST /api/call "$body") || ! jq -es 'length == 1 and .[
   exit 1
 fi
 pass standup-start
-if ! status=$(approver GET "$status_path") || ! gen=$(jq -ser 'select(length == 1) | .[0] |
-    select(keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false) |
-    .generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' <<<"$status"); then
+# #165: the call is named by its own POST reply; gen (which arms the reader and the cleanup DELETE) is set only once status agrees
+if ! post_gen=$(jq -er '.generation | select(type == "number" and . > 0 and . <= 9007199254740991 and . == floor)' <<<"$response"); then
   fail standup-generation 'check the call page; a call may be running'
   exit 1
 fi
+if ! status=$(approver GET "$status_path") || ! jq -es --argjson gen "$post_gen" 'length == 1 and (.[0] |
+    keys == ["busy","generation","running","starting"] and .running == true and .starting == false and .busy == false
+    and .generation == $gen)' <<<"$status" >/dev/null; then
+  fail standup-generation 'check the call page; a call may be running'
+  exit 1
+fi
+gen=$post_gen
 starting=false
 pass standup-generation
 VERIFY_SERVER_URL=$VERIFY_SERVER_URL node "$verify/callevents.js" "$VERIFY_PROJECT_ID" "$gen" --full >"$ev" 2>"$work/reader.log" &
