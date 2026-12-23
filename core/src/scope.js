@@ -365,7 +365,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
     if (!scope.projects || !Array.isArray(list) || list.length < 1 || list.length > 10) throw new Error('invalid-agents');
     for (const a of list) {
-      if (!plain(a) || Object.keys(a).sort().join() !== 'key_file,name,projects,scope' ||
+      if (!plain(a) || Object.keys(a).filter((k) => k !== 'meetings').sort().join() !== 'key_file,name,projects,scope' ||
+          (Object.hasOwn(a, 'meetings') && typeof a.meetings !== 'boolean') ||
           typeof a.name !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.name) || !['read', 'write'].includes(a.scope) ||
           typeof a.key_file !== 'string' || !path.isAbsolute(a.key_file) ||
           !Array.isArray(a.projects) || a.projects.length < 1 || new Set(a.projects).size !== a.projects.length ||
@@ -379,7 +380,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       if (!file.isFile() || (file.mode & 0o777) !== 0o600) throw new Error('agent-key-file-mode');
       const agentKey = fs.readFileSync(a.key_file, 'utf8').trim();
       if (!/^rfk_[A-Za-z0-9]{32,}$/.test(agentKey)) throw new Error('invalid-agent-key');
-      return { name: a.name, scope: a.scope, projects: a.projects, key: agentKey };
+      return { name: a.name, scope: a.scope, projects: a.projects, key: agentKey, ...(a.meetings === true && { meetings: true }) };
     });
     if (new Set(agents.map((a) => a.key)).size !== agents.length) throw new Error('invalid-agent-key');
     if (env.RFACTORY_AGENTS !== 'on') throw new Error('agents-enabled');
