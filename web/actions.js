@@ -100,6 +100,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   const pending = new Map();
   const stopConfirmations = new Set();
   let generation;
+  let historyGeneration;
   let callTarget;
   let budget = { used: 0 };
   let recovered = false;
@@ -130,9 +131,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (agreed.length > AGREED_HISTORY_LIMIT) history.splice(history.indexOf(agreed[0]), 1);
   }
 
-  async function publishDenial(item, generation) {
-    remember(item);
+  function publishFinished(item, generation) {
+    if (item.origin === 'approved_note' || generation === historyGeneration) remember(item);
     emit('action-updated', item, generation);
+  }
+
+  async function publishDenial(item, generation) {
+    publishFinished(item, generation);
     try { await record.append(item); } catch { /* A failed audit write cannot restore authority. */ }
     return item;
   }
@@ -142,11 +147,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (entry.timer) (clock.clearTimeout || clearTimeout)(entry.timer);
     pending.delete(entry.payload.id);
     const item = safe({ ...entry.payload, hash: entry.hash, ...entry.decision, state, ...(entry.project_id ? { project_id: entry.project_id } : {}), ...extra });
-    if (item.origin === 'approved_note' && ['rejected', 'expired'].includes(state)) return publishDenial(item, entry.generation);
+    if (state === 'rejected') {
+      try { await record.append(item); }
+      finally {
+        // The denial stands even when the caller must report a failed write.
+        publishFinished(item, entry.generation);
+      }
+      return item;
+    }
+    if (item.origin === 'approved_note' && state === 'expired') return publishDenial(item, entry.generation);
     if (entry.requiresElevation && ['expired', 'refused'].includes(state) && extra.detail === NEEDS_ELEVATION) return publishDenial(item, entry.generation);
     await record.append(item);
-    remember(item);
-    emit('action-updated', item, entry.generation);
+    publishFinished(item, entry.generation);
     return item;
   }
 
@@ -719,7 +731,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
     if (entry.authorized && (!visible(entry.payload, email) || !entry.authorized(email))) return reply(409, 'The approved note is unavailable.');
     if (entry.payload.operation) entry.decision = { decision_hash: hash, attribution: preview(entry, email).attribution };
-    await finish(entry, 'rejected', { rejected_by: String(email).toLowerCase() });
+    try { await finish(entry, 'rejected', { rejected_by: String(email).toLowerCase() }); }
+    catch { return reply(500, 'The rejection could not be recorded.'); }
     return reply(200, 'Action rejected.');
   }
 
@@ -741,6 +754,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const old = detachCallEntries();
     for (const cancel of stopConfirmations) cancel();
     generation = nextGeneration;
+    historyGeneration = nextGeneration;
     callTarget = target;
     budget = { used: 0 };
     for (let i = history.length - 1; i >= 0; i--) if (history[i].origin !== 'approved_note') history.splice(i, 1);

@@ -109,7 +109,22 @@ None yet.
 
 ## Evidence
 
+- 1: `cd web && node --test test/actions.test.js` → 154 tests, 154 pass, 0 fail (after step 1; 159 pass after #158)
+- 1 red: `cd web && node --test --test-name-pattern='a result that arrives after the call was replaced' test/actions.test.js` → 1 test, 0 pass, 1 fail on the pre-step `web/actions.js` (AssertionError: the old id was in the new call's history)
+- 2: `cd web && node --test test/call.test.js` → 171 tests, 171 pass, 0 fail
+- 2 red: `cd web && node --test --test-name-pattern='without a project an action event from a replaced call' test/call.test.js` → 1 test, 0 pass, 1 fail on the pre-step `web/call.js` (AssertionError: `current()` held `{"id":"old","state":"done"}`)
+- O1: `cd web && node --test --test-name-pattern='replaced is recorded|expired by a replacing call|final append cannot repopulate|elevated refusal after a replacement' test/actions.test.js` → pass 4, fail 0
+- O2: `cd web && node --test --test-name-pattern='no event is emitted for an ended set' test/notes.test.js` → pass 1, fail 0 (the audit row, reply and old-generation event are asserted in the first O1 test)
+- O3: `cd web && node --test --test-name-pattern='an ended call keeps its expired and late rows' test/actions.test.js` → pass 1, fail 0
+- O4: `cd web && node --test --test-name-pattern='without a project an action event' test/call.test.js` → pass 2, fail 0
+- O5: `cd web && node --test --test-name-pattern='only the newest 100 approved-note results' test/actions.test.js` → pass 1, fail 0
+- O1: `cd web && RF_TEST_CHROME=$(readlink -f $(command -v chromium)) npm test` → 909 tests, 909 pass, 0 fail; `cd core && npm test` → 723 tests, 722 pass, 0 fail, 1 skipped (both with #158 applied)
+
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 The diff removes the "In-call answer providers: Gemini" section of `docs/operator-guide.md`, outside the plan's files => rejected: the branch does not touch that file; `origin/main` moved to `b39ec2e` (PR #163, docs only) after the branch point `7dcce21`, and the review diff was taken against the newer main. `git diff --stat HEAD` shows only the four planned source files and `graphify-out/`.
+- agy-diff r1 F2 `## Evidence` was empty and the reviewer could run nothing => fixed (plan/2026-12-23-157-call-scoped-results.md)
 
 - codex-plan r1: 2 findings
 - codex-plan r1 F1 [blocker] Without a project an already-open page keeps the previous call's rows, so dropping the old call's event leaves its row waiting for the whole next call (`web/public/app.js:549,1547`) => fixed (plan/2026-12-23-157-call-scoped-results.md)

@@ -713,6 +713,50 @@ test('reject records a final state without a write', async () => {
   assert.equal(f.calls.length, 0);
 });
 
+test('a failed rejection append answers 500 and the rejection stands', async t => {
+  for (const agreed of [false, true]) {
+    await t.test(agreed ? 'agreed-card action' : 'call action', async () => {
+      const owner = 'owner@example.com';
+      const appending = deferred(), release = deferred();
+      const f = setup({ agreed, rebind: async () => ({ ...binding, writable: true }),
+        async append({ state }) {
+          if (state !== 'rejected') return;
+          appending.resolve();
+          await release.promise;
+          throw new Error('journal unavailable');
+        } });
+      await f.manager.recover();
+      let action;
+      if (agreed) {
+        const proposed = await f.manager.submitAgreedCard({ id: 'note', kind: 'action', text: 'Check logs' }, owner, {
+          projectId: binding.projectId, setId: 'set', sourceHash: 'a'.repeat(64), sourceExpiresAt: f.clock.now() + 60000, current: () => true,
+        });
+        assert.equal(proposed.status, 202);
+        action = proposed.action;
+      } else {
+        await f.manager.startCall(1);
+        action = await proposal(f);
+      }
+      const rejection = f.manager.reject(action.id, owner, action.hash);
+      const updates = () => f.events.filter(event => event.type === 'action-updated' && event.action.id === action.id);
+      await appending.promise;
+      const racingApproval = await approve(f, action);
+      const waitingUpdates = updates();
+      const waitingPending = f.manager.list().pending;
+      release.resolve();
+      assert.deepEqual(await rejection, { status: 500, text: 'The rejection could not be recorded.' });
+      assert.equal(racingApproval.status, 409);
+      assert.deepEqual(waitingUpdates, []);
+      assert.deepEqual(waitingPending, []);
+      assert.equal((await approve(f, action)).status, 409);
+      assert.deepEqual(f.calls, []);
+      assert.equal(f.entries.some(row => row.state === 'rejected'), false);
+      assert.deepEqual(updates().map(event => event.action.state), ['rejected']);
+      assert.deepEqual(f.manager.list().history.filter(row => row.id === action.id).map(row => row.state), ['rejected']);
+    });
+  }
+});
+
 test('every writer classification has a recorded state and server sentence', async () => {
   const sentences = {
     done: /FCT-9 changed\./,
@@ -760,6 +804,112 @@ test('successive calls have separate budgets and pending lists', async () => {
   assert.equal((await approve(f, old)).status, 409);
   assert.equal((await approve(f, await proposal(f))).status, 200);
   assert.equal(f.calls.length, 11);
+});
+
+test('a result that arrives after the call was replaced is recorded but stays out of the new call\'s history', async () => {
+  const sent = deferred(), response = deferred();
+  const f = setup({ writer: { apply() { sent.resolve(); return response.promise; } } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const action = await proposal(f);
+  const approval = approve(f, action);
+  await sent.promise;
+  await f.manager.startCall(2);
+  response.resolve({ outcome: 'done', detail: '', card: f.card });
+  const result = await approval;
+  assert.equal(result.status, 200);
+  assert.equal(result.action.id, action.id);
+  assert.equal(f.entries.at(-1).id, action.id);
+  assert.equal(f.entries.at(-1).state, 'done');
+  const updates = f.events.filter(event => event.type === 'action-updated' && event.action.id === action.id && event.action.state === 'done');
+  assert.deepEqual(updates.map(event => event.generation), [1]);
+  assert.equal(f.manager.list().history.some(item => item.id === action.id), false);
+});
+
+test('pending actions expired by a replacing call stay out of its history', async () => {
+  const f = setup();
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const first = await proposal(f);
+  const second = await proposal(f);
+  await f.manager.startCall(2);
+  for (const { id } of [first, second]) {
+    assert.ok(f.entries.some(item => item.id === id && item.state === 'expired'));
+    const updates = f.events.filter(event => event.type === 'action-updated' && event.action.id === id && event.action.state === 'expired');
+    assert.deepEqual(updates.map(event => event.generation), [1]);
+  }
+  assert.deepEqual(f.manager.list(), { pending: [], history: [] });
+});
+
+test('a replacement during the final append cannot repopulate history', async () => {
+  const appending = deferred(), release = deferred();
+  const f = setup({ result: { outcome: 'done' }, append({ state }) {
+    if (state !== 'done') return;
+    appending.resolve();
+    return release.promise;
+  } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const action = await proposal(f);
+  const approval = approve(f, action);
+  await appending.promise;
+  await f.manager.startCall(2);
+  release.resolve();
+  assert.equal((await approval).status, 200);
+  assert.equal(f.manager.list().history.some(item => item.id === action.id), false);
+});
+
+test('a call replaced during a failed rejection append gets no second row or event', async () => {
+  const appending = deferred(), release = deferred();
+  const f = setup({ async append({ state }) {
+    if (state !== 'rejected') return;
+    appending.resolve();
+    await release.promise;
+    throw new Error('journal unavailable');
+  } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const action = await proposal(f);
+  const rejection = f.manager.reject(action.id, 'owner@example.com', action.hash);
+  await appending.promise;
+  await f.manager.startCall(2);
+  release.resolve();
+  assert.equal((await rejection).status, 500);
+  const updates = f.events.filter(event => event.type === 'action-updated' && event.action.id === action.id);
+  assert.deepEqual(updates.map(event => [event.action.state, event.generation]), [['rejected', 1]]);
+  assert.equal(f.entries.some(row => row.id === action.id && row.state === 'expired'), false);
+  assert.equal(f.manager.list().history.some(row => row.id === action.id), false);
+});
+
+test('an ended call keeps its expired and late rows until the next call starts', async () => {
+  const sent = deferred(), response = deferred();
+  const f = setup({ writer: { apply() { sent.resolve(); return response.promise; } } });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  const waiting = await proposal(f);
+  const action = await proposal(f);
+  const approval = approve(f, action);
+  await sent.promise;
+  await f.manager.endCall();
+  response.resolve({ outcome: 'done', detail: '', card: f.card });
+  assert.equal((await approval).status, 200);
+  assert.deepEqual(f.manager.list().history.map(({ id, state }) => [id, state]), [
+    [waiting.id, 'expired'], [action.id, 'done'],
+  ]);
+  await f.manager.startCall(2);
+  assert.deepEqual(f.manager.list().history, []);
+
+  const ended = await elevationFixture('code_card');
+  await ended.grant();
+  const endedAction = await proposal(ended);
+  await ended.manager.endCall();
+  assert.deepEqual(await approve(ended, endedAction), { status: 403, text: elevationDetail });
+
+  const replaced = await elevationFixture('code_card');
+  await replaced.grant();
+  const replacedAction = await proposal(replaced);
+  await replaced.manager.startCall(2);
+  assert.equal((await approve(replaced, replacedAction)).status, 409);
 });
 
 test('late brain reply creates no pending action', async () => {
@@ -1003,6 +1153,25 @@ async function elevationFixture(action, options = {}) {
     request: () => f.manager.request('work', 'Caller') };
 }
 
+test('an elevated refusal after a replacement stays out of the new call\'s history', async () => {
+  const reading = deferred(), card = deferred();
+  let granted = true;
+  const f = await elevationFixture('code_card', {
+    grants: { subscribe() {}, check: () => granted ? { ok: true, grant: { grant_id: 'first' } } : { ok: false, reason: 'no-grant' } },
+    getCard() { reading.resolve(); return card.promise; },
+  });
+  const request = f.request();
+  await reading.promise;
+  await f.manager.startCall(2);
+  granted = false;
+  card.resolve({ card: f.card, inRepository: true });
+  const result = await request;
+  assert.equal(result.status, 403);
+  assert.equal(f.entries.at(-1).id, result.action.id);
+  assert.equal(f.entries.at(-1).state, 'refused');
+  assert.equal(f.manager.list().history.some(item => item.id === result.action.id), false);
+});
+
 function deferredWriter(t) {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -1090,6 +1259,22 @@ test('starting a stopping or stopped build still checks elevation first', async 
   const proposed = await f.request();
   assert.equal(proposed.status, 202);
   assert.equal(proposed.action.effects.startsWork, true);
+});
+
+test('an elevated action that loses its grant ends even when its expired row cannot be written', async () => {
+  let failedAppends = 0;
+  const f = await elevationFixture('code_card', { append({ state }) {
+    if (state !== 'expired') return;
+    failedAppends++;
+    throw new Error('journal unavailable');
+  } });
+  const grant = await f.grant();
+  const action = await proposal(f);
+  await f.grants.revoke(owner, { grantId: grant.grant_id });
+  assert.equal(failedAppends, 1);
+  assert.deepEqual(f.manager.list(true).pending, []);
+  assert.deepEqual(await approve(f, action), { status: 403, text: elevationDetail });
+  assert.deepEqual(f.calls, []);
 });
 
 for (const action of ['code_card', 'run_card']) {
@@ -1663,7 +1848,8 @@ for (const state of ['rejected', 'expired']) {
     assert.equal((await propose()).status, 202);
     const [first] = f.manager.list().pending;
     if (state === 'rejected') {
-      assert.equal((await f.manager.reject(first.id, owner, first.hash)).status, 200);
+      assert.deepEqual(await f.manager.reject(first.id, owner, first.hash),
+        { status: 500, text: 'The rejection could not be recorded.' });
     } else {
       f.clock.t = Date.parse(first.expires_at);
       expire();

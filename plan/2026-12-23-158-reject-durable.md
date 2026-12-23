@@ -105,7 +105,18 @@ None yet.
 
 ## Evidence
 
+- 1: `cd web && node --test test/actions.test.js` → 159 tests, 159 pass, 0 fail
+- 1 red: `cd web && node --test --test-name-pattern='a failed rejection append answers 500' test/actions.test.js` → 3 tests, 0 pass, 3 fail on the pre-step `web/actions.js` (the call action's reject threw, the agreed-card action answered 200)
+- O1: `cd web && node --test --test-name-pattern='a failed rejection append answers 500|reject records a final state without a write' test/actions.test.js` → pass 4, fail 0
+- O2: `cd web && node --test --test-name-pattern='journaling rejected fails|a call replaced during a failed rejection' test/actions.test.js` → pass 2, fail 0
+- O3: `cd web && node --test --test-name-pattern='journaling expired fails|loses its grant ends even when' test/actions.test.js` → pass 2, fail 0
+- O1: `cd web && RF_TEST_CHROME=$(readlink -f $(command -v chromium)) npm test` → 909 tests, 909 pass, 0 fail
+
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 The diff removes the "In-call answer providers: Gemini" section of `docs/operator-guide.md`, outside the plan's files => rejected: the branch does not touch that file; `origin/main` moved to `b39ec2e` (PR #163, docs only) after the branch point `7dcce21`, and the review diff was taken against the newer main. `git diff --stat HEAD` shows only the planned source files and `graphify-out/`.
+- agy-diff r1 F2 `## Evidence` was empty and the reviewer could run nothing => fixed (plan/2026-12-23-158-reject-durable.md)
 
 - codex-plan r1: 4 findings
 - codex-plan r1 F1 [blocker] Publishing `rejected` before the append changes what subscribers see while a durable write is outstanding (a meeting ending then saves `rejected`, `web/call.js:248,347`), which is a heavy concurrency change => fixed (plan/2026-12-23-158-reject-durable.md)
