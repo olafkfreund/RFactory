@@ -98,7 +98,10 @@ None.
 - 3: actions/shares/investigations 139 passed, 0 failed (lead rerun).
 - 4: cli, claude-cli and rfactory 46 passed, 0 failed (lead rerun).
 - 5: `node --test web/test/*.test.js core/test/*.test.js` → 900 passed, 0 failed (lead rerun, with real `npm ci` installs in core/ and web/).
-- 1: not run yet. It needs the slice A live sign-in (Keycloak client `rfactory-cli`), which needs the owner's OK.
+- 1: owner OK 2026-12-23 ("do all what is needed by yourself"). Keycloak realm `factory` now has public client `rfactory-cli` (device grant on, no secret, audience mapper `audience-rfactory` adding `rfactory`), plus test approver `rfactory-verify@example.test`.
+  - Device-flow token claims → `aud [rfactory, account]`, `azp rfactory-cli`, `typ Bearer`, `email rfactory-verify@example.test`, `iss …/realms/factory`.
+  - `curl -H 'Authorization: Bearer <token>' https://rfactory.freundcloud.org.uk/api/config` → 302 to Keycloak before factory-gitops #477.
+  - After factory-gitops #477 (`--skip-jwt-bearer-tokens=true`), the same request → 200 with commit 4e49a63, so the proxy injected the member email. No token → 302; a bad token → 302.
 
 ## Review triage
 
