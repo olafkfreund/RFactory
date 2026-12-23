@@ -349,8 +349,11 @@ function makeRedactor(secrets) {
 
 
   function logSafeWindow(value, options = {}) {
-    if (Array.isArray(value)) return value.length && value.every((item) => typeof item === 'string') // joining [] would give ['']
-      ? logSafeWindow(value.join('\n'), options).split('\n') : value.map((item) => logSafeWindow(item));
+    const items = Array.isArray(value) ? value : null;
+    if (items) {
+      if (!items.length || !items.every((item) => typeof item === 'string')) return items.map((item) => logSafeWindow(item));
+      value = items.join('\n');
+    }
     if (value instanceof Error) return logSafeWindow(redact(value, false));
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, logSafeWindow(item)]));
     if (typeof value !== 'string') return value;
@@ -515,6 +518,13 @@ function makeRedactor(secrets) {
       }
     }
 
+    if (items && options.sticky) {
+      let at = 0;
+      for (let i = 0; i < items.length; i++) {
+        for (const [start, end] of options.sticky[i] ?? []) add(at + start, at + end);
+        at += items[i].length + 1;
+      }
+    }
     // span extension: a span reaching the end of a wrap-length line also covers the next line's leading token run
     const ends = new Set();
     for (const [, end] of spans.slice(pem.length)) if (lineEnds.has(end)) ends.add(end);
@@ -529,10 +539,27 @@ function makeRedactor(secrets) {
       add(offsets[i + 1] + indent, end);
       if (end === offsets[i + 1] + next.length) ends.add(end);
     }
+    if (items && options.spansOut) {
+      const nonPem = mergeSpans(spans.slice(pem.length));
+      let at = 0;
+      let index = 0;
+      for (const item of items) {
+        const end = at + item.length - (item.endsWith('\r') ? 1 : 0);
+        const ranges = [];
+        while (index < nonPem.length && nonPem[index][1] <= at) index++;
+        for (let j = index; j < nonPem.length && nonPem[j][0] < end; j++) {
+          const start = Math.max(at, nonPem[j][0]);
+          const stop = Math.min(end, nonPem[j][1]);
+          if (start < stop) ranges.push([start - at, stop - at]);
+        }
+        options.spansOut.push(ranges);
+        at += item.length + 1;
+      }
+    }
     const merged = mergeSpans(spans);
     let lineStart = 0;
     let spanIndex = 0;
-    return lines.map((line) => {
+    const renderedLines = lines.map((line) => {
       const contentEnd = lineStart + line.length - (line.endsWith('\r') ? 1 : 0);
       const indent = /^[ \t]*/.exec(line)[0];
       let cursor = lineStart + indent.length;
@@ -549,7 +576,8 @@ function makeRedactor(secrets) {
       rendered += value.slice(cursor, contentEnd);
       lineStart += line.length + 1;
       return rendered + (line.endsWith('\r') ? '\r' : '');
-    }).join('\n');
+    });
+    return items ? renderedLines : renderedLines.join('\n');
   }
 
   return { toModel, logSafe: toModel, logSafeWindow, pemSpans, containsNormalisedSecret };

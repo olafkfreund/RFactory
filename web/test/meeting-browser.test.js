@@ -52,7 +52,9 @@ function fixture(dir, writer) {
   };
   const record = createRecord({ dir: path.join(dir, 'actions'), redactor });
   const meetings = createMeetings({ dir: path.join(dir, 'actions', 'meetings') });
-  if (writer) Object.assign(scope, { agreed_items_enabled: true, notes_enabled: true, writes_enabled: true });
+  if (writer) Object.assign(scope, {
+    agreed_items_enabled: true, agreed_card_details_enabled: true, notes_enabled: true, writes_enabled: true,
+  });
   const actions = writer && require('../actions.js').createActionManager({ writer, scope, roles, redactor, record, enabled: true,
     rebind: id => require('../reads.js').createReads({ scope }).bind(source, id) });
   const notes = createNotesManager({ actions, meetings, roles, redactor, record,
@@ -182,7 +184,7 @@ test('real browser uses the project meeting link, private question, and same-lin
     }
   });
 
-test('project page creates one agreed backlog card only after the separate Actions approval',
+test('project page previews agreed backlog card details and writes them once after Actions approval',
   { skip: !chrome, timeout: 30000 }, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-browser-'));
     const writes = [];
@@ -190,7 +192,7 @@ test('project page creates one agreed backlog card only after the separate Actio
       writes.push({ action, args });
       assert.ok(await checkBinding());
       assert.ok(check().ok);
-      return { outcome: 'done', card: { card_key: 'FCT-1' } };
+      return { outcome: 'done', card: { card_key: 'FCT-1', issue_ref: null, description: args.description } };
     } });
     t.after(async () => {
       f.server.closeAllConnections();
@@ -199,7 +201,7 @@ test('project page creates one agreed backlog card only after the separate Actio
     });
     await f.actions.recover();
     f.notes.startCall(1, { project: { id: projectId, name: 'Alpha', repositories: [{ id: 1, path: 'org/alpha' }] }, writable: true });
-    f.notes.note({ kind: 'action', text: 'Check logs' }, { generation: 1 });
+    f.notes.note({ kind: 'action', text: 'Check logs', owner: 'Ada' }, { generation: 1 });
     f.notes.endCall();
     f.server.listen(0, '127.0.0.1');
     await once(f.server, 'listening');
@@ -210,20 +212,30 @@ test('project page creates one agreed backlog card only after the separate Actio
     const approveNotes = page.locator('#notes').getByRole('button', { name: 'Approve', exact: true });
     await approveNotes.waitFor();
     const [set] = f.notes.list(owner, projectId).sets;
-    await f.notes.edit(set.id, set.notes[0].id, owner, { kind: 'action', text: 'Check  logs' }, projectId);
+    const description = `Owner: Ada\nFrom the standup notes of ${set.started_at.slice(0, 10)}.`;
+    await f.notes.edit(set.id, set.notes[0].id, owner, { kind: 'action', text: 'Check  logs', owner: 'Ada' }, projectId);
     const stale = page.waitForResponse(r => r.url().includes('/approve?'));
     await approveNotes.click();
     assert.equal((await stale).status(), 409);
     await page.reload();
     await approveNotes.click();
-    const propose = page.getByRole('button', { name: 'Propose backlog card' });
-    await propose.waitFor();
+    const notes = page.locator('#notes');
+    const propose = notes.getByRole('button', { name: 'Propose backlog card' });
+    const noteDescription = notes.locator('button:has-text("Propose backlog card") + pre');
+    await noteDescription.waitFor();
+    assert.equal(await noteDescription.textContent(), description);
+    await notes.getByText('Proposing keeps this text in the action record for 90 days.', { exact: true }).waitFor();
     assert.deepEqual(writes, []);
     await propose.click();
-    const approveCard = page.locator('#actions-pending').getByRole('button', { name: 'Approve' });
+    const pending = page.locator('#actions-pending');
+    const approveCard = pending.getByRole('button', { name: 'Approve' });
     await approveCard.waitFor();
+    await pending.getByText('Proposed description', { exact: true }).waitFor();
+    assert.equal(await pending.locator('pre').first().textContent(), description);
     assert.deepEqual(writes, []);
     await approveCard.click();
     await page.locator('#actions-history').getByText('done', { exact: true }).waitFor();
-    assert.deepEqual(writes, [{ action: 'create_card', args: { title: 'Check  logs', status: 'backlog', repository_id: 1 } }]);
+    assert.deepEqual(writes, [{
+      action: 'create_card', args: { title: 'Check  logs', status: 'backlog', repository_id: 1, description },
+    }]);
   });

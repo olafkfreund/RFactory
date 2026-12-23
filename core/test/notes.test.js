@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makeRedactor } = require('../src/redact.js');
 const { hashPayload } = require('../src/actions/allowlist.js');
-const { checkNote, sentence, headline, closeEvidence, toMarkdown, notesHash } = require('../src/notes.js');
+const { checkNote, sentence, headline, closeEvidence, toMarkdown, notesHash, agreedCardDescription } = require('../src/notes.js');
 
 const redactor = makeRedactor(['secret-value']);
 const context = { snapshotKeys: new Set(['FCT-1']), redactor };
@@ -149,4 +149,13 @@ test('toMarkdown exports Jira follow-ups with safe issue keys while keeping card
   assert.match(withJira, /## Cards created or closed from the notes\n- create\\_card FCT\\-1: done/);
   assert.match(withJira, /## Jira follow-ups from the notes\n- jira\\_create RFT\\-9: done\n- jira\\_transition RFT\\-10: done\n- jira\\_create: uncertain\n- jira\\_create: \\\[x\\\]\\\(http\\:\\\/\\\/e\\\) \\\[redacted\\\]/);
   assert.doesNotMatch(withJira, /secret-value|raw body|https:\/\/evil\.example/);
+});
+
+test('agreed card description preserves the owner and UTC start date and omits due', () => {
+  const startedAt = '2026-12-23T23:59:00.000Z';
+  const source = 'From the standup notes of 2026-12-23.';
+  const note = Object.freeze({ owner: 'Ada  Lovelace', due: 'Friday' });
+  assert.equal(agreedCardDescription(note, startedAt), 'Owner: Ada  Lovelace\n' + source);
+  for (const owner of [undefined, '  ', null, 5]) assert.equal(agreedCardDescription({ owner }, startedAt), source);
+  for (const bad of [null, undefined, 'bad-date', '2026-1-23']) assert.equal(agreedCardDescription(note, bad), null);
 });

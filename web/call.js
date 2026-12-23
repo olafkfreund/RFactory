@@ -997,7 +997,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       if (!c.stopping) stopCall(c, 'child exited');
     });
     child.stdin.on('error', (error) => logFor(c, `child stdin failed: ${error.message}`));
-    child.stderr.on('data', (data) => logFor(c, selected === 'audio' ? `child stderr: ${data.length} bytes` : data.toString()));
+    child.stderr.on('data', (data) => logFor(c, child.safeStderr || selected !== 'audio' ? data.toString() : `child stderr: ${data.length} bytes`));
     try {
       c.hearing = createHearing({ onCardCorrection: (slot) => {
         c.queue = c.queue.filter((item) => item.target?.slot !== slot);

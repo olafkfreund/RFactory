@@ -281,11 +281,17 @@ test('missing or mismatched description confirmations are uncertain after one se
 });
 
 test('description discovery must advertise the right tool and string type', async t => {
-  for (const list of [undefined, async () => { throw Error(); }, async () => ({ tools: [] }),
-    async () => ({ tools: [{ name: 'cfactory_create_card', inputSchema: { properties: { description: { type: 'string' } } } }] }),
-    async () => toolList('integer')]) {
+  const unsupported = 'description-unsupported';
+  for (const [list, reason] of [
+    [undefined], [async () => { throw Error(); }],
+    [async () => ({ tools: [] }), unsupported],
+    [async () => ({ tools: [{ name: 'cfactory_create_card', inputSchema: { properties: { description: { type: 'string' } } } }] }), unsupported],
+    [async () => toolList('integer'), unsupported],
+  ]) {
     const f = setup(t, reply(local), list);
-    assert.equal((await f.writer.apply('update_card', updateArgs, before)).outcome, 'failed');
+    const result = await f.writer.apply('update_card', updateArgs, before);
+    assert.equal(result.outcome, 'failed');
+    assert.equal(result.reason, reason);
     assert.deepEqual(f.calls, []);
   }
 });

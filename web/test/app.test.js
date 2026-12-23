@@ -1749,13 +1749,16 @@ test('Linear standalone page shows workflow names as text, source, issue freshne
   assert.match(p.byId.summary.textContent, /issue list/);
 });
 
-test('approved note proposes only the fixed operation and a separate action click approves its hash', async t => {
+test('approved note previews the exact card description and proposes only the fixed operation', async t => {
   const { doc, byId } = notesShim();
   for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
-  const note = { id: 'note', kind: 'action', text: 'Exact title' };
+  const note = { id: 'note', kind: 'action', text: 'Exact title', owner: '<b>Ada</b>' };
   const set = { id: 'set', state: 'approved', ended_at: '2026-12-12', notes: [note], proposals: [] };
-  const action = { id: 'action', state: 'pending', origin: 'approved_note', args: { title: note.text }, hash: 'decision',
-    repository_path: 'owner/board', effects: { text: 'Opens its GitHub issue.' } };
+  const description = 'Owner: <b>Ada</b>\nFrom the standup notes of 2026-12-12.';
+  const retention = 'Proposing keeps this text in the action record for 90 days.';
+  const action = { id: 'action', action: 'create_card', state: 'pending', origin: 'approved_note',
+    args: { title: note.text, status: 'backlog', description }, hash: 'decision',
+    repository_path: 'owner/board', effects: { text: 'The description is on the card only.' } };
   let canApprove = true, pending = [];
   const posts = [];
   t.mock.method(global, 'fetch', async (url, opts) => {
@@ -1766,23 +1769,45 @@ test('approved note proposes only the fixed operation and a separate action clic
     return { ok: true, json: async () => url === '/api/actions' ? { can_approve: true, pending, history: [] } :
       { can_approve: canApprove, sets: [set] } };
   });
-  const button = () => byId['notes-list'].all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  const notes = byId['notes-list'];
+  const button = () => notes.all().find(n => n.tag === 'button' && n.textContent === 'Propose backlog card');
+  const assertNoDescription = () => {
+    assert.ok(!notes.textContent.includes(description));
+    assert.ok(!notes.textContent.includes(retention));
+  };
   await loadNotes(doc);
   assert.equal(button(), undefined);
   note.can_propose_agreed_card = true;
+  await loadNotes(doc);
+  assert.ok(button());
+  assertNoDescription();
+  note.agreed_card_description = description;
   canApprove = false;
   await loadNotes(doc);
   assert.equal(button(), undefined);
+  assertNoDescription();
   canApprove = true;
   set.state = 'open';
   await loadNotes(doc);
   assert.equal(button(), undefined);
   set.state = 'approved';
   await loadNotes(doc);
+  const row = notes.all().find(n => n.children.includes(button()));
+  const descriptionBlock = row.children[row.children.indexOf(button()) + 1];
+  assert.equal(descriptionBlock?.tag, 'pre');
+  assert.equal(descriptionBlock.textContent, description);
+  assert.equal(row.children[row.children.indexOf(descriptionBlock) + 1]?.textContent, retention);
+  assert.equal(notes.querySelector('b'), null);
   await button().listeners.click();
   assert.deepEqual(posts, [['/api/notes/set/note/propose', { what: 'agreed_card' }]]);
   const preview = byId['actions-pending'];
-  for (const value of ['Exact title', 'owner/board', 'Opens its GitHub issue.']) assert.ok(preview.textContent.includes(value));
+  for (const value of [note.text, action.repository_path, action.effects.text, '90 days']) assert.ok(preview.textContent.includes(value));
+  const previewNodes = preview.all();
+  const label = previewNodes.findIndex(n => n.textContent === 'Proposed description');
+  assert.ok(label >= 0);
+  assert.equal(previewNodes[label + 1].tag, 'pre');
+  assert.equal(previewNodes[label + 1].textContent, description);
+  assert.equal(preview.querySelector('b'), null);
   await preview.all().find(n => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
   assert.deepEqual(posts[1], ['/api/actions/action/approve', { hash: 'decision' }]);
   assert.equal(preview.textContent, 'None');

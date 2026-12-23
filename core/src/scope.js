@@ -231,6 +231,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (env.RFACTORY_AGREED_ITEMS !== 'on' || scope.source?.kind !== 'cfactory' || !scope.projects ||
         !scope.notes_enabled || !scope.writes_enabled) throw new Error('agreed-items-enabled');
   } else if (env.RFACTORY_AGREED_ITEMS && env.RFACTORY_AGREED_ITEMS !== 'off') throw new Error('agreed-items-enabled-env');
+  if (Object.hasOwn(scope, 'agreed_card_details_enabled') &&
+      (typeof scope.agreed_card_details_enabled !== 'boolean' ||
+        (scope.agreed_card_details_enabled === true && scope.agreed_items_enabled !== true))) throw new Error('agreed-card-details-enabled');
   if (Object.hasOwn(scope, 'lookups_enabled') && typeof scope.lookups_enabled !== 'boolean') throw new Error('lookups-enabled');
   if (Object.hasOwn(scope, 'test_watch_enabled') && typeof scope.test_watch_enabled !== 'boolean') throw new Error('test-watch-enabled');
   if (scope.test_watch_enabled && (scope.source?.kind !== 'cfactory' || !scope.projects)) throw new Error('test-watch-enabled');

@@ -55,6 +55,7 @@ const investigation = fields('id state reason stale repo sha request approval_te
   test_sentences: list(string),
   report: fields('', { findings: string, refs: list(fields('file line')) }),
 });
+const meeting = fields('id state started_at ended_at');
 
 const events = {
   state: fields('state code'),
@@ -121,7 +122,7 @@ async function stream(response, emit, checkExpiry) {
   throw failure(1, 'Call event stream closed unexpectedly.');
 }
 
-const refusalReasons = new Set(['bad-link', 'bad-request', 'busy', 'invalid-listen', 'not-found',
+const refusalReasons = new Set(['bad-link', 'bad-request', 'busy', 'invalid-listen', 'meeting-unavailable', 'not-found',
   'project-unknown', 'stale-generation', 'starting', 'stt-not-configured']);
 
 function createClient(target, session) {
@@ -258,6 +259,11 @@ function createClient(target, session) {
       case 'shares':
       case 'investigations':
         return request('api/' + command, { query });
+      case 'meetings': {
+        const { meetings } = await request('api/meetings', { query });
+        if (!Array.isArray(meetings)) throw failure(1, 'Invalid server response.');
+        return { meetings: list(meeting)(meetings) };
+      }
       case 'join':
         if ((await request('api/call', { method: 'POST', expected: 202, body: { link: arg, listen, project_id: id } })).ok !== true) {
           throw failure(1, 'Invalid call acceptance response.');
