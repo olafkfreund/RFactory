@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 139
 intent: intent/2026-12-23-139-sticky-log-masks.md
 ---
