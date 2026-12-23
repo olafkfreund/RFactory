@@ -61,7 +61,9 @@ function manifest(n, mode) {
     turns(n, mode, [id]).filter(turn => turn.wav !== turn.id))];
 }
 
-function speechPause(event) {
+// #173: audio drops what overlaps the bot's own playback (bot/run.js echo cut), so audio waits out a slower speaking rate
+function speechPause(event, mode = 'platform') {
+  if (mode === 'audio') return event.type === 'notes' ? 12 : Math.min(90, 8 + Math.ceil((event.text ?? '').length / 8));
   return event.type === 'notes' ? 8 : Math.min(60, 3 + Math.ceil((event.text ?? '').length / 12));
 }
 
@@ -71,11 +73,14 @@ const COMMON = new Set(['which', 'what', 'those', 'this', 'that', 'have', 'many'
   'factory', 'card', 'cards']);
 const content = text => new Set(normalize(text).split(' ').filter(word => word.length >= 4 && !COMMON.has(word)));
 // a script word also counts when the transcript splits it ("back log") or cuts its ending ("block" for "blocked")
-const sharesContent = (heard, script) => {
+const sharedWords = (heard, script) => {
   const words = [...content(heard)];
   const joined = normalize(heard).replaceAll(' ', '');
-  return [...content(script)].some(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said)));
+  return [...content(script)].filter(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said))).length;
 };
+const sharesContent = (heard, script) => sharedWords(heard, script) > 0;
+// #173: an audio note keeps two of "update", "runbook", "friday": one generic word (the guests' "update") is no signal
+const noteHeard = (heard, script) => sharedWords(heard, script.split(':').pop()) >= 2;
 const time = value => new Date(value).getTime();
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
@@ -91,7 +96,7 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   const timeout = (seconds, reason) => time(now) >= time(askedAt) + seconds * 1000 ? failed(reason) : pending;
   const inTime = (event, seconds) => time(event.received_at) <= time(askedAt) + seconds * 1000;
   const settle = event => {
-    const pause = speechPause(event);
+    const pause = speechPause(event, mode);
     if (time(now) >= time(event.received_at) + pause * 1000) return done(pause);
     return readerAlive ? pending : failed('event reader exited');
   };
@@ -121,7 +126,8 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
       for (const event of after) {
         if (event.type !== 'notes' || !inTime(event, waits.turn)) continue;
         const note = event.set?.notes?.find(item => item.id && !notesBefore.includes(item.id) &&
-          item.kind === 'action' && /\brunbook\b/i.test(item.text));
+          // #173: audio writes "runbook" as "Remba"; there the note needs a content word of its script
+          item.kind === 'action' && (mode === 'audio' ? noteHeard(item.text, turn.text) : /\brunbook\b/i.test(item.text)));
         if (note) {
           result.note = note;
           return finish(settle(event));
