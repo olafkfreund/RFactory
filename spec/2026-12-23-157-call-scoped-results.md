@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 157
 intent: intent/2026-12-23-157-call-scoped-results.md
 ---
