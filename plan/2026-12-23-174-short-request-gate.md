@@ -153,3 +153,7 @@ Revert the commit. Then re-import the images from the previous main and restore 
 - claude-diff r2 F2 a held request the join cannot take (over 25 s) is dropped, not sent => fixed (deviation 3)
 - claude-diff r2 F3 the plan says CoreGate overriding only _close; the code keeps the name SpeechGate and also overrides push => fixed (deviation 4 records it)
 - claude-diff r2 F4 a held request is released only on the next frame or detach => rejected: the Meet tap streams continuous PCM, and detach releases it; already a plan trap
+- claude-diff r3: 3 findings
+- claude-diff r3 F1 a rejected stretch held open over about 2 s and merged into a held request loses its uncovered start to zeros => rejected: only that low-ratio stretch is affected, the request itself is kept; noise has no words to lose
+- claude-diff r3 F2 on the past-25 s release the next record can overlap the held request's trailing silence by up to 280 ms => rejected: silence only, no speech duplicated
+- claude-diff r3 F3 a second 'attached' for a live stream drops a held request => rejected: pre-existing for the short-join record; no provider is known to reuse a live stream hint
