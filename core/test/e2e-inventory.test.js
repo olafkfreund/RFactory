@@ -37,6 +37,19 @@ function fixture() {
 }
 const set = (record, id) => record.sets.find((row) => row.key === path(id).toLowerCase());
 const release = (kind, id = 10) => ({ kind, repository_id: id, by: 'owner', link: comment });
+const p5Path = (id) => `olafkfreund/e2e-20261127-P5-${id}`;
+const goneLine = (id) => ({ repository_id: id, by: 'owner', link: comment });
+
+function goneFixture(...ids) {
+  const f = fixture();
+  for (const id of ids) {
+    f.cfactory.repositories.push({ ...f.cfactory.repositories[2], id, project: p5Path(id), aifactory_project_id: `p${id}` });
+    f.cfactory.projects.push(project(id));
+    f.cfactory.cards.push({ ...f.cfactory.cards[0], card_key: `E2E-${id}`, repository_id: id });
+  }
+  f.holds.gone = ids.map(goneLine);
+  return f;
+}
 
 test('base record has three remove sets, exact actions and kept items', () => {
   const record = build(fixture());
@@ -278,6 +291,142 @@ test('compareAfter checks removals, archives, holds and kept facts', () => {
   }
 });
 
+test('missing kept P5 repository without a gone acknowledgement is ambiguous', () => {
+  const f = goneFixture(40, 41);
+  delete f.holds.gone;
+  assert.throws(() => build(f), { message: 'inventory-ambiguous' });
+  f.holds.gone = [goneLine(40)];
+  assert.throws(() => build(f), { message: 'inventory-ambiguous' });
+});
+
+test('gone rejects malformed lists and lines', () => {
+  const { repository_id, by, link } = goneLine(40);
+  const cases = {
+    'not an array': null,
+    'present but undefined': undefined,
+    'line is null': [null],
+    'line is an array': [[repository_id, by, link]],
+    'missing id': [{ by, link }],
+    'missing by': [{ repository_id, link }],
+    'missing link': [{ repository_id, by }],
+    'zero id': [{ repository_id: 0, by, link }],
+    'negative id': [{ repository_id: -1, by, link }],
+    'fractional id': [{ repository_id: 40.5, by, link }],
+    'unsafe id': [{ repository_id: Number.MAX_SAFE_INTEGER + 1, by, link }],
+    'string id': [{ repository_id: '40', by, link }],
+    'blank by': [{ repository_id, by: ' \t', link }],
+    'non-string by': [{ repository_id, by: 1, link }],
+    'array link': [{ repository_id, by, link: [link] }],
+    'wrong link': [{ repository_id, by, link: 'https://example.com/' }],
+    'extra key': [{ repository_id, by, link, github: p5Path(40) }],
+  };
+  for (const [name, gone] of Object.entries(cases)) {
+    const f = goneFixture(40);
+    f.holds.gone = gone;
+    if (gone?.[0]?.repository_id !== undefined) f.cfactory.repositories.at(-1).id = gone[0].repository_id;
+    assert.throws(() => build(f), { message: 'invalid-holds' }, name);
+  }
+});
+
+test('gone requires exactly one eligible missing kept entry', () => {
+  const scopedId = '038da286-52bd-4603-aa97-2ab3a0fd2471';
+  const cases = {
+    'id 1': (f) => {
+      f.cfactory.default_repository_id = 2;
+      Object.assign(f.cfactory.repositories[0], { project: p5Path(1), aifactory_project_id: 'p40' });
+      f.holds.gone.push(goneLine(1));
+    },
+    'id 2': (f) => {
+      Object.assign(f.cfactory.repositories[1], { project: p5Path(2), aifactory_project_id: 'p40' });
+      f.holds.gone.push(goneLine(2));
+    },
+    'default id': (f) => { f.cfactory.default_repository_id = 40; },
+    'P1 set': (f) => {
+      f.github.repos.shift();
+      f.github.known = f.github.known.filter((name) => name !== path(10));
+      f.holds.gone.push(goneLine(10));
+    },
+    'non-P5 kept entry': (f, entry) => { entry.project = 'olafkfreund/e2e-20261127-P6-40'; },
+    'wrong owner': (f, entry) => { entry.project = 'freundcloud/e2e-20261127-P5-40'; },
+    'unknown id': (f) => { f.holds.gone.push(goneLine(99)); },
+    'duplicate line': (f) => { f.holds.gone.push(goneLine(40)); },
+    'duplicate entry id': (f, entry) => { f.cfactory.repositories.push({ ...entry, project: p5Path(41) }); },
+    'protected kept project': (f, entry) => { entry.aifactory_project_id = keptId; },
+    'cluster scope by UUID': (f, entry) => {
+      entry.aifactory_project_id = scopedId;
+      f.cfactory.projects.find((p) => p.id === 'p40').id = scopedId;
+      f.scopes.cluster.push(scopedId);
+    },
+    'p620 scope by repo id': (f, entry) => {
+      entry.aifactory_project_id = null;
+      f.cfactory.projects.find((p) => p.id === 'p40').id = 'repo:40';
+      f.scopes.p620.push('repo:40');
+    },
+    'project shared with P1': (f, entry) => {
+      entry.aifactory_project_id = 'p10';
+      f.cfactory.projects.find((p) => p.id === 'p10').repository_ids.push(40);
+    },
+    'repository exists': (f, entry) => { f.github.known.push(entry.project.toUpperCase()); },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const f = goneFixture(40);
+    change(f, f.cfactory.repositories.at(-1));
+    assert.throws(() => build(f), { message: 'invalid-holds' }, name);
+  }
+});
+
+test('gone resolves fresh kept entries during after-check while older lists resolve approved sets', () => {
+  const f = goneFixture(40);
+  f.holds.holds.push({ github: path(10), reason: 'campaign' });
+  f.holds.releases.push(release('named'));
+  f.holds.archive.push({ repository_id: 10, by: 'owner', link: comment });
+  const approved = build(f);
+  const fresh = { ...clone(f), approved };
+  fresh.cfactory.repositories = fresh.cfactory.repositories.filter((r) => r.id !== 10);
+  fresh.cfactory.projects = fresh.cfactory.projects.filter((p) => p.id !== 'p10');
+  fresh.cfactory.cards = fresh.cfactory.cards.filter((c) => c.repository_id !== 10);
+  fresh.github.repos.shift();
+  fresh.github.known = fresh.github.known.filter((name) => name !== path(10));
+  const record = build(fresh);
+  assert.equal(set(record, 10), undefined);
+  assert.deepEqual(record.holds, approved.holds);
+
+  const vanished = clone(fresh);
+  vanished.cfactory.repositories.pop();
+  vanished.cfactory.projects.pop();
+  vanished.cfactory.cards.pop();
+  assert.throws(() => build(vanished), { message: 'invalid-holds' });
+  fresh.github.known.push(p5Path(40));
+  assert.throws(() => build(fresh), { message: 'invalid-holds' });
+});
+
+test('legacy record without gone keeps its hash', () => {
+  const f = fixture();
+  const legacy = build(f);
+  assert.equal(Object.hasOwn(legacy.holds, 'gone'), false);
+  assert.equal(legacy.hash, '60e8970568203301c0121d013771bfe80c9ba83621f55233b193698e54e5c1be');
+  f.holds.gone = [];
+  assert.deepEqual(build(f).holds.gone, []);
+});
+
+test('compare and compareAfter detect a changed gone line', () => {
+  const f = goneFixture(40);
+  f.holds.holds = [10, 11, 12].map((id) => ({ repository_id: id, reason: 'campaign' }));
+  const approved = build(f);
+  assert.deepEqual(compareAfter(approved, build(f)), []);
+  f.holds.gone[0].by = 'another owner';
+  const fresh = build(f);
+  assert.notEqual(fresh.hash, approved.hash);
+  assert.deepEqual(compare(approved, fresh), ['changed holds.gone.0.by: "owner" -> "another owner"']);
+  assert.deepEqual(compareAfter(approved, fresh), ['changed holds.gone']);
+});
+
+test('a gone acknowledgement does not excuse a stale hold by GitHub name', () => {
+  const f = goneFixture(40);
+  f.holds.holds.push({ github: path(99), reason: 'campaign' });
+  assert.throws(() => build(f), { message: 'invalid-holds' });
+});
+
 // ---- step 3: readers and the command line, with fakes only ----
 
 const KEY = 'cfk_A1b2C3d4E5f6G7h8I9j0';
@@ -361,6 +510,29 @@ async function go(t, args, { f = world(), over, throws } = {}) {
   return { code, lines, gh, src };
 }
 const base = (t) => ['--holds', t.file('holds.json'), '--factories', t.file('factories.json'), '--out', t.file('list.json')];
+
+test('main: gone keeps entries, projects and cards and shows sorted acknowledgements', async (testContext) => {
+  const f = goneFixture(40, 9);
+  f.cfactory.repositories.at(-1).aifactory_project_id = null;
+  f.cfactory.projects.at(-1).id = 'repo:9';
+  f.holds.gone[0].by = 'owner`|\n';
+  const t = setup(f);
+  testContext.after(() => fs.rmSync(t.dir, { recursive: true, force: true }));
+  const r = await go(t, base(t), { f });
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  const record = JSON.parse(fs.readFileSync(t.file('list.json'), 'utf8'));
+  assert.deepEqual(record.sets.map((s) => s.key), [10, 11, 12].map((id) => path(id).toLowerCase()));
+  assert.deepEqual(record.kept.entries.map((e) => e.id), [1, 2, 9, 40]);
+  assert.deepEqual(record.kept.projects.map((p) => p.id), [keptId, 'p40', 'repo:9']);
+  assert.deepEqual(record.kept.cards, ['E2E-40', 'E2E-9']);
+  assert.deepEqual(record.kept.github.filter((g) => !g.exists), [40, 9].map((id) => ({ full_name: p5Path(id), exists: false })));
+  assert.deepEqual(record.holds.gone, [f.holds.gone[1], f.holds.gone[0]]);
+  const releases = r.lines[0].split('## Releases and archive lines\n\n')[1].split('\n\n## Holds')[0];
+  assert.deepEqual(releases.split('\n'), [
+    `- \`gone\` \`9 ${p5Path(9)}\` by \`owner\` \`${comment}\``,
+    `- \`gone\` \`40 ${p5Path(40)}\` by \`owner???\` \`${comment}\``,
+  ]);
+});
 
 test('main: every gh call is a fixed GET and the source sees start, inventory, close', async () => {
   const t = setup();

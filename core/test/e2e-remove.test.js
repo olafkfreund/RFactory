@@ -191,6 +191,20 @@ function makeWorld({ cardsFor = [10, 11, 12] } = {}) {
   };
 }
 
+const goneP5 = 'olafkfreund/e2e-20261212-P5-40';
+
+function makeGoneWorld() {
+  const world = makeWorld();
+  world.github = world.github.filter((repo) => repo.full_name !== repoPath(10));
+  world.cfactory.cards.push({ ...world.cfactory.cards[0], card_key: 'E2E-10-extra' });
+  world.cfactory.repositories.push({ id: 40, connection_id: 1, project: goneP5, aifactory_project_id: 'p40', updated_at: 'now' });
+  world.cfactory.projects.push({ id: 'p40', name: 'Project 40', slug: 'p40', repository_ids: [40] });
+  world.holds.holds.push({ repository_id: 11, reason: 'campaign' });
+  world.holds.releases.push({ repository_id: 10, kind: 'unpaired', by: 'owner', link: COMMENT });
+  world.holds.gone = [{ repository_id: 40, by: 'owner', link: COMMENT }];
+  return world;
+}
+
 function makeHarness(world, {
   readLogin = 'olafkfreund',
   writeLogin = 'olafkfreund',
@@ -368,6 +382,63 @@ async function runCli(argv, env, harness, extra = {}) {
   });
   return { code, lines };
 }
+
+test('buildRemovalPlan orders only CFactory steps when the P1 GitHub repository is gone', async (context) => {
+  const t = await setupCli(makeGoneWorld());
+  context.after(() => fs.rmSync(t.dir, { recursive: true, force: true }));
+  const setKey = repoPath(10).toLowerCase();
+  assert.equal(t.approved.sets.find((set) => set.key === setKey).github, null);
+  assert.deepEqual(buildRemovalPlan(t.approved), {
+    targetKeys: [setKey],
+    steps: [
+      { kind: 'cfactory_delete_card', setKey, cardKey: 'E2E-10' },
+      { kind: 'cfactory_delete_card', setKey, cardKey: 'E2E-10-extra' },
+      { kind: 'cfactory_delete_git_repository', setKey, repositoryId: 10 },
+    ],
+    manual: [{ kind: 'manual_aifactory_unregister', setKey, projectId: 'p10' }],
+  });
+});
+
+for (const phase of ['all', 'cfactory']) {
+  test(`CLI --apply --phase ${phase} passes after-check with a gone acknowledgement and only CFactory deletes`, async (context) => {
+    const world = makeGoneWorld();
+    const t = await setupCli(world);
+    context.after(() => fs.rmSync(t.dir, { recursive: true, force: true }));
+    assert.deepEqual(t.approved.kept.github.filter((repo) => !repo.exists), [{ full_name: goneP5, exists: false }]);
+    assert.deepEqual(t.approved.holds.gone, world.holds.gone);
+    const h = makeHarness(world);
+    const r = await runCli([
+      '--list', t.listFile, '--approve-hash', t.approved.hash,
+      '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply', '--phase', phase,
+    ], t.env, h);
+    assert.equal(r.code, 0, r.lines.join('\n'));
+    assert.equal(r.lines.at(-1), '[after-check] ok');
+    assert.deepEqual(h.writeCalls.map(({ name, args }) => [name, args]), [
+      ['cfactory_delete_card', { card_key: 'E2E-10' }],
+      ['cfactory_delete_card', { card_key: 'E2E-10-extra' }],
+      ['cfactory_delete_git_repository', { repository_id: 10 }],
+    ]);
+    assert.ok(h.ghCalls.length > 0);
+    assert.ok(h.ghCalls.every(({ args }) => args[0] === 'api' && args[1] === '--method' && args[2] === 'GET'));
+  });
+}
+
+test('CLI --apply reports gone acknowledgement drift before any delete', async (context) => {
+  const world = makeGoneWorld();
+  const t = await setupCli(world);
+  context.after(() => fs.rmSync(t.dir, { recursive: true, force: true }));
+  world.holds.gone[0].by = 'another owner';
+  t.put('holds.json', world.holds);
+  const h = makeHarness(world);
+  const r = await runCli([
+    '--list', t.listFile, '--approve-hash', t.approved.hash,
+    '--holds', t.holdsFile, '--factories', t.factoriesFile, '--apply', '--phase', 'all',
+  ], t.env, h);
+  assert.equal(r.code, 1, r.lines.join('\n'));
+  assert.deepEqual(r.lines, ['changed holds.gone.0.by: "owner" -> "another owner"']);
+  assert.deepEqual(h.writeCalls, []);
+  assert.ok(h.ghCalls.every(({ args }) => args[0] === 'api' && args[1] === '--method' && args[2] === 'GET'));
+});
 
 test('CLI: invalid, duplicate, or missing flags return 2 with usage and make zero external calls', async () => {
   const t = await setupCli();
