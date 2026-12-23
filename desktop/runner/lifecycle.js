@@ -29,13 +29,15 @@ function createLifecycle(config, deps) {
     catch (error) { state.blocked = true; state.alert = `cleanup of ${id} failed: ${error.message}`; return false; }
   }
 
-  function destroy(id, reason = 'requested') {
+  function destroy(id, reason = 'requested', boot = null) {
     const vm = vms.get(id);
     if (!vm) return Promise.resolve({ ok: true, already: true });
     if (vm.destroying) return vm.destroying; // idempotent
     // one line per destroy, so why a desktop ended is on record (k14: an egress-quota end was known only by elimination)
     timing(vm, reason === 'boot-failed' ? 'boot-failed' : 'stopped');
-    (deps.log || console.log)(`runner: destroy ${id} reason=${reason}`);
+    // #174: a fixed step word and an HTTP code only; error text can carry the guard's caught exception message
+    const why = boot ? ` step=${boot.step}${boot.status ? ` status=${boot.status}` : ''}` : '';
+    (deps.log || console.log)(`runner: destroy ${id} reason=${reason}${why}`);
     vm.destroying = (async () => {
       owners.delete(vm.sock);
       if (vm.agent) vm.agent.destroy();
@@ -292,6 +294,7 @@ function createLifecycle(config, deps) {
         volumes: [{ name: 'root', containerDisk: { image: k.diskImage, imagePullPolicy: 'Never' } }, ...(profile ? [profile.volume] : [])] } };
     // a destroy that lands while boot awaits removes the map entry; boot must then delete what it created and stop
     const live = async () => { if (vms.get(vm.id) !== vm || vm.destroying) { await deps.k8s.deleteVmi(vmiName); throw new Error('destroyed during boot'); } };
+    vm.bootStep = 'create';
     timing(vm, 'vmi-requested');
     await deps.k8s.createVmi(vmi);
     vm.vmiCreated = true;
@@ -300,6 +303,7 @@ function createLifecycle(config, deps) {
     const created = await deps.k8s.getVmi(vmiName);
     if (!created?.metadata?.uid) throw new Error('VMI has no UID');
     let pod;
+    vm.bootStep = 'pod';
     for (let attempt = 0; attempt < 45; attempt++) {
       const matches = await deps.k8s.listPods(`kubevirt.io/created-by=${created.metadata.uid}`);
       pod = matches.find(item => item.metadata?.uid && item.status?.podIP && item.status?.hostIP && item.metadata?.labels?.['rfactory.io/role'] === 'desktop');
@@ -308,6 +312,7 @@ function createLifecycle(config, deps) {
     }
     if (!pod) throw new Error('launcher pod did not become ready');
     vm.podUID = pod.metadata.uid; vm.podIP = pod.status.podIP; vm.hostIP = pod.status.hostIP; vm.sock = vm.podUID;
+    vm.bootStep = 'policy';
     const scopedEntry = scoped(vm.scope);
     const generated = buildPolicy({ vmiName, vmiUID: created.metadata.uid, podUID: vm.podUID, podIP: vm.podIP,
       scope: vm.scope, platform, runnerIP: k.runnerIP, runnerSelector: { 'app.kubernetes.io/name': 'rfactory-runner' },
@@ -322,6 +327,7 @@ function createLifecycle(config, deps) {
     await deps.k8s.createConfigMap(generated.guardEntry);
     await live();
     if (vm.call_id) owners.set(vm.sock, { call_id: vm.call_id, scope: vm.scope, desktop_id: vm.id });
+    vm.bootStep = 'guard';
     for (let attempt = 0; attempt < 45; attempt++) {
       const status = await deps.guard(vm, 'ready');
       if (status?.ready) break;
@@ -329,6 +335,7 @@ function createLifecycle(config, deps) {
       await clock.sleep(1000);
     }
     // the launcher pod (and so the guard) is ready before KubeVirt has started and paused the domain: unpause answers 409 until then
+    vm.bootStep = 'paused';
     for (let attempt = 0; ; attempt++) {
       const current = await deps.k8s.getVmi(vmiName);
       if (current?.metadata?.uid !== created.metadata.uid) throw new Error('VMI was replaced');
@@ -337,6 +344,7 @@ function createLifecycle(config, deps) {
       await clock.sleep(1000);
     }
     await live();
+    vm.bootStep = 'unpause';
     await deps.k8s.unpauseVmi(vmiName);
     timing(vm, 'vm-unpaused');
   }
@@ -353,7 +361,7 @@ function createLifecycle(config, deps) {
     vms.set(id, vm);
     timing(vm, 'vm-reserved');
     try { await boot(vm, platform); } catch (error) {
-      await destroy(id, 'boot-failed');
+      await destroy(id, 'boot-failed', { step: vm.bootStep || 'start', status: /: ([1-5]\d\d)$/.exec(error.message)?.[1] });
       if (/exceeded quota|: 403$/.test(error.message) && !vm.vmiCreated) return { error: 'capacity', message: 'no desktop slot is free' };
       return { error: 'boot-failed', message: error.message };
     }
