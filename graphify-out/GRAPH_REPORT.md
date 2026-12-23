@@ -1,7 +1,7 @@
 # Graph Report - 165-w9  (2026-12-23)
 
 ## Corpus Check
-- 590 files · ~1,010,751 words
+- 590 files · ~1,010,980 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0315f647`
+- Built from commit: `a6b5c0f2`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -487,16 +487,16 @@
 10. `run()` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `4. RFactory: a call is bound to one project (`web/server.js`, `web/call.js`)` --references--> `createCallManager()`  [INFERRED]
-  spec/2026-11-26-52-project-aware-calls.md → web/call.js
-- `Captions vs own transcription` --references--> `speak()`  [INFERRED]
-  docs/hearing.md → web/call.js
-- `Design` --references--> `queueSpeech()`  [INFERRED]
-  spec/2026-12-12-113-test-watch.md → web/call.js
-- `D3. Call routing` --references--> `requestAction()`  [INFERRED]
-  spec/2026-12-23-28-stage-stop.md → web/call.js
-- `Steps` --references--> `addressed()`  [INFERRED]
-  plan/2026-12-08-99-meeting-workspace.md → web/call.js
+- `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
+  plan/2026-11-17-3-agent-workspace.md → web/actions.js
+- `Steps` --references--> `refuseElevation()`  [INFERRED]
+  plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Design` --references--> `checkElevation()`  [INFERRED]
+  spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Scope and access` --references--> `composeStandalone()`  [INFERRED]
+  spec/2026-12-12-2-local-git.md → web/server.js
+- `Plan decisions (new here; the owner approves them with this plan)` --references--> `createApp()`  [INFERRED]
+  plan/2026-11-27-27-mcp-server.md → web/server.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2212,7 +2212,7 @@ Cohesion: 0.29
 Nodes (7): Brain call, CLI, Design, Documentation, Page, Switch, Web
 
 ## Knowledge Gaps
-- **36 isolated node(s):** `WEB_MAX`, `guests`, `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY` (+31 more)
+- **36 isolated node(s):** `BEATS`, `PODUID`, `RUNNER_URL`, `VERIFY_CA`, `VERIFY_CERT` (+31 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 3744 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **34 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -2220,8 +2220,8 @@ Nodes (7): Brain call, CLI, Design, Documentation, Page, Switch, Web
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `rfb.js`, `browser.js`?**
-  _High betweenness centrality (0.076) - this node is a cross-community bridge._
-- **What connects `WEB_MAX`, `guests`, `VERIFY_PROBE_IMAGE` to the rest of the system?**
+  _High betweenness centrality (0.069) - this node is a cross-community bridge._
+- **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _36 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
@@ -2229,7 +2229,7 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.040) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08602150537634409 - nodes in this community are weakly interconnected._
-- **Why does `loadScope()` connect `loadScope` to `makeRedactor`, `linear.js`, `server.js`, `openai-responses.test.js`, `destination.js`, `lookups.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `rfactory-standup.js`, `Plan: `e2e-*` cleanup, first slice: the read-only inventory script`, `Plan: Phase 1a, a text standup in the web UI`, `Intent: Require elevation for card edits that can start a build`, `Design`, `meeting-browser.test.js`, `ref_node_fs`, `Plan: Release the speech queue when a lookup cue is cancelled`, `effects.js`, `gemini.test.js`, `Plan: Phase 3, act on the Factories from the call`, `Design`, `web/call.js`, `Design`, `gateway.test.js`, `How the bot hears`, `createApp`, `Design`, `refuseKeyEnv`?**
-  _High betweenness centrality (0.032) - this node is a cross-community bridge._
+- **Why does `portraits` connect `portraits` to `avatar-renderer.test.js`, `spike hello-call.test.js`, `web/call.js`, `avatar-state.test.js`, `loadScope`?**
+  _High betweenness centrality (0.021) - this node is a cross-community bridge._
 - **Should `test/call.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.06628787878787878 - nodes in this community are weakly interconnected._
