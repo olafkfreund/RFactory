@@ -13,14 +13,26 @@ async function run(config) {
   }
   process.stderr.write('fake-stderr\n');
   if (config.stderrToken) process.stderr.write(`${process.env.GITHUB_PERSONAL_ACCESS_TOKEN}\n`);
-  if (config.hang === 'handshake') return new Promise(() => { setInterval(() => {}, 1000); });
+  function markHang() {
+    if (config.hangFile) require('node:fs').writeFileSync(config.hangFile, '');
+  }
+  if (config.hang === 'handshake') {
+    markHang();
+    return new Promise(() => { setInterval(() => {}, 1000); });
+  }
   const server = new Server({ name: 'fake', version: '0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    if (config.hang === 'listTools') return new Promise(() => {});
+    if (config.hang === 'listTools') {
+      markHang();
+      return new Promise(() => {});
+    }
     return { tools: config.tools };
   });
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    if (config.hang === req.params.name) return new Promise(() => {});
+    if (config.hang === req.params.name) {
+      markHang();
+      return new Promise(() => {});
+    }
     const a = req.params.arguments || {};
     const e = config.results[req.params.name + (a.method ? `:${a.method}` : '')];
     if (e === undefined) return { isError: true, content: [{ type: 'text', text: 'no canned result' }] };
