@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 154
 intent: intent/2026-12-23-154-stop-confirmation.md
 ---
