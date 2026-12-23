@@ -101,6 +101,15 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test desktop/verify/standup.test.js` → tests 39, pass 39, fail 0 (classifier cases for 200, 404 meeting-unavailable, other statuses, empty and malformed bodies)
+- 1 red: `node --test desktop/verify/standup.test.js` against the pre-change standup.js → pass 37, fail 2
+- 2: `bash -n desktop/verify/standup.sh` → ok; stubbed probe_meetings with web 200 / 404 meeting-unavailable / transport failure → access true / false / "unknown"
+- 3: `node --test desktop/verify/standup.test.js` → hint on access false with no notes event; no hint on a visible nonmatching note, access true, access unknown, or an old run log
+- 4: `grep -n "meeting member" docs/multi-participant-test.md` → line 129
+- O1: `node --test desktop/verify/standup.test.js` → 'a refused meeting list with no notes event adds the access hint and still fails' passes
+- O2: `node --test desktop/verify/standup.test.js desktop/verify/verify.test.js` → tests 116, pass 116, fail 0
+- O3: `grep -n "meeting member" docs/multi-participant-test.md` → line 129
+
 ## Review triage
 
 - codex-plan r1: 3 findings

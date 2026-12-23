@@ -187,6 +187,16 @@ require_idle() {
   fi
 }
 require_idle
+# #169: a meeting's notes are hidden from an observer who is not a meeting member; record whether it is one
+probe_meetings() {
+  local file="$work/meetings.json" access
+  WEB_STATUS=
+  approver GET "/api/meetings?project=$project" >"$file" 2>/dev/null || true
+  access=$(node "$verify/standup.js" access "${WEB_STATUS:-}" "$(head -c 65536 "$file")" 2>/dev/null) || access=unknown
+  [[ $access == true || $access == false ]] || access='"unknown"'
+  printf '{"rec":"meetings","access":%s}\n' "$access" >>"$run"
+}
+probe_meetings
 starting=true
 body=$(jq -nc --arg l "$VERIFY_MEET_LINK" --arg m "$mode" --arg p "$VERIFY_PROJECT_ID" '{link:$l,listen:$m,project_id:$p}')
 if ! response=$(approver POST /api/call "$body") || ! jq -es 'length == 1 and .[0].ok == true' <<<"$response" >/dev/null; then
