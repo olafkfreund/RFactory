@@ -869,6 +869,50 @@ test('Confluence status denies a set whose notes journal row was pruned, keeps a
   assert.equal(notes.allowedOnLegacyRoute('pruned',projectId,OWNER),false);
 });
 
+test('Confluence recovery survives the daily prune of its notes row', async t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'confluence-daily-prune-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const day0 = '2026-01-01';
+  const clock = { t: Date.parse(day0), now() { return this.t; } };
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({ dir, redactor, clock });
+  const binding = { ...require('../../core/test/fixtures/confluence-notes-rest.json').binding, approver_email: OWNER };
+  const projectId = 'repo:2', meetingId = 'pruned-meeting';
+  const binding_hash = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  const providerCall = t.mock.fn();
+  const notes = createNotesManager({ record, redactor, roles: { has: () => true },
+    confluenceFor: () => ({ binding, writer: { status: providerCall, publish: providerCall } }),
+    mayUseMeeting: () => true, meetings: { get: id => id === meetingId ? { id, projectId } : undefined } });
+
+  await record.append({ id: 'pruned', kind: 'notes', state: 'approved', project_id: projectId, meeting_id: meetingId });
+  clock.t += 10 * DAY;
+  await record.append({ id: 'legacy', kind: 'notes', state: 'approved', project_id: projectId });
+  for (const id of ['legacy', 'pruned']) {
+    await record.append({ id: 'op-' + id, set_id: id, kind: 'confluence-publication', state: 'succeeded', page_id: '30',
+      by: OWNER, project_id: projectId, binding_hash, title: 'Standup ' + id });
+  }
+
+  const request = { projectId, email: OWNER, resolveProject: async () => ({ projectId }) };
+  const recoveryIds = async () => (await notes.confluence.recovery(request)).map(entry => entry.set_id);
+  const status = setId => notes.confluence.status({ ...request, setId, operationId: 'op-' + setId });
+  assert.deepEqual(await recoveryIds(), ['legacy', 'pruned']);
+  assert.equal((await status('pruned')).outcome, 'succeeded');
+
+  clock.t += 85 * DAY;
+  record.prune();
+
+  assert.equal(fs.existsSync(path.join(dir, `${day0}.jsonl`)), false);
+  assert.ok((await record.readDay('2026-01-11')).some(({ entry }) =>
+    entry.kind === 'confluence-publication' && entry.set_id === 'pruned' && entry.state === 'succeeded'));
+  assert.deepEqual(await recoveryIds(), ['legacy']);
+  const denied = await status('pruned');
+  assert.equal(denied.status, 403);
+  assert.equal(denied.link, undefined);
+  assert.equal((await status('legacy')).outcome, 'succeeded');
+  assert.equal(providerCall.mock.callCount(), 0);
+});
+
 test('post-call source eligibility follows in-call create results, retry state, retention and switch', async () => {
   for (const state of ['done', 'uncertain', 'failed', 'refused', 'rejected', 'expired']) {
     const f = setup();
