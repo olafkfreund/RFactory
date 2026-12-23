@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 190
 tiers:
   1: "standard — a narrow new wake case in core/src/call/hearing.js dispatch; false wakes are pinned by positive and negative regression tests in core/test/hearing.test.js"
