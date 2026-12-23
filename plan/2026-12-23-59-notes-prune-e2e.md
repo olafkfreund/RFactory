@@ -79,14 +79,22 @@ Revert the commit. It removes one test.
 
 ## Deviations
 
-None yet.
+- Step 1 ran without `npm ci`: the common implementation brief says to install nothing in a worktree and to set `NODE_PATH` to the main checkout's `web/node_modules` and `core/node_modules` instead. The checks below were run that way.
 
 ## Evidence
 
-None yet.
+- 1: `node --test --test-name-pattern="daily prune" web/test/notes.test.js` → 1 passed, 0 failed (manager rerun, with NODE_PATH as under Deviations)
+- 1: `node --test web/test/notes.test.js` → 51 passed, 0 failed
+- 1: `git diff --check` → clean
+- O1: `node --test --test-name-pattern="daily prune" web/test/notes.test.js` → 1 passed, 0 failed
+- Full web suite in this worktree (`cd web && node --test`): 750 passed, 5 failed, none in `notes.test.js`. The five are `meeting-browser.test.js`, `shell-browser.test.js` and three `server.test.js` start-up tests. Codex reported a missing `playwright-core` and child processes that cannot resolve `@rfactory/core` without a local `node_modules`. Not compared with `origin/main` in the same setup; the lead reruns both suites with a real install.
+- Not checked: `npm --prefix core test` (no core file changed).
 
 ## Review triage
 
 - codex-plan r1: 1 finding
 - codex-plan r1 F1 The cited prune fixture cannot give the pre-prune positive control, and a surviving day-10 file does not prove the publication row survived => fixed (plan/2026-12-23-59-notes-prune-e2e.md)
 - The round was run on the wider capture draft (run `4bec2ff5`), where this was F4; its other four findings concern the deferred capture tool and stay with those drafts. This single-file plan was not reviewed again.
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 The zero-provider-call assertion cannot fail for a `succeeded` row, because `status()` returns before the writer for that state => rejected: the approved step fixes `state: 'succeeded'`, and the 403 with no link already proves the access guard returned first (`web/notes-publication.js:319-321`); a variant with an `uncertain` row would need a plan change
+- agy verdict: READY (run `6728c6fc`, plan mode, no shell; it could not run the tests). Review output is advice.
