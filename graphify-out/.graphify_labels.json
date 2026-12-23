@@ -3,7 +3,6 @@
   "47": "verify net.sh",
   "48": "verify profiles.sh",
   "51": "spike hello-call.test.js",
-  "65": "reaper reaper.test.js",
   "73": "bot bot/package.json",
   "82": "spike spike/package.json",
   "84": "test run.test.js",
