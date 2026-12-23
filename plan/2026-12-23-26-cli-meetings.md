@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 26
 coders:
   1: codex # independent (Deps: none, passes its own check alone); the owner asked for Codex and agy to implement (2026-12-23)
