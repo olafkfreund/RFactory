@@ -164,11 +164,27 @@ Remove the Google entry from the project's `providers` in `rfactory-config` and 
 
 ## Deviations
 
-None yet.
+- Checks ran without `NODE_PATH`: the lead asked for `npm ci` in `core/` and `web/` first, so `@rfactory/core` resolves to this worktree. The 3 worktree-only failures in `web/test/server.test.js` that step 3's traps describe came from `NODE_PATH` and do not occur: the baseline on the approved tree was web 755 pass, 0 fail, 2 skipped.
+- Baseline, core: 657 pass, 1 fail, 1 skipped. The failing test was `version probe timeout leaves no child; next snapshot succeeds` in `core/test/github-web.test.js` (`ENOENT … version.pid`). It failed 4 runs out of 4 before the change and passed in the final full run, so it is timing-dependent and unrelated to this plan; no file of this plan touches it.
+- Step 2, documentation check (Codex, against Google's GenerateContent reference, API key page, function-calling and thought-signature guides): every request and response field the step names was confirmed; no field differs. Two notes, no code change: the guides now centre on the Interactions API, and the reference lists an optional `partMetadata` key on parts, which the fixed key lists refuse. Google's replay examples do not carry it; if the live call (Post-merge 4) shows it on normal responses, it needs a follow-up.
+- Step 2: Codex first wrote the output-token reservation as a loop over three caps; the manager had it replaced with the form of `openai-responses.js:47-53`, as the step says. The step's tests pass unchanged in meaning.
+- Diff review inputs: `.scout/prep-review.sh` diffs committed changes only, and the code is uncommitted, so the manager built `.review/diff.patch` from `git diff origin/main` plus the two new files, and added a copy of the plan.
 
 ## Evidence
 
-None yet.
+- 1: `cd core && node --test test/scope.test.js` → 59 tests, 59 pass, 0 fail
+- 1 red: `cd core && node --test test/scope.test.js` with `core/src/scope.js` and `core/src/brains/destination.js` at HEAD → 58 pass, 1 fail: `a project approves a Gemini destination with a broker key and refuses changed or overridden ones`
+- 2: `cd core && node --test test/gemini.test.js test/openai-responses.test.js` → 9 tests, 9 pass, 0 fail (5 Gemini, 4 OpenAI)
+- 2 red: `cd core && node --test test/gemini.test.js` with `core/src/brains/gemini.js` moved away → 0 pass, 1 fail: `Cannot find module '../src/brains/gemini.js'`
+- 3: `(cd web && node --test test/call.test.js && node --test --test-name-pattern='out-of-project models|composeProviders' test/server.test.js) && (cd core && node --test test/hearing.test.js)` → call 160 pass, 0 fail; server 2 pass, 0 fail; hearing 46 pass, 0 fail
+- 3: `cd web && node --test test/server.test.js` → 106 pass, 0 fail
+- 3 red: `cd web && node --test test/call.test.js` with `web/call.js`, `web/server.js` and `core/src/call/hearing.js` at HEAD → 157 pass, 3 fail (the Gemini answer test, the three-provider second opinion, the Gemini Stop test); the server pattern run → 1 pass, 1 fail (`composeProviders hands each Google entry its own key`); `cd core && node --test test/hearing.test.js` → 45 pass, 1 fail
+- 4: `(cd web && node --test test/app.test.js) && (cd core && node --test test/readme.test.js) && grep -q 'Claude, OpenAI and Gemini answer models' README.md && grep -q 'Gemini is not yet verified live' README.md` → exit 0; app 62 pass, readme 6 pass
+- 5: `cd core && node --test` → 666 tests, 665 pass, 0 fail, 1 skipped; `cd web && node --test` → 761 tests, 759 pass, 0 fail, 2 skipped; `git diff --check` → no output, exit 0; `graphify update .` → exit 0
+- O1: core/test/scope.test.js
+- O2: web/test/call.test.js
+- O2: `cd core && node --test test/hearing.test.js` → 46 pass, 0 fail
+- O3: core/test/gemini.test.js
 
 ## Review triage
 
@@ -187,3 +203,4 @@ None yet.
 - codex r2 F5 [blocker] `thoughtsTokenCount ?? 0` treated an explicit `null` as zero and released the reservation => fixed (step 2 cost rule: absent counts as 0, present must be a non-negative safe integer; usage cases in test d)
 - codex r2 F6 the README check passed without the edit => fixed (step 4 check greps the two exact phrases)
 - codex r2 F7 the model-mismatch recovery told the operator to read a value the record does not hold => fixed (step 2: constant log detail `model-version`, with a test; Post-merge 4 uses Google's model list)
+- agy-diff r1: 0 findings

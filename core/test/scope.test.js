@@ -85,6 +85,85 @@ test('provider choices are project-specific, destination approved and backed by 
   assert.throws(() => f.load(), /openai-key-file-mode/);
 });
 
+test('a project approves a Gemini destination with a broker key and refuses changed or overridden ones', (t) => {
+  const f = fixture(); t.after(f.cleanup);
+  const keyFile = f.keyFile + '-google';
+  const credential = 'g'.repeat(32);
+  fs.writeFileSync(keyFile, credential, { mode: 0o600 });
+  const approve = (config) => ({ ...config, approved_hash: destinationHash({ ...config, kind: config.provider }) });
+  const gemini = approve({ provider: 'google', model: 'gemini-2.5-flash',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', key_file: keyFile,
+    input_usd_per_million: 1, output_usd_per_million: 5 });
+  const primary = { id: 'repo:2', providers: [gemini] };
+  const secondary = { id: 'repo:3', providers: [gemini] };
+  f.scope.lookups_enabled = true;
+  f.scope.projects = { allow: [primary] };
+
+  const secrets = [], extras = {};
+  assert.deepEqual(projectProviders(f.load(secrets, { OPENAI_API_KEY: '' }, extras), primary.id), [gemini]);
+  assert.equal(extras.googleKeys.get(keyFile), credential);
+  assert.equal(makeRedactor(secrets).toModel(`credential ${credential}`), 'credential [redacted]');
+
+  for (const [providers, message] of [
+    [[gemini, gemini], 'invalid-providers'],
+    [[{ ...gemini, key_file: 'relative' }], 'invalid-providers'],
+    [[{ ...gemini, output_usd_per_million: 0 }], 'invalid-providers'],
+    [[{ ...gemini, model: 'gemini-2.5-pro' }], 'destination-changed'],
+    [[approve({ ...gemini, base_url: 'https://wrong.example/v1beta' })], 'destination-changed'],
+    ...['gemini-a..b', 'gemini-a/b', 'gpt-5-mini', 'gemini-' + 'a'.repeat(74)].map((model) =>
+      [[approve({ ...gemini, model })], 'destination-changed']),
+  ]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message });
+  }
+  primary.providers = [gemini];
+  for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GEMINI_BASE_URL',
+    'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY']) {
+    assert.throws(() => f.load([], { [name]: '' }), { message: 'destination-override' });
+  }
+  assert.throws(() => f.load([], { NODE_TLS_REJECT_UNAUTHORIZED: '0' }), { message: 'destination-override' });
+
+  fs.chmodSync(keyFile, 0o644);
+  assert.throws(() => f.load(), { message: 'google-key-file-mode' });
+  fs.chmodSync(keyFile, 0o600);
+  fs.writeFileSync(keyFile, 'g'.repeat(5));
+  assert.throws(() => f.load(), { message: 'invalid-google-key' });
+
+  const shared = 'sk-' + 's'.repeat(32);
+  fs.writeFileSync(keyFile, shared);
+  const openAi = approve({ ...gemini, provider: 'openai', model: 'gpt-5-mini', base_url: 'https://api.openai.com/v1' });
+  for (const providers of [[openAi, gemini], [gemini, openAi]]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  const linkedFile = keyFile + '-link';
+  fs.symlinkSync(keyFile, linkedFile);
+  primary.providers = [openAi];
+  secondary.providers = [{ ...gemini, key_file: linkedFile }];
+  for (const allow of [[primary, secondary], [secondary, primary]]) {
+    f.scope.projects.allow = allow;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  f.scope.projects.allow = [primary, secondary];
+  primary.providers = secondary.providers = [gemini];
+  const sharedExtras = {};
+  assert.deepEqual(f.load([], {}, sharedExtras), f.scope);
+  assert.equal(sharedExtras.googleKeys.get(keyFile), shared);
+
+  f.scope.projects.allow = [primary];
+  const sourceLink = f.keyFile + '-link';
+  fs.symlinkSync(f.keyFile, sourceLink);
+  for (const key_file of [f.keyFile, sourceLink]) {
+    primary.providers = [{ ...gemini, key_file }];
+    assert.throws(() => f.load(), { message: 'provider-credential-reuse' });
+  }
+
+  primary.providers = [{ provider: 'anthropic', model: 'default' }, openAi];
+  const openAiExtras = {};
+  assert.deepEqual(f.load([], { GEMINI_API_KEY: '' }, openAiExtras), f.scope);
+  assert.equal(Object.hasOwn(openAiExtras, 'googleKeys'), false);
+});
+
 test('avatar accepts anchored ids, non-empty choices and random, and rejects invalid values', () => {
   const f = fixture();
   try {

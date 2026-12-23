@@ -177,7 +177,7 @@ const scopeWith = (projectId, url) => (projectId !== undefined
   : url);
 const UNAVAILABLE = "This project isn't available for calls";
 const PROVIDER_UNAVAILABLE = 'The selected provider is not available for this project.';
-const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI' };
+const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI', google: 'Gemini' };
 const providerStatuses = new WeakMap();
 
 function formatProvider(provider, model) {

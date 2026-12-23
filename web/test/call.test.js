@@ -1431,7 +1431,7 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, sourceSnapshot, sourceStandup, ttsSay, tts } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, gemini, sourceSnapshot, sourceStandup, ttsSay, tts } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
@@ -1451,7 +1451,7 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira
     const ctx = options.lookup && contexts.get(options.lookup.token);
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
   }, extra: { lookups: {}, endpoint, lookupUrl: 'http://127.0.0.1:1/mcp', project: { repositoryId: 2, github },
-    lookupsFor: () => ({ lookups: {}, githubs: [], jira }), openAi,
+    lookupsFor: () => ({ lookups: {}, githubs: [], jira }), openAi, gemini,
     scope: { lookups_enabled: true, ...scope }, record: { append: async (line) => { records.push(line); } } } });
   const said = () => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
   const end = async () => { const stopping = f.manager.stop(); f.children[0].close(); await stopping; f.restore(); };
@@ -1463,6 +1463,7 @@ const settle = async () => { await flush(); await flush(); await flush(); };
 
 const CLAUDE_CHOICE = { provider: 'anthropic', model: 'default' };
 const OPENAI_CHOICE = { provider: 'openai', model: 'gpt-5-mini' };
+const GEMINI_CHOICE = { provider: 'google', model: 'gemini-2.5-flash' };
 const providerBinding = { projectId: 'repo:2', name: 'Demo', repositories: [{ id: 2, path: 'owner/demo' }] };
 const providerScope = (providers = [CLAUDE_CHOICE, OPENAI_CHOICE]) => ({
   projects: { allow: [{ id: providerBinding.projectId, providers }] },
@@ -1581,6 +1582,108 @@ test('Stop aborts the OpenAI half of a second opinion and settles its reserved u
       [['anthropic', 'answered', 0.1], ['openai', 'aborted', 0.02]]);
     assert.ok(!f.events.some(({ type }) => type === 'answer'));
   } finally { f.restore(); }
+});
+
+test('Gemini answers when approved, returns to the default after "ask Gemini", and gets no dispatch when unapproved', async () => {
+  const calls = [];
+  const gemini = async (config, _snapshot, { question }) => {
+    calls.push([config, question]);
+    return { text: 'FCT-1 is blocked.', model: 'gemini-2.5-flash-001', cost: 0.03 };
+  };
+  const scope = providerScope([CLAUDE_CHOICE, GEMINI_CHOICE]);
+  const started = lookupCall({ scope, gemini });
+  try {
+    await startWithProviders(started, GEMINI_CHOICE);
+    assert.deepEqual(started.manager.current().find(({ type }) => type === 'provider'), { type: 'provider', ...GEMINI_CHOICE });
+    started.children[0].output({ type: 'state', state: 'in-call' });
+    const greeting = await finishSpeech(started);
+    assert.ok(started.said().includes('Gemini is answering.'));
+    await started.heard('1', 'Factory, what is blocked?');
+    await finishSpeech(started, greeting);
+    assert.ok(started.said().includes('Gemini: F C T 1 is blocked.'));
+    assert.deepEqual(started.records.map(({ provider, model }) => [provider, model]), [['google', 'gemini-2.5-flash-001']]);
+  } finally { await started.end(); }
+
+  const override = lookupCall({ scope, gemini });
+  try {
+    await startWithProviders(override);
+    await override.heard('1', 'Factory, ask Gemini: what now?');
+    const spoken = await finishSpeech(override);
+    await override.heard('2', 'Factory, what is blocked?');
+    await finishSpeech(override, spoken);
+    assert.deepEqual(override.turns.map(({ question }) => question), ['what is blocked?']);
+    assert.deepEqual(override.records.map(({ provider }) => provider), ['google', 'anthropic']);
+  } finally { await override.end(); }
+  assert.deepEqual(calls.splice(0), [[GEMINI_CHOICE, 'what is blocked?'], [GEMINI_CHOICE, 'what now?']]);
+
+  for (const options of [{ scope: providerScope([CLAUDE_CHOICE]), gemini }, { scope }]) {
+    const f = lookupCall(options);
+    try {
+      await assert.rejects(startWithProviders(f, GEMINI_CHOICE), { message: 'provider-unavailable' });
+      await startWithProviders(f);
+      await f.heard('1', 'Factory, ask Gemini what is blocked?');
+      await finishSpeech(f);
+      assert.deepEqual(f.records.map(({ provider, outcome }) => [provider, outcome]), [['google', 'provider-unavailable']]);
+      assert.deepEqual(f.turns, []);
+    } finally { if (f.children.length) await f.end(); else f.restore(); }
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('Stop aborts a Gemini turn and keeps its reserved usage', async () => {
+  const scope = { ...providerScope([CLAUDE_CHOICE, GEMINI_CHOICE]), lookup_budget_usd: 0.4 };
+  let turnSignal;
+  const stopped = lookupCall({ scope, gemini: async (_config, _snapshot, { signal, onCost }) => {
+    turnSignal = signal;
+    onCost(0.02);
+    return new Promise(() => {});
+  } });
+  try {
+    await startWithProviders(stopped, GEMINI_CHOICE);
+    await stopped.heard('1', 'Factory, what is blocked?'); await settle();
+    assert.equal(turnSignal.aborted, false);
+    const stopping = stopped.manager.stop(); stopped.children[0].close(); await stopping; await settle();
+    assert.equal(turnSignal.aborted, true);
+    assert.deepEqual(stopped.records.map(({ provider, outcome, cost }) => [provider, outcome, cost]),
+      [['google', 'aborted', 0.02]]);
+  } finally { stopped.restore(); }
+
+  const budgets = [];
+  const retried = lookupCall({ scope, gemini: async (_config, _snapshot, { lookup }) => {
+    budgets.push(lookup.budgetUsd);
+    throw Object.assign(new Error('provider-error'), { cost: 0.02 });
+  } });
+  try {
+    await startWithProviders(retried, GEMINI_CHOICE);
+    await retried.heard('1', 'Factory, what is blocked?');
+    const spoken = await finishSpeech(retried);
+    await retried.heard('2', 'Factory, what is open?');
+    await finishSpeech(retried, spoken);
+    assert.deepEqual(budgets, [0.4, 0.38]);
+    assert.deepEqual(retried.records.map(({ provider, outcome, cost }) => [provider, outcome, cost]),
+      [['google', 'provider-error', 0.02], ['google', 'provider-error', 0.02]]);
+  } finally { await retried.end(); }
+});
+
+test('a second opinion on a three-provider project asks exactly two providers', async () => {
+  for (const [first, third] of [[GEMINI_CHOICE, OPENAI_CHOICE], [OPENAI_CHOICE, GEMINI_CHOICE]]) {
+    const calls = [];
+    const answer = async ({ provider, model }, _snapshot, { lookup }) => {
+      calls.push([provider, lookup.budgetUsd]);
+      return { text: 'FCT-1 is blocked.', model, cost: 0.03 };
+    };
+    const f = lookupCall({ scope: { ...providerScope([CLAUDE_CHOICE, first, third]), lookup_budget_usd: 0.4 },
+      openAi: answer, gemini: answer });
+    try {
+      await startWithProviders(f);
+      await f.heard('1', 'Factory, second opinion on what is blocked?');
+      await finishSpeech(f);
+      assert.equal(f.turns.length, 1);
+      assert.deepEqual(calls, [[first.provider, 0.3]]);
+      assert.deepEqual(f.records.map(({ provider, cost }) => [provider, cost]), [['anthropic', 0.1], [first.provider, 0.03]]);
+      assert.equal(f.manager.current().find(({ type }) => type === 'limits').spent_usd, 0.13);
+    } finally { await f.end(); }
+  }
 });
 
 test('a lookup answer is spoken as at most 3 sentences without markdown; the page keeps it whole', async () => {

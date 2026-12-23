@@ -631,14 +631,15 @@ test('a project page shows its repositories, scopes every read and starts with t
 });
 
 test('the call form submits only listed provider choices and attributes answers with their sources', async (t) => {
-  const providers = [{ provider: 'anthropic', model: 'default' }, { provider: 'openai', model: 'gpt-5-mini' }];
+  const gemini = { provider: 'google', model: 'gemini-2.5-flash' };
+  const providers = [{ provider: 'anthropic', model: 'default' }, { provider: 'openai', model: 'gpt-5-mini' }, gemini];
   const p = await projectPage(t, '/p/alpha', { routes: {
     '/api/projects/resolve?slug=alpha': [200, { ...ALPHA, providers: [...providers, { provider: 'other', model: 'unknown' }] }],
     call: [403, { error: 'provider-unavailable' }],
   } });
   const picker = p.byId['call-projects'].querySelector('select');
   assert.equal(picker.attrs.id, 'call-provider');
-  assert.deepEqual(picker.children.map((option) => option.textContent), ['Claude', 'OpenAI (gpt-5-mini)']);
+  assert.deepEqual(picker.children.map((option) => option.textContent), ['Claude', 'OpenAI (gpt-5-mini)', 'Gemini (gemini-2.5-flash)']);
   picker.value = '9';
   await p.click('call-join');
   assert.ok(!p.requests.some(([method, url]) => method === 'POST' && url === '/api/call'));
@@ -653,13 +654,17 @@ test('the call form submits only listed provider choices and attributes answers 
 
   handleCall(p.doc, { type: 'provider', ...providers[1] });
   assert.match(p.byId['call-projects'].textContent, /Question provider: OpenAI/);
+  handleCall(p.doc, { type: 'provider', ...gemini });
+  assert.match(p.byId['call-projects'].textContent, /Question provider: Gemini \(gemini-2\.5-flash\)/);
   handleCall(p.doc, { type: 'limits', budget_usd: 2, spent_usd: 0, lookups_per_question: 8, answer_seconds: 90, github: 'o/a' });
   handleCall(p.doc, { type: 'answer', ...providers[1], text: 'It is open.', sources: [{ kind: 'issue', ref: 3 }] });
   handleCall(p.doc, { type: 'answer', ...providers[0], text: 'I agree.', sources: [] });
-  const [openAi, claude] = p.byId['call-log'].children;
+  handleCall(p.doc, { type: 'answer', ...gemini, text: 'It is still open.', sources: [] });
+  const [openAi, claude, google] = p.byId['call-log'].children;
   assert.match(openAi.textContent, /OpenAI \(gpt-5-mini\) answered/);
   assert.equal(openAi.querySelector('a').attrs.href, 'https://github.com/o/a/issues/3');
   assert.match(claude.textContent, /Claude answered/);
+  assert.match(google.textContent, /Gemini \(gemini-2\.5-flash\) answered/);
 });
 
 test('another project\'s call shows busy and opens no stream, until it is over', async (t) => {

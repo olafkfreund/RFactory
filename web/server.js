@@ -875,6 +875,14 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
+function composeProviders({ extras, redactor, fetcher }) {
+  const openAi = extras.openAiKeys && ((config, snapshot, options) => require('@rfactory/core/src/brains/openai-responses.js')
+    .openAiTurn(config, extras.openAiKeys.get(config.key_file), snapshot, options, { redactor }));
+  const gemini = extras.googleKeys && ((config, snapshot, options) => require('../core/src/brains/gemini.js')
+    .geminiTurn(config, extras.googleKeys.get(config.key_file), snapshot, options, { redactor, ...(fetcher ? { fetcher } : {}) }));
+  return { openAi, gemini };
+}
+
 async function main() {
   refuseKeyEnv(process.env);
   const roles = require('@rfactory/core/src/roles.js').loadRoles(process.env);
@@ -936,8 +944,6 @@ async function main() {
     }, 86400000).unref();
   }
   const lookup = await composeLookups({ scope, key: secrets[0], redactor, token: extras.githubToken, tokens: extras.githubTokens, jiraTokens: extras.jiraTokens });
-  const openAi = extras.openAiKeys && ((config, snapshot, options) => require('@rfactory/core/src/brains/openai-responses.js')
-    .openAiTurn(config, extras.openAiKeys.get(config.key_file), snapshot, options, { redactor }));
   console.log(lookup ? `lookups: on (factory${lookup.project.github ? ', github' : ''})` : 'lookups: off');
   let runner = null;
   if (process.env.RFACTORY_DESKTOP === '1') { // off by default: existing deployments are unchanged
@@ -966,7 +972,7 @@ async function main() {
     const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
       ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
     call = require('./call.js').createCallManager({ source, brain, tts, maleTts, avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
-      record, grants, scope, openAi, meetings, ...(lookup ?? {}),
+      record, grants, scope, ...composeProviders({ extras, redactor }), meetings, ...(lookup ?? {}),
       ...(runner ? { runner, spawn: createVmSpawn({ runner, scope: scope.name }) } : {}) });
   }
   const commit = process.env.RFACTORY_COMMIT || '';
@@ -985,4 +991,4 @@ if (require.main === module) {
   main().catch((error) => { console.error(`rfactory-web: ${String(error.message).split(':')[0]}`); process.exit(1); });
 }
 
-module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };
+module.exports = { composeWrites, composeLookups, composeAgents, composeStandalone, composeProviders, makeLogin, createApp, refuseKeyEnv, refuseJiraEnv, refuseGitlabEnv, refuseLinearEnv, main, recordBrain };

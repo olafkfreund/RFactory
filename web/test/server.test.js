@@ -624,11 +624,40 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
   return { w, get, reply, begin, hang, stop };
 }
 
+test('composeProviders hands each Google entry its own key', async () => {
+  const { composeProviders } = require('../server.js');
+  const { destinationHash } = require('../../core/src/brains/destination.js');
+  const first = 'a'.repeat(32), second = 'b'.repeat(32);
+  const googleKeys = new Map([['/private/first', first], ['/private/second', second]]);
+  const config = { provider: 'google', model: 'gemini-2.5-flash', key_file: '/private/second',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', input_usd_per_million: 1, output_usd_per_million: 5 };
+  config.approved_hash = destinationHash({ ...config, kind: 'google' });
+  const redactor = makeRedactor([first, second]);
+  const fetcher = async (url, { headers }) => {
+    assert.equal(url, config.base_url + '/models/' + config.model + ':generateContent');
+    assert.equal(headers['x-goog-api-key'], second);
+    return Response.json({ modelVersion: config.model, usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5 },
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Found it.' }] } }] });
+  };
+  assert.notEqual(typeof composeProviders({ extras: {}, redactor }).gemini, 'function');
+  const { gemini, openAi } = composeProviders({ extras: { googleKeys }, redactor, fetcher });
+  assert.notEqual(typeof openAi, 'function');
+  const env = process.env;
+  try {
+    process.env = {};
+    const result = await gemini(config, {}, { deadline: Date.now() + 1000, signal: new AbortController().signal,
+      question: 'Is it ready?', lookup: { tools: [], remaining: () => 0, budgetUsd: 1 } });
+    assert.equal(result.text, 'Found it.');
+  } finally { process.env = env; }
+});
+
 test('call start rejects out-of-project models before dispatch and only publishes safe choices', async (t) => {
   const openAi = { provider: 'openai', model: 'gpt-5-mini' };
   const claude = { provider: 'anthropic', model: 'default' };
+  const gemini = { provider: 'google', model: 'gemini-2.5-flash' };
   const scope = { ...scope52, lookups_enabled: true, projects: { allow: [
-    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' }] },
+    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' },
+      { ...gemini, key_file: '/private/google', base_url: 'https://generativelanguage.googleapis.com/v1beta', approved_hash: 'private-google-approval' }] },
     { id: BETA },
   ] } };
   const dispatched = [];
@@ -636,18 +665,21 @@ test('call start rejects out-of-project models before dispatch and only publishe
     lookupsFor: () => ({ lookups: {}, githubs: [] }), project: {},
     endpoint: { register: () => 'token', revoke() {}, toolsFor: () => [] }, record: { append: async () => {} },
     openAi: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
+    gemini: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
     brain: { turn: async () => { dispatched.push(['anthropic']); return { text: 'Found it.', cost: 0 }; } },
   } });
   t.after(async () => { if (f.w.call.running) await f.stop(); });
   const [status, result] = await f.reply('/api/projects/resolve?slug=alpha');
   assert.equal(status, 200);
-  assert.deepEqual(result.providers, [claude, openAi]);
-  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai/);
+  assert.deepEqual(result.providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai|key_file|base_url|googleapis/);
   const [, projects] = await f.reply('/api/projects');
-  assert.deepEqual(projects[0].providers, [claude, openAi]);
+  assert.deepEqual(projects[0].providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(projects), /key_file|base_url|googleapis/);
   assert.equal(projects[1].providers, undefined);
   const post = (project_id, choice) => f.reply('/api/call', posting({ link: LINK, project_id, ...choice }));
-  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }]]) {
+  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }],
+    [ALPHA, { ...gemini, model: 'gemini-unapproved' }]]) {
     assert.deepEqual(await post(id, choice), [403, { error: 'provider-unavailable' }]);
   }
   assert.equal(f.w.children.length, 0);
