@@ -61,7 +61,7 @@ See the [standalone core S1 results](core/RESULTS.md).
 
 ## Without the Factories
 
-RFactory can show a read-only standup of one GitHub repository with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+RFactory can show a read-only standup of one GitHub repository with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -85,9 +85,24 @@ The token is a fine-grained, read-only token for that one repository. It sits in
 
 In this mode calls, the desktop, shares, lookups, changes and the review panel are off. The server refuses to start if calls, the desktop, shares, lookups or changes are switched on; the review panel has no switch and answers 404.
 
+### Brain highlights
+
+The standup page of any standalone source can ask an Ollama model to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
+
+```json
+{
+  "brain": { "kind": "ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b", "approved_hash": "fd98d72546e3290866cc187d4f441ae018b6bd9b95acfe78919520d82e93c4da", "destination": "rfactory-host" },
+  "summary_brain_enabled": true
+}
+```
+
+Set `RFACTORY_SUMMARY_BRAIN=on` in the server environment as well. To approve a destination, first set the scope switch to `false` and `RFACTORY_SUMMARY_BRAIN=off`. From the repository root run `node core/bin/rfactory-standup.js approve-destination --scope <file>`. Paste the printed hash into `brain.approved_hash`, then switch the scope and environment on.
+
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+
 ### Jira
 
-RFactory can also show a read-only standup of one Jira Cloud project with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+RFactory can also show a read-only standup of one Jira Cloud project with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -161,7 +176,7 @@ Each standup reads fresh, non-archived issues. Completed issues count as done, s
 
 ### GitLab
 
-RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {

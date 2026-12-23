@@ -81,6 +81,39 @@ test('standup prints destination line, data age and checked text', async () => {
   } finally { srv.close(); }
 });
 
+test('approve-destination prints the destination hash for each of the five standalone sources with an Ollama brain; standup on a GitLab scope exits 4 unsupported-scope', async (t) => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(req.method === 'GET' && req.url === '/v1/models' ? 200 : 404);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => srv.close(r)));
+
+  const brain = { kind: 'ollama', base_url: `http://127.0.0.1:${srv.address().port}/v1`, model: 'm', destination: 'rfactory-host' };
+  const token_file = path.join(dir, 'standalone-token');
+  fs.writeFileSync(token_file, 'synthetic-standalone-token', { mode: 0o600 });
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  for (const source of [
+    { kind: 'github', owner: 'o', repo: 'r' },
+    { kind: 'gitlab', project: 'o/r', token_file },
+    { kind: 'jira', project: 'DEMO', cloud_id: id, email: 'user@example.test', token_file },
+    { kind: 'linear', team_id: id, token_file },
+    { kind: 'local-git', repo_path: dir },
+  ]) {
+    await t.test(source.kind, async () => {
+      const file = scopeFile(`approve-${source.kind}`, {}, { source, brain, mapping: undefined });
+      const r = await run(['approve-destination', '--scope', file]);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.equal(r.stdout.trimEnd().split('\n').at(-1), `approved_hash: ${destinationHash(brain)}`);
+    });
+  }
+  await t.test('GitLab standup', async () => {
+    const r = await run(['standup', '--scope', path.join(dir, 'approve-gitlab.json')]);
+    assert.equal(r.code, 4, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim(), 'error: unsupported-scope');
+  });
+});
+
 // approve-destination for claude-cli, with an injected fake spawn (never the real CLI).
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');

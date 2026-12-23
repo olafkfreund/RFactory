@@ -3,6 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { loadScope } = require('../src/scope.js');
+const { destinationHash } = require('../src/brains/destination.js');
 
 const root = path.join(__dirname, '../..');
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
@@ -49,6 +52,24 @@ test('README links and inline repository paths resolve', () => {
   assert.deepEqual(missingPaths(readme), []);
   assert.deepEqual(missingPaths('[broken](docs/missing-link.md) and `deploy/missing-path.sh`'),
     ['docs/missing-link.md', 'deploy/missing-path.sh']);
+});
+
+test('README brain highlight example loads with the switch enabled', () => {
+  const block = (heading) => readme.match(new RegExp(heading + '[\\s\\S]*?```json\\n([\\s\\S]*?)\\n```'));
+  const base = block('## Without the Factories'), example = block('### Brain highlights');
+  assert.ok(base && example, 'Brain highlights section contains a JSON example');
+  const scope = { ...JSON.parse(base[1]), ...JSON.parse(example[1]) };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-scope-'));
+  const file = path.join(dir, 'scope.json');
+  try {
+    scope.source.token_file = path.join(dir, 'github-token');
+    fs.writeFileSync(scope.source.token_file, 'synthetic-readonly-token', { mode: 0o600 });
+    assert.equal(scope.brain.approved_hash, destinationHash(scope.brain));
+    fs.writeFileSync(file, JSON.stringify(scope));
+    assert.deepEqual(loadScope(file, { RFACTORY_SUMMARY_BRAIN: 'on' }), scope);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('README public-content smoke check flags platform names, layout, meeting links and credentials', () => {

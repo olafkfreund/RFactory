@@ -43,6 +43,52 @@ test('loads CFactory and Claude CLI scope, collecting the key for redaction', ()
   } finally { f.cleanup(); }
 });
 
+test('summary brain: switch mismatch, unsupported pair, key, URL credentials and hash mismatch are refused', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const on = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const fails = (env, message) => assert.throws(() => f.load([], env), { message });
+  fails(on, 'summary-brain-enabled-env');
+  f.scope.summary_brain_enabled = false;
+  fails({ RFACTORY_SUMMARY_BRAIN: '' }, 'summary-brain-enabled-env');
+  assert.deepEqual(f.load([], { RFACTORY_SUMMARY_BRAIN: 'off' }), f.scope);
+  f.scope.summary_brain_enabled = 'true';
+  fails(on, 'summary-brain-enabled');
+  f.scope.summary_brain_enabled = true;
+  fails({}, 'summary-brain-enabled');
+
+  const brain = { kind: 'ollama', base_url: 'http://localhost:11434/v1', model: 'demo/model:1', destination: 'rfactory-host' };
+  brain.approved_hash = destinationHash(brain);
+  f.scope.brain = brain;
+  fails(on, 'invalid-summary-brain'); // CFactory source
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  for (const source of [
+    { kind: 'github', owner: 'demo', repo: 'repo' },
+    { kind: 'gitlab', project: 'demo/repo', token_file: f.keyFile },
+    { kind: 'jira', project: 'DEMO', cloud_id: id, email: 'user@example.test', token_file: f.keyFile },
+    { kind: 'linear', team_id: id, token_file: f.keyFile },
+    { kind: 'local-git', repo_path: '/demo/repo' },
+  ]) {
+    f.scope.source = source;
+    assert.deepEqual(f.load([], on), f.scope);
+  }
+  for (const override of [
+    { kind: 'openai-compat' }, { api_key_env: '' }, { key_file: null }, { destination: 'third-party' },
+    { model: 'invalid model' }, { model: 123 }, { model: 'a'.repeat(81) },
+    ...['invalid', 'ftp://example.test', 'http://demo@example.test', 'https://:demo@example.test',
+      'https://example.test/?x=1', 'https://example.test/#part', 'https://example.test/?', 'https://example.test/#']
+      .map(base_url => ({ base_url })),
+  ]) {
+    f.scope.brain = { ...brain, ...override };
+    f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+    fails(on, 'invalid-summary-brain');
+  }
+  f.scope.brain = { ...brain, base_url: 'https://example.test/v1', destination: 'other-machine' };
+  fails(on, 'invalid-summary-brain');
+  f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+  assert.deepEqual(f.load([], on), f.scope);
+});
+
 test('provider choices are project-specific, destination approved and backed by a private key file', (t) => {
   const f = fixture(); t.after(f.cleanup);
   const keyFile = path.join(path.dirname(f.keyFile), 'broker-openai');
