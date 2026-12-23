@@ -87,9 +87,20 @@ Revert the commit. Remove Atlassian bindings from `scope.cluster.json` before re
 
 ## Deviations
 
-None yet.
+- Steps 1-3 were implemented by the manager (Claude), not codex: the codex run (`865ec9bc-716a-4387-ba16-72d78828a505`) failed with `quota_exhausted`, as the implementer reported.
+- A U+FEFF (byte-order mark) anywhere in an Atlassian credential file is refused, and one leading a CFactory or agent key file is ignored in the reuse comparison: the app's `trim()` drops it and Python's `strip()` does not, so reuse passed the bootstrap check. Refusal cases added. Made after the agy diff review, which did not see it.
+- The test's output-leak pattern matches any `synthetic` value, ignoring case, so it also covers the refusal-case values.
 
 ## Evidence
+
+- 1: `bash deploy/k8s/bootstrap-secrets.test.sh` → `bootstrap-secrets tests passed` (also with `PYTHONOPTIMIZE=2`)
+- 1 red: `bash deploy/k8s/bootstrap-secrets.test.sh` with HEAD's `bootstrap-secrets.sh` → failed, rc 2; the BOM cases against the script before their fix → `expected refusal`, rc 1
+- 2: `bash deploy/k8s/check-egress.test.sh` → `check-egress tests passed`
+- 3: `grep -n 'atlassian-keys' README.md docs/operator-guide.md` → hits at `README.md:253`, `docs/operator-guide.md:19` and `:21`
+- O1: `bash deploy/k8s/bootstrap-secrets.test.sh` → passed
+- O2: `bash deploy/k8s/bootstrap-secrets.test.sh` → passed
+- O3: `bash deploy/k8s/bootstrap-secrets.test.sh` → passed
+- O4: `bash deploy/k8s/check-egress.test.sh` → passed
 
 ## Review triage
 
@@ -98,3 +109,4 @@ None yet.
 - codex r1 F2 High: reuse cases the app rejects were missing => fixed (plan Design and step 1: compare pair and token, emails without case, more refusal cases)
 - codex r1 F3 Medium: a writer-only success fixture is not a valid scope => fixed (plan step 1: reader plus writer)
 - codex r1 F4 Medium: O4 had no failing case => fixed (plan step 2: refused-only case)
+- agy-diff r1: 0 findings
