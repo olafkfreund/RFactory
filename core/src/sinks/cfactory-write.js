@@ -121,7 +121,7 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
               const { tools } = await c.listTools();
               const type = tools.find(tool => tool.name === TOOLS[action])?.inputSchema?.properties?.description?.type;
               if (!(type === 'string' || (Array.isArray(type) && type.includes('string'))))
-                return { outcome: 'failed', detail: 'The tool does not support card descriptions. Nothing was sent.', card: null };
+                return { outcome: 'failed', reason: 'description-unsupported', detail: 'The tool does not support card descriptions. Nothing was sent.', card: null };
               if (mayCreateDescriptionIssue(args, before)) {
                 if (expired || Date.now() >= deadline) throw new Error('write-timeout');
                 let verified = false;

@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
 const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
 const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
-const { closeEvidence } = require('@rfactory/core/src/notes.js');
+const { agreedCardDescription, closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
 
 const LIMIT = 10;
@@ -260,7 +260,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       ? scope.source.repository_id : null;
   }
 
-  async function submitAgreedCard(note, email, { projectId, setId, meetingId, sourceHash, sourceExpiresAt, current }) {
+  const agreedCardDetailsEnabled = () => scope.agreed_card_details_enabled === true && agreedRepository() != null;
+
+  function agreedCardArgs(note, startedAt, repository) {
+    const args = { title: note.text, status: 'backlog' };
+    if (agreedCardDetailsEnabled()) args.description = agreedCardDescription(note, startedAt);
+    const checked = validate({ action: 'create_card', args }, { scope, redactor, repositories: [repository] });
+    return checked.ok ? checked.payload.args : null;
+  }
+
+  async function submitAgreedCard(note, email, { projectId, setId, meetingId, startedAt, sourceHash, sourceExpiresAt, current }) {
     const repositoryId = agreedRepository();
     const expires = Math.min(now() + LIFETIME, sourceExpiresAt);
     const authorized = caller => repositoryId != null && agreedRepository() === repositoryId && roles.has(caller, 'approver') &&
@@ -272,9 +281,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const repository = binding?.repositories.find(repo => repo.id === repositoryId);
     if (!repository || !binding.writable || binding.projectId !== projectId || !authorized(email)) return refuse();
     const action = 'create_card';
-    const checked = validate({ action, args: { title: note.text, status: 'backlog' } }, { scope, redactor, repositories: [repository] });
-    if (!checked.ok) return refuse();
-    const args = Object.freeze(checked.payload.args);
+    const args = agreedCardArgs(note, startedAt, repository);
+    if (!args) return refuse();
+    Object.freeze(args);
     const effects = deriveEffects(action, args, null);
     Object.freeze(effects.stages);
     const payload = Object.freeze({ id: randomUUID(), origin: 'approved_note', action, args, effects: Object.freeze(effects),
@@ -476,6 +485,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       else if (dispatchGrant && !dispatchGrant.ok) return await refuseElevation(dispatchGrant.reason);
       if (!state && !withinLifetime(entry)) state = 'expired';
       let result;
+      const approvedNote = entry.payload.origin === 'approved_note';
       const describing = !!entry.payload.args.description;
       if (!state) {
         const checkBinding = entry.authorized && (async () => {
@@ -500,13 +510,18 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.' }; }
         if (describing && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
           entry.budget.used -= reserved;
-          const detail = result.reason === 'destination-changed' ? DESTINATION_CHANGED : DESCRIPTION_CONFLICT;
+          const detail = result.reason === 'destination-changed' ? DESTINATION_CHANGED
+            : approvedNote ? 'This action has expired.' : DESCRIPTION_CONFLICT;
           const item = await finish(entry, 'expired', { approved_by: base.approved_by, detail });
           if (!entry.authorized) emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
           return reply(409, item.detail, item);
         }
       }
-      // CFactory answered the sent write with a conflict: not a local refusal.
+      if (approvedNote && result?.outcome === 'failed' && result.reason === 'description-unsupported') {
+        const item = await finish(entry, 'refused', { approved_by: base.approved_by, detail: result.detail });
+        return reply(409, item.detail, item);
+      }
+      // A conflict follows the send. An approved-note create must stay blocked from retry.
       const conflict = describing && result?.reason === 'description_conflict';
       if (!state && !conflict) {
         if (checkBeforeSend && result?.outcome === 'refused') {
@@ -520,15 +535,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       }
       if (state) {
         entry.budget.used -= reserved;
-        const detail = refusalDetail || (state === 'expired' && describing ? DESCRIPTION_CONFLICT : null);
+        const detail = refusalDetail || (state === 'expired' && describing && !approvedNote ? DESCRIPTION_CONFLICT : null);
         await finish(entry, state, { approved_by: base.approved_by, ...(detail ? { detail } : {}) });
         const result = reply(state === 'uncertain' ? 200 : 409, detail || (state === 'expired' ? 'This action has expired.'
           : state === 'uncertain' ? "I'm not sure that went through; check the board." : "I can't do that."));
         if (!entry.authorized) emit('action-result', { generation: entry.generation, text: result.text }, entry.generation);
         return result;
       }
-      state = conflict ? 'refused' : FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
-      const detail = conflict ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
+      state = conflict ? (approvedNote ? 'uncertain' : 'refused') : FINAL.has(result?.outcome) ? result.outcome : 'uncertain';
+      const detail = conflict && !approvedNote ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
         ? DESCRIPTION_UNCONFIRMED : safe(result?.detail || '');
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
       const item = await finish(entry, state, { approved_by: base.approved_by, detail, card: safe(result?.card || null) });
@@ -606,7 +621,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     recovered = true;
   }
 
-  return { request, submit, submitAgent, submitAgreedCard, agreedRepository, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
+  return { request, submit, submitAgent, submitAgreedCard, agreedRepository, agreedCardArgs, agreedCardDetailsEnabled, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
     isJira: id => !!pending.get(id)?.payload.operation, isAgreedCard: id => !!pending.get(id)?.authorized, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }

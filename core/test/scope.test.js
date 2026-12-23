@@ -1169,6 +1169,26 @@ test('agreed items require paired opt-in, projects, notes and writes', t => {
   }
 });
 
+test('agreed card details are optional and require agreed items when enabled', t => {
+  const { f, env } = jiraWriteFixture(t);
+  f.scope.agreed_items_enabled = true;
+  const on = { ...env, RFACTORY_AGREED_ITEMS: 'on' };
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = false;
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = true;
+  assert.deepEqual(f.load([], on), f.scope);
+
+  const error = { message: 'agreed-card-details-enabled' };
+  f.scope.agreed_card_details_enabled = 'yes';
+  assert.throws(() => f.load([], on), error);
+  f.scope.agreed_card_details_enabled = true;
+  f.scope.agreed_items_enabled = false;
+  assert.throws(() => f.load([], env), error);
+  delete f.scope.agreed_items_enabled;
+  assert.throws(() => f.load([], env), error);
+});
+
 test('local Git binds one absolute clone path without opening it', t => {
   const f = fixture();
   t.after(f.cleanup);

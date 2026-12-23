@@ -2735,3 +2735,93 @@ test('local Git standup reports empty and capped results and fixed deadline erro
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: 'source-timeout' });
 });
+
+test('agreed card HTTP approval sends the listed description once and only retries a no-write refusal', async t => {
+  const marker = 'synthetic-private-marker', redactor = makeRedactor([marker]);
+  const scope = { ...scope52, agreed_items_enabled: true, agreed_card_details_enabled: true, writes_enabled: true, notes_enabled: true };
+  const roles = rolesFor(ME, ME), repositories = [{ id: 2, path: 'owner/board' }];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-description-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const journal = path.join(dir, 'journal');
+  const record = require('../actions-record.js').createRecord({ dir: journal, redactor });
+  const journalRows = () => fs.readdirSync(journal).flatMap(file =>
+    fs.readFileSync(path.join(journal, file), 'utf8').trim().split('\n').map(line => JSON.parse(line)));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, 'cfk_abcdefghijklmnopqrstuvwx', { mode: 0o600 });
+  let mode;
+  const events = [], sends = [];
+  const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({ writeKeyFile, redactor, client: {
+    listTools() {
+      events.push('listTools');
+      return { tools: [{ name: 'cfactory_create_card', inputSchema: { properties: {
+        description: { type: mode === 'unsupported' ? 'integer' : 'string' } } } }] };
+    },
+    callTool(request) {
+      events.push('callTool');
+      sends.push(request);
+      const card = { card_key: 'FCT-7', issue_ref: null, description: request.arguments.description };
+      return { content: [{ text: JSON.stringify(card) }] };
+    },
+  } });
+  const actions = require('../actions.js').createActionManager({ enabled: true, scope, roles, record, redactor, writer,
+    rebind: async projectId => { events.push('rebind'); return { projectId, writable: true, repositories }; } });
+  await actions.recover();
+  const notes = require('../notes.js').createNotesManager({ actions, roles, record, redactor });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  const read = path => get(path + '?project=' + ALPHA, { method: 'GET' }).then(r => r.json());
+  const post = (path, body) => get(path + '?project=' + ALPHA, { body });
+  const stage = (id, note, extra) => post('/api/notes/' + id + '/' + note.id + '/propose', { what: 'agreed_card', ...extra });
+
+  for (const [index, owner] of [marker, 'A'.repeat(40)].entries()) {
+    const generation = index + 1;
+    notes.startCall(generation, { project: { id: ALPHA, name: 'Alpha', repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Refused owner', owner }, { generation });
+    if (index) notes.note({ kind: 'action', text: 'Eligible', owner: 'Ada' }, { generation });
+    const id = notes.list(ME, ALPHA).sets.find(s => s.running).id;
+    notes.endCall();
+    const listed = async () => (await read('/api/notes')).sets.find(set => set.id === id);
+    const before = await listed();
+    assert.equal((await post('/api/notes/' + id + '/approve', { hash: before.hash })).status, 200);
+    const set = await listed(), [refused, eligible] = set.notes;
+    assert.equal(refused.owner, index ? owner : '[redacted]');
+    assert.ok(!Object.hasOwn(refused, 'can_propose_agreed_card'));
+    assert.ok(!Object.hasOwn(refused, 'agreed_card_description'));
+    const rows = journalRows();
+    assert.equal(rows.at(-1).state, 'approved');
+    assert.equal((await stage(id, refused)).status, 409);
+    assert.deepEqual((await read('/api/actions')).pending, []);
+    assert.deepEqual(journalRows(), rows);
+    assert.deepEqual(events, []);
+    if (!eligible) continue;
+    const description = 'Owner: Ada\nFrom the standup notes of ' + set.started_at.slice(0, 10) + '.';
+    assert.equal(eligible.can_propose_agreed_card, true);
+    assert.equal(eligible.agreed_card_description, description);
+    for (const extra of [{ description: 'Override' }, { date: '2000-01-01' }])
+      assert.equal((await stage(id, eligible, extra)).status, 400);
+    for (mode of ['unsupported', 'exact']) {
+      assert.equal((await stage(id, eligible)).status, 202);
+      const [action] = (await read('/api/actions')).pending;
+      assert.equal(action.args.description, description);
+      assert.deepEqual(sends, []);
+      assert.deepEqual(events.splice(0), ['rebind']);
+      const response = await post('/api/actions/' + action.id + '/approve', { hash: action.hash });
+      const result = await response.json();
+      if (mode === 'unsupported') {
+        assert.equal(response.status, 409);
+        assert.equal(result.text, 'The tool does not support card descriptions. Nothing was sent.');
+        assert.equal(result.action.state, 'refused');
+        assert.deepEqual(events.splice(0), ['listTools']);
+      } else {
+        assert.equal(result.action.state, 'done');
+        assert.deepEqual(events, ['listTools', 'rebind', 'callTool']);
+        assert.equal((await post('/api/actions/' + action.id + '/approve', { hash: action.hash })).status, 409);
+        assert.deepEqual(sends, [{ name: 'cfactory_create_card', arguments: action.args }]);
+        assert.equal((await stage(id, eligible)).status, 409);
+      }
+    }
+    const history = (await read('/api/actions')).history;
+    assert.ok(history.every(item => item.args.description === description));
+    assert.ok(journalRows().filter(row => row.origin === 'approved_note').every(row => row.args.description === description));
+    assert.ok(!JSON.stringify([history, journalRows(), sends]).includes(marker));
+  }
+});
