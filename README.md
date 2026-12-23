@@ -257,6 +257,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 ## Agents (MCP)
 
 - Both key scopes can read through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
+- A key whose agent entry has `"meetings": true` also gets `meetings { project }`: the project's latest meetings, at most 20, each with only `id`, `state`, `started_at` and `ended_at`. The project needs an entry in `meeting_workspaces`; meeting membership does not apply to agent keys. An older image rejects the field and does not start, so remove it before rolling back.
 - To create a key, run `umask 077; printf 'rfk_%s' "$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)" > ~/.config/rfactory/agent-keys/<name>`.
 - Add the agent to `agents` in `scope.cluster.json` (`{ "name": "<name>", "scope": "read", "key_file": "/run/rfactory/keys/agent-<name>", "projects": ["repo:<id>"] }`). Set `RFACTORY_AGENTS=on` for RFactory and run [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
 - To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write.

@@ -162,9 +162,26 @@ pin the previous image. An older image fails to start on the unknown field.
 
 ## Deviations
 
-None yet.
+- `coders:` names Codex for steps 1 and 2; Codex run `84c5de3a` failed with
+  `quota_exhausted`, so the manager (Claude Sonnet 5.6) implemented steps 1, 2
+  and 3. agy still reviewed the diff, a provider other than the implementer.
+- The red runs below were made on a scratch copy holding the unchanged sources
+  and the new tests. The bootstrap script's `invalid agent entry` text was not
+  seen: the test removes the temp file that captures it.
 
 ## Evidence
+
+- 1: `cd core && node --test test/scope.test.js` → tests 62, pass 62, fail 0
+- 1: `bash deploy/k8s/bootstrap-secrets.test.sh` → bootstrap-secrets tests passed, rc=0
+- 1 red: `cd core && node --test test/scope.test.js` (unchanged `scope.js`) → tests 62, fail 1, `invalid-agents`
+- 1 red: `bash deploy/k8s/bootstrap-secrets.test.sh` (unchanged script) → rc=2 at the first `meetings: true` case
+- 2: `cd web && node --test test/agent-tools.test.js test/agents.test.js test/server.test.js test/app.test.js` → tests 246, pass 246, fail 0
+- 2: `cd core && node --test test/rfactory-meetings.test.js` → tests 8, pass 8, fail 0
+- 2 red: `cd web && node --test test/agent-tools.test.js test/agents.test.js` (unchanged sources) → tests 55, pass 51, fail 4
+- 3: `grep -c '"meetings": true' README.md` → 1; `graphify update .` → graph rebuilt
+- O1: `web/test/agent-tools.test.js`, `web/test/agents.test.js` → pass (step 2 command)
+- O2: the same files and `core/test/scope.test.js` → pass (steps 1 and 2)
+- O3: `web/test/server.test.js`, `web/test/app.test.js`, `core/test/rfactory-meetings.test.js` → pass (step 2 commands)
 
 ## Review triage
 
@@ -172,3 +189,4 @@ None yet.
 - codex r1 F1 [blocker] the secrets bootstrap rejects an agent entry with `meetings`, so O4 cannot be reached => fixed (plan/2026-12-23-27-agent-meetings.md, step 1)
 - codex r1 F2 no test sends a permitted project without a workspace through the composed reader => fixed (plan/2026-12-23-27-agent-meetings.md, step 2)
 - codex r1 F3 step 2 has no redaction check for `meetings` => fixed (plan/2026-12-23-27-agent-meetings.md, step 2)
+- agy-diff r1: 0 findings
