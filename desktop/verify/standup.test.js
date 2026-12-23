@@ -330,6 +330,15 @@ test('a refused meeting list does not change a passing note', () => {
   includes(report, 'PASS standup-note');
 });
 
+// #173: audio writes "runbook" as "Remba"; an audio note matches on a content word of its script
+test('an audio note matches on content; captions still needs runbook', () => {
+  const heard = text => ({ note: ([q]) => [q, notes({ ...action, text })] });
+  assert.equal(fixture({ mode: 'audio', changes: heard('Update the Remba by Friday.') }).state.note.state, 'done');
+  assert.equal(fixture({ mode: 'audio', changes: heard('Fix the pager.') }).state.note.reason, 'no new action item');
+  assert.equal(fixture({ changes: heard('Update the Remba by Friday.') }).state.note.reason, 'no new action item');
+  assert.equal(fixture({ changes: heard('Update the runbook by Friday.') }).state.note.state, 'done');
+});
+
 test('no notes skips discard', () => {
   const { report } = fixture({ noDiscard: true, changes: { note: ([q]) => [q] } });
   includes(report, 'SKIP standup-notes-discard');
@@ -348,6 +357,11 @@ test('speech pause is bounded and turn state waits for it', () => {
   assert.equal(speechPause({ type: 'answer', text: 'a'.repeat(24) }), 5);
   assert.equal(speechPause({ type: 'answer', text: 'a'.repeat(1000) }), 60);
   assert.equal(speechPause({ type: 'notes' }), 8);
+  // #173: audio waits out a slower speaking rate; captions is unchanged
+  assert.equal(speechPause({ type: 'answer', text: 'a'.repeat(234) }, 'audio'), 38);
+  assert.equal(speechPause({ type: 'answer', text: 'a'.repeat(234) }, 'platform'), 23);
+  assert.equal(speechPause({ type: 'answer', text: 'a'.repeat(1000) }, 'audio'), 90);
+  assert.equal(speechPause({ type: 'notes' }, 'audio'), 12);
   const turn = turns(6, 'audio').find(item => item.id === questionName);
   const question = { type: 'question', kind: 'question', text: turn.text.slice('Hey Factory, '.length), received_at: stamp(1) };
   const reply = { ...answer, received_at: stamp(2) };
