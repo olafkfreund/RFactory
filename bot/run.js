@@ -9,7 +9,24 @@ const crypto = require('crypto');
 const { makeRedactor } = require('../core/src/redact');
 const { buildRendererSource } = require('./avatar/renderer.js');
 const { installSttBridge } = require('./stt-bridge');
-const { SpeechGate } = require(path.join(__dirname, 'node_modules/@vibeconferencing/calls/hearing/speech-gate.js'));
+const { SpeechGate: LibraryGate, MIN_SPEECH_RATIO } = require(path.join(__dirname, 'node_modules/@vibeconferencing/calls/hearing/speech-gate.js'));
+
+// #174: the library judges speech over its own 300 ms lead-in and trailing pad too, so a short request with a comma
+// ("Hey Factory, goodbye") falls under its ratio. lastCore says whether a rejected segment passes without that padding.
+const PAD_FRAMES = 15, CORE_MIN_FRAMES = 30; // 300 ms, 600 ms in 20 ms frames
+class SpeechGate extends LibraryGate {
+  push(chunk, at) {
+    const wasOpen = this.isOpen();
+    super.push(chunk, at);
+    if (!wasOpen && this.isOpen()) this._lead = this._frames.length - 1; // the opening frame is speech, the rest pre-roll
+  }
+  _close() {
+    const frames = this._frames.length;
+    const core = frames - (this._lead || 0) - Math.min(this._silentRun, PAD_FRAMES);
+    this.lastCore = !this._acceptable() && core >= CORE_MIN_FRAMES && this._speechFrames / core >= MIN_SPEECH_RATIO;
+    super._close();
+  }
+}
 const { CALL_EVENTS } = require(path.join(__dirname, 'node_modules/@vibeconferencing/calls/core/call-provider.js'));
 const portraits = require('./avatars/manifest.json').portraits;
 
@@ -86,17 +103,34 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
         joined.set(samples, prefixLen);
         samples = joined;
         startAt = short.start;
-      }
-      state.short = null;
-      const pcm = Buffer.allocUnsafe(samples.length * 2);
-      for (let i = 0; i < samples.length; i++) pcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32768))), i * 2);
-      const n = Math.ceil(pcm.length / 32768), seg = segment++;
-      for (let i = 0; i < n && !closing; i++) send({ type: 'audio', seg, i, n, at: startAt, end: endAt, stream,
-        data: pcm.subarray(i * 32768, (i + 1) * 32768).toString('base64') });
+        state.short = null;
+      } else releaseShort(stream, state); // #174: a held request the join cannot take still goes out, first
+      sendSegment(stream, samples, startAt, endAt);
     } });
     gates.set(stream, gate);
     recent.set(stream, { chunks: [], openAt: null, finalized: false, short: null });
     return gate;
+  }
+
+  function sendSegment(stream, samples, startAt, endAt) {
+    const pcm = Buffer.allocUnsafe(samples.length * 2);
+    for (let i = 0; i < samples.length; i++) pcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32768))), i * 2);
+    const n = Math.ceil(pcm.length / 32768), seg = segment++;
+    for (let i = 0; i < n && !closing; i++) send({ type: 'audio', seg, i, n, at: startAt, end: endAt, stream,
+      data: pcm.subarray(i * 32768, (i + 1) * 32768).toString('base64') });
+  }
+
+  // #174: a short request nothing joined within 2 s goes out alone when its speech, without the gate's padding, passes
+  function releaseShort(stream, state) {
+    const short = state.short;
+    state.short = null;
+    if (!closing && short?.audio) sendSegment(stream, short.audio, short.start, short.end);
+  }
+
+  function joinAudio(first, rest) {
+    const out = new Float32Array(first.length + rest.length);
+    out.set(first); out.set(rest, first.length);
+    return out;
   }
 
   function prefix(state, start, end) {
@@ -123,7 +157,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     // push in the gate's own 20 ms frames, so an open and a close inside one 256 ms tap chunk are both seen
     for (let i = 0; i < samples.length; i += 320) {
       const frame = samples.subarray(i, i + 320), fAt = at + i / 16, fEnd = fAt + frame.length / 16;
-      if (state.short && !gate.isOpen() && fAt - state.short.end > 2000) state.short = null;
+      if (state.short && !gate.isOpen() && fAt - state.short.end > 2000) releaseShort(stream, state);
       const wasOpen = gate.isOpen();
       gate.push(frame, fAt);
       const open = gate.isOpen();
@@ -131,9 +165,20 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
         state.openAt = fAt;
         state.finalized = false;
         if (state.short && fAt >= state.short.end && fAt - state.short.end <= 2000)
-          state.short.prefix = prefix(state, state.short.start, fEnd);
+          state.short.prefix = state.short.audio ? joinAudio(state.short.audio, prefix(state, state.short.end, fEnd))
+            : prefix(state, state.short.start, fEnd);
       } else if (wasOpen && !open) {
-        if (!state.finalized) state.short = { start: Math.max(state.chunks[0].at, state.openAt - 300), end: fAt };
+        if (!state.finalized) {
+          const start = Math.max(state.chunks[0].at, state.openAt - 300), held = state.short?.audio && state.short;
+          // #174: a held request's audio is copied now, as the 4 s buffer no longer covers it when it expires; a later short
+          // stretch within 2 s (a click, or the rest of the request) is added to it instead of replacing it
+          if (held && start - held.end <= 2000 && fAt - held.start <= 25000) {
+            state.short = { start: held.start, end: fAt, audio: joinAudio(held.audio, prefix(state, held.end, fAt)) };
+          } else {
+            if (held) releaseShort(stream, state); // past 25 s, like a segment: the held request goes out as it is
+            state.short = { start, end: fAt, ...(gate.lastCore ? { audio: prefix(state, start, fAt) } : {}) };
+          }
+        }
         state.openAt = null;
       }
     }
@@ -149,7 +194,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   function onAudio({ stream, at, pcm, event }) {
     if (closing) return;
     if (event === 'attached') { newGate(stream); lastSpeech.delete(stream); return; }
-    if (event === 'detached') { gates.get(stream)?.flush(); gates.delete(stream); recent.delete(stream); lastSpeech.delete(stream); return; }
+    if (event === 'detached') { gates.get(stream)?.flush(); if (recent.get(stream)?.short) releaseShort(stream, recent.get(stream)); gates.delete(stream); recent.delete(stream); lastSpeech.delete(stream); return; }
     if (!pcm?.length || !gates.has(stream)) return;
     if (!heardPcm) { heardPcm = true; if (noAudioTimer) d.clock.clearTimeout(noAudioTimer); send({ type: 'hearing', state: 'own' }); }
     const first = at - pcm.length / 16;

@@ -124,6 +124,32 @@ test('each creation failure deletes the VMI before returning boot-failed', async
   }
 });
 
+// #174: the destroy line names the boot step; the guard's reason (which can hold an exception message) never reaches it
+test('a boot failure logs its step and HTTP status, never the error text', async () => {
+  const steps = { createVmi: 'create', getVmi: 'create', listPods: 'pod', createPolicy: 'policy', createGuardEntry: 'policy', unpauseVmi: 'unpause' };
+  for (const [stage, step] of Object.entries(steps)) {
+    const ctx = setup(stage);
+    await ctx.lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' });
+    assert.match(ctx.logs.find(line => line.includes('reason=boot-failed')), new RegExp(`reason=boot-failed step=${step}$`), stage);
+  }
+  const secret = 'token=sk-synthetic-0000'; // the guard answers not ready with it until the boot gives up
+  const guarded = setup(undefined, {});
+  guarded.k8s.createVmi = async manifest => { guarded.calls.push('createVmi'); return { metadata: { uid: vmiUID } }; };
+  const lc = createLifecycle(guarded.config, { k8s: guarded.k8s, clock: { now: () => 0, sleep: async () => {}, setInterval: () => 0, clearInterval: () => {} },
+    listenTcp: () => ({ close() {} }), guard: async () => ({ ready: false, reason: secret }), preflight: async () => {}, log: line => guarded.logs.push(line) });
+  assert.equal((await lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' })).error, 'boot-failed');
+  const line = guarded.logs.find(l => l.includes('reason=boot-failed'));
+  assert.match(line, /step=guard$/);
+  assert.ok(!guarded.logs.join('\n').includes(secret));
+  const paused = setup(undefined, { pausedAfter: 1000 }); // never Paused: the 60 polls give up
+  await paused.lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' });
+  assert.match(paused.logs.find(l => l.includes('reason=boot-failed')), /step=paused$/);
+  const status = setup(undefined);
+  status.k8s.createVmi = async () => { throw new Error('POST /apis/kubevirt.io/v1/namespaces/rfactory-desktops/virtualmachineinstances: 422'); };
+  await status.lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' });
+  assert.match(status.logs.find(l => l.includes('reason=boot-failed')), /step=create status=422$/);
+});
+
 test('a destroy that lands during boot deletes the VMI and never unpauses or tracks it', async () => {
   const ctx = setup();
   let land;
