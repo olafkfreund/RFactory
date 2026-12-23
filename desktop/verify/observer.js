@@ -75,9 +75,11 @@ if (fs.existsSync(path.join(dir, 'end'))) stop();
       }
       await Promise.race([wait(1000), stopped]);
     }
-  } catch {
+  } catch (error) {
     if (!controller.signal.aborted) {
-      console.error('observer failed');
+      // #169: the calls library's join code (lobby-timeout, denied, bot-check, ...) says why a guest did not join
+      const code = typeof error?.code === 'string' && /^[a-z-]{1,40}$/.test(error.code) ? error.code : 'error';
+      console.error(`observer failed ${code}`);
       process.exitCode = 1;
     }
   } finally {
