@@ -4458,9 +4458,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-173-audio-pace.md": {
-    "mtime": 1798051353.26138,
-    "seen": 1798051360.2305446,
-    "ast_hash": "558bcb9eede7579afd589adf0dd8cb5c",
+    "mtime": 1798051544.0028913,
+    "seen": 1798051548.6323073,
+    "ast_hash": "6ff2a3d3502a4fd45253b86900c70516",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {
