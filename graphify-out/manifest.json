@@ -2190,9 +2190,9 @@
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
-    "mtime": 1798026411.6012259,
-    "seen": 1798027784.6979165,
-    "ast_hash": "dc7b54ceec3cc1993e7bafc07fd02c3f",
+    "mtime": 1798027945.6641324,
+    "seen": 1798027951.6724732,
+    "ast_hash": "ae1b588a69bd51bd060def5e84a74e7a",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
@@ -4350,15 +4350,15 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-157-call-scoped-results.md": {
-    "mtime": 1798027413.3634472,
-    "seen": 1798027784.6982524,
-    "ast_hash": "ec76875654ebec3185913fd1667d140b",
+    "mtime": 1798027916.527708,
+    "seen": 1798027951.6729512,
+    "ast_hash": "f4dbe7ec210ee6ef39b4ee47538f7cc9",
     "semantic_hash": ""
   },
   "plan/2026-12-23-158-reject-durable.md": {
-    "mtime": 1798027413.409198,
-    "seen": 1798027784.6982548,
-    "ast_hash": "8114add463600f528f62c4dc921b1928",
+    "mtime": 1798027921.9727879,
+    "seen": 1798027951.6729536,
+    "ast_hash": "860d7dc97b968a56e64d918f20df6e1b",
     "semantic_hash": ""
   },
   "spec/2026-12-23-157-call-scoped-results.md": {
