@@ -115,3 +115,42 @@ Report once per mode (`platform`, `audio`), or write `not run`.
 
 **New issues:** <links>
 ```
+
+## Synthetic standup
+
+`desktop/verify/standup.sh` runs a scripted standup without people. It joins 5 to 10 synthetic guests (default 6) to the test Meet, starts the bot's call for the test project, lets the guests speak in turn, and judges the call from its event stream. Nobody has to sit in the Meet.
+
+**What the guests say.** Each guest gives a status update (yesterday, today, blockers) that must not wake the bot, then asks one of the ten questions above. One guest also asks a follow-up, dictates an action item ("Hey Factory, action item for Dev: update the runbook by Friday.") and ends the call ("Hey Factory, goodbye."). In captions mode an unscored warm-up question comes first.
+
+**Before the run.**
+
+- Nothing else may use the test project's call slot: the script refuses to start while a call runs, and stops only the call it started.
+- A display (`xvfb-run -a`), Google Chrome, docker, and installed `bot/node_modules`.
+- The environment of the readiness check (`VERIFY_SERVER_URL`, `VERIFY_APPROVER_COOKIE`, `VERIFY_PROJECT_ID`, `VERIFY_MEET_LINK`, `CHROME_PATH`), plus:
+
+| Variable | Meaning |
+|---|---|
+| `VERIFY_TTS_IMAGE` | The `rfactory-web` image, already pulled. Its piper makes the audio in a container without network. |
+| `VERIFY_WAV_DIR` | Keeps the audio. A filled directory is reused, so a second run needs no container. |
+| `VERIFY_AUDIO_ONLY=1` | Makes and checks the audio, then exits without contacting the server. |
+| `VERIFY_LISTEN` | `platform` (Meet captions, the default) or `audio` (own transcription). One mode per run. |
+| `VERIFY_KEEP` | A directory that does not exist yet. The events, the run log and the guests' logs are copied there. |
+
+**The run.**
+
+```sh
+VERIFY_AUDIO_ONLY=1 desktop/verify/standup.sh 6   # audio first
+xvfb-run -a desktop/verify/standup.sh 6           # the call
+```
+
+**The report.** One line per check, named `standup-<check>`:
+
+- `PASS` and `FAIL`: judged from the events. The exit code is non-zero on any `FAIL`.
+- `SKIP`: not run, because a guest did not join or an earlier turn left the call in an unclear state. A missed turn is never retried.
+- `NOT CHECKED`: only a person can judge it. That covers whether an answer was on topic, whether the follow-up was understood from context, whether the answers were audible, and, in `audio` mode, who spoke. Read the kept events for these.
+- `<turn>-seconds` is the time from the question event to the answer event. The bot starts speaking after that.
+- `<turn>-no-wake` on a status update means no false wake was observed. It does not prove that Meet delivered the update.
+
+The report has no question or answer text. The kept events do: they hold board text of the test project, so keep the directory local and delete it after the results are posted.
+
+**Limits.** The guests have two voices at different speeds, not ten voices. The script does not test people talking over each other, an interruption, or both listening modes in one call. Those stay open on the issue.
