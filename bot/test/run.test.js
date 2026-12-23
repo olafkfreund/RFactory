@@ -1159,6 +1159,22 @@ test('a click within 2 s does not replace a held request', async () => {
   s.msg({ type: 'leave' }); await s.done;
 });
 
+// #174 review r2: clicks every 1.5 s must not grow a held request past the 25 s segment limit
+test('a held request stops growing at 25 s', async () => {
+  const s = await audioJoined({ realGate: true });
+  const voice = fixture('hey-factory-goodbye.wav'), samples = new Int16Array(voice.length + 64 * 16000);
+  samples.set(voice);
+  for (let at = voice.length + 24000; at < voice.length + 60 * 16000; at += 24000) samples.fill(16000, at, at + 300 * 16);
+  feed(s, samples);
+  const pieces = s.out.filter((m) => m.type === 'audio');
+  for (const seg of new Set(pieces.map((p) => p.seg))) {
+    const bytes = pieces.filter((p) => p.seg === seg).reduce((n, p) => n + Buffer.from(p.data, 'base64').length, 0);
+    assert.ok(bytes / 32000 <= 25.1, `segment ${seg}: ${bytes / 32000} s`);
+  }
+  assert.strictEqual(pieces[0].at, 0);
+  s.msg({ type: 'leave' }); await s.done;
+});
+
 test('a 200 or 300 ms click is still dropped', async () => {
   for (const ms of [200, 300]) {
     const s = await audioJoined({ realGate: true });

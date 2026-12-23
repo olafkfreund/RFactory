@@ -120,6 +120,8 @@ Revert the commit. Then re-import the images from the previous main and restore 
 
 1. The held request's audio is copied when it closes, not read from the 4 s chunk buffer when it expires. By expiry the buffer no longer covers a request longer than about 2 s, so its start (the wake word) was lost. The join path uses the copy too. A later short stretch within 2 s, such as a click or the rest of the request, is added to a held request instead of replacing it (diff review r1, F1 and F2).
 2. The status regex is `/: ([1-5]\d\d)$/`, stricter than the plan's `/: (\d{3})$/` (diff review r1, F4).
+3. A held request grows by merging only while it is at most 25 s long, the same limit as a segment. Beyond that it is released as it is. The join's final path releases a held request it cannot take, instead of dropping it (diff review r2, F1 and F2).
+4. The subclass keeps the name `SpeechGate` in `bot/run.js` (it shadows the library import, so `d.SpeechGate` needs no rename). It also overrides `push`, only to record `_lead` (diff review r2, F3).
 
 ## Evidence
 
@@ -131,6 +133,7 @@ Revert the commit. Then re-import the images from the previous main and restore 
 - 1: `node --test bot/test/*.test.js` → tests 102, pass 97, fail 0 (main: 99/94/0, same skips)
 - 2: `RFACTORY_REQUIRE_BROWSER=1 node --test core/test/*.test.js web/test/*.test.js` (verify worktree) → tests 1658, pass 1657, fail 0, skipped 1
 - 1 (deviation 1): `node --test bot/test/run.test.js` → pass 79, fail 0; against the previous run.js → pass 77, fail 2 ('a held request longer than 2 s keeps its start', 'a click within 2 s does not replace a held request')
+- 1 (deviation 3): `node --test bot/test/run.test.js` → pass 80, fail 0; against the previous run.js → pass 79, fail 1 ('a held request stops growing at 25 s')
 - O1: `node --test bot/test/run.test.js` → 'a short request nothing joins goes out alone after 2 s' passes
 - O2: `node --test bot/test/run.test.js` → click, echo-cut and all existing real-gate tests pass; removing the echo-cut clearing makes 2 tests fail
 
@@ -145,3 +148,8 @@ Revert the commit. Then re-import the images from the previous main and restore 
 - claude-diff r1 F2 a later rejected stretch within 2 s replaces a held request => fixed (deviation 1)
 - claude-diff r1 F3 no test for step=paused => fixed (k8s-lifecycle test pausedAfter case)
 - claude-diff r1 F4 status regex differs from the plan => fixed (deviation 2 records it)
+- claude-diff r2: 4 findings
+- claude-diff r2 F1 [blocker] the held audio has no cap: a request plus clicks every 1.5 s made one 59 s segment => fixed (deviation 3)
+- claude-diff r2 F2 a held request the join cannot take (over 25 s) is dropped, not sent => fixed (deviation 3)
+- claude-diff r2 F3 the plan says CoreGate overriding only _close; the code keeps the name SpeechGate and also overrides push => fixed (deviation 4 records it)
+- claude-diff r2 F4 a held request is released only on the next frame or detach => rejected: the Meet tap streams continuous PCM, and detach releases it; already a plan trap

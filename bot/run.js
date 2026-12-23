@@ -103,8 +103,8 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
         joined.set(samples, prefixLen);
         samples = joined;
         startAt = short.start;
-      }
-      state.short = null;
+        state.short = null;
+      } else releaseShort(stream, state); // #174: a held request the join cannot take still goes out, first
       sendSegment(stream, samples, startAt, endAt);
     } });
     gates.set(stream, gate);
@@ -172,9 +172,12 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
           const start = Math.max(state.chunks[0].at, state.openAt - 300), held = state.short?.audio && state.short;
           // #174: a held request's audio is copied now, as the 4 s buffer no longer covers it when it expires; a later short
           // stretch within 2 s (a click, or the rest of the request) is added to it instead of replacing it
-          if (held && start - held.end <= 2000) {
+          if (held && start - held.end <= 2000 && fAt - held.start <= 25000) {
             state.short = { start: held.start, end: fAt, audio: joinAudio(held.audio, prefix(state, held.end, fAt)) };
-          } else state.short = { start, end: fAt, ...(gate.lastCore ? { audio: prefix(state, start, fAt) } : {}) };
+          } else {
+            if (held) releaseShort(stream, state); // past 25 s, like a segment: the held request goes out as it is
+            state.short = { start, end: fAt, ...(gate.lastCore ? { audio: prefix(state, start, fAt) } : {}) };
+          }
         }
         state.openAt = null;
       }
