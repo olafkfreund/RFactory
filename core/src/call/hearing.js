@@ -13,7 +13,12 @@ const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 // "why did the build stop?" and "should we leave FCT-1 blocked?" are questions)
 const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|good[\s-]?bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
-const ACTION = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
+const ACTION = /^[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
+// #190: Meet's captions can drop the greeting, so in captions a bare "Factory" opening the block wakes before a command:
+// a share names the board or screen in its first sentence, a change names its object ("Factory build is red" stays silent)
+const BARE = /^[\s"'“‘(]*factory$/i;
+const BARE_SHARE = /^[^.!?…]*\b(?:board|screen)\b/i;
+const BARE_ACTION = new RegExp(ACTION.source + String.raw`\s+(?:the|a|an|my|our|card|fct)\b`, 'i');
 const FCT_KEY = String.raw`fct(?:\s*-\s*|\s+)(\d+)`;
 const TEST_WATCH = new RegExp(`^tell me when the tests on ${FCT_KEY} finish[.!?…]*$`, 'i');
 const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
@@ -101,20 +106,22 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
         while (match) {
           const next = wake.exec(block.text);
           const rest = block.text.slice(match.index + match[0].length);
-          const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest));
           const addressed = block.text.slice(match.index + match[0].length, next?.index ?? block.text.length)
             .replace(/^[\s,.:;!?…–—-]+/, '').trim();
-          if (accepted) remainders.push(addressed);
           // punctuation-insensitive ("FCT-163" = "FCT 163"), so an edit to punctuation alone is the same request
           const n = addressed.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
           const slot = block.slots[i] ??= { history: [], moved: false, watched: false, stopped: false };
           const watch = testWatch && TEST_WATCH.exec(addressed);
           const stop = stageStop && STOP.exec(addressed);
           const key = watch ? undefined : cardTarget(addressed);
-          if (!accepted || slot.cardKey !== key) invalidate(slot);
           const kind = watch ? 'watch' : key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate'
             : stop ? 'stop' : stageStop && !STOP_OTHER_TOPIC.test(addressed) && STOP_UNCLEAR.test(addressed) ? 'stop-clarify'
               : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
+          const bare = pattern === CAPTION_WAKE && match.index === 0 && BARE.test(match[0]);
+          const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest) || bare && (kind === 'note'
+            || kind === 'share' && (key || BARE_SHARE.test(addressed)) || kind === 'action' && BARE_ACTION.test(addressed)));
+          if (accepted) remainders.push(addressed);
+          if (!accepted || slot.cardKey !== key) invalidate(slot);
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.

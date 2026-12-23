@@ -120,7 +120,7 @@ Report once per mode (`platform`, `audio`), or write `not run`.
 
 `desktop/verify/standup.sh` runs a scripted standup without people. It joins 5 to 10 synthetic guests (default 6) to the test Meet, starts the bot's call for the test project, lets the guests speak in turn, and judges the call from its event stream. Nobody has to sit in the Meet.
 
-**What the guests say.** Each guest gives a status update (yesterday, today, blockers) that must not wake the bot, then asks one of the ten questions above. One guest also asks a follow-up, dictates an action item ("Hey Factory, action item for Dev: update the runbook by Friday.") and ends the call ("Hey Factory, goodbye."). In captions mode an unscored warm-up question comes first.
+**What the guests say.** Each guest gives a status update (yesterday, today, blockers) that must not wake the bot, then asks one of the ten questions above. One guest also asks a follow-up, dictates an action item ("Hey Factory, please note an action item for Dev: update the runbook by Friday.") and ends the call ("Hey Factory, goodbye."). In captions mode an unscored warm-up question comes first.
 
 **Before the run.**
 
@@ -132,7 +132,7 @@ Report once per mode (`platform`, `audio`), or write `not run`.
 | Variable | Meaning |
 |---|---|
 | `VERIFY_TTS_IMAGE` | The `rfactory-web` image, already pulled. Its piper makes the audio in a container without network. |
-| `VERIFY_WAV_DIR` | Keeps the audio. A filled directory is reused, so a second run needs no container. |
+| `VERIFY_WAV_DIR` | Keeps the audio, in a subdirectory named after the script (its lines, voices and speeds). The same script reuses it, so a second run needs no container. A changed script makes new audio ([#190](https://github.com/olafkfreund/RFactory/issues/190)). |
 | `VERIFY_AUDIO_ONLY=1` | Makes and checks the audio, then exits without contacting the server. |
 | `VERIFY_LISTEN` | `platform` (Meet captions, the default) or `audio` (own transcription). One mode per run. |
 | `VERIFY_KEEP` | A directory that does not exist yet. The events, the run log and the guests' logs are copied there. |
@@ -168,12 +168,14 @@ The report has no question or answer text. The kept events do: they hold board t
 |---|---|---|
 | `warmup` | Ana | "Hey Factory, can you hear us?" (captions mode only, not scored) |
 | `p1-update` | Ana | A status update that must not wake the bot |
-| `share` | Ben | "Hey Factory, share the board." |
+| `share` | Ben | "Hey Factory, please share the board." |
 | `issues` | Chloe | "Hey Factory, show us the issue list." |
-| `decision` | Dev | "Hey Factory, decision: we ship the login fix on Friday." |
-| `card` | Elin | "Hey Factory, create a card for the login timeout." |
-| `note` | Ana | "Hey Factory, action item for Dev: update the runbook by Friday." |
+| `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
+| `card` | Elin | "Hey Factory, please create a card for the login timeout." |
+| `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
 | `leave` | Ana | "Hey Factory, goodbye." |
+
+The commands start with "please". Meet's captions can lose the first word of a fresh request ([#190](https://github.com/olafkfreund/RFactory/issues/190)): if that word is "please", the request still works, and the captions judge accepts it.
 
 **What the script does in the call.** It acts as the approver on the call page's routes:
 
@@ -193,7 +195,7 @@ If the run stops early, ending the call stops the share and expires the pending 
 **Before the run.**
 
 - Use a test project with one repository. In a project with several repositories, the bot asks which repository the card is for, and no proposal is made.
-- The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses `$VERIFY_WAV_DIR/demo`. Make it once first:
+- The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses its own cache under `$VERIFY_WAV_DIR/demo`. Make it once first:
 
 ```sh
 VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6

@@ -132,6 +132,14 @@ test('a question before asked is counted', () => {
   includes(report, 'PASS standup-p1-ask-answered');
 });
 
+// #190: Meet's captions can drop the first word of a fresh request; the "please" lead-in exists to be lost
+test('a captions command heard without its leading "please" passes; other text stays ambiguous', () => {
+  const lost = fixture({ changes: { note: ([q, ...rest]) => [{ ...q, text: 'NOTE AN ACTION ITEM FOR DEV UPDATE THE RUNBOOK BY FRIDAY' }, ...rest] } });
+  assert.equal(lost.state.note.state, 'done');
+  const other = fixture({ changes: { note: ([q, ...rest]) => [{ ...q, text: 'AN ACTION ITEM FOR DEV UPDATE THE RUNBOOK BY FRIDAY' }, ...rest] } });
+  assert.deepEqual(other.state.note, { state: 'failed', reason: 'ambiguous' });
+});
+
 // #170: audio transcripts are not exact; audio matches the heard question on its kind only
 test('a misheard question passes in audio and stays ambiguous in captions', () => {
   const misheard = ([q, a]) => [{ ...q, text: 'HOW MANY CARS ARE IN PROGRESS' }, a];
@@ -688,7 +696,7 @@ test('demo CLI: scenario switch and decide', t => {
   const run = (env, ...args) => spawnSync(process.execPath, [require.resolve('./standup.js'), ...args], {
     encoding: 'utf8', env: { ...process.env, VERIFY_PROJECT_ID: 'disposable', ...env } });
   assert.equal(run({ VERIFY_SCENARIO: 'bogus' }, 'manifest', '6', 'platform').status, 2);
-  assert.match(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, create a card for the login timeout\.$/m);
+  assert.match(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, please create a card for the login timeout\.$/m);
   assert.doesNotMatch(run({}, 'manifest', '6', 'platform').stdout, /^card\t/m);
   const events = path.join(dir, 'events.jsonl'), log = path.join(dir, 'run.jsonl');
   fs.writeFileSync(events, [{ type: 'question', kind: 'action' }, ...cardFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');

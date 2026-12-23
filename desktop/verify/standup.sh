@@ -137,6 +137,9 @@ if [[ -n ${VERIFY_WAV_DIR:-} ]]; then
   wav_dir=$VERIFY_WAV_DIR
   # the demo lines get their own cache, so a filled standup cache is never taken for them
   if [[ $scenario == demo ]]; then wav_dir=$VERIFY_WAV_DIR/demo; fi
+  # #190: WAVs are named by turn id, so key the cache by the script (text, voice, speed); a changed line makes new audio
+  need_cmds sha256sum cut
+  wav_dir=$wav_dir/$(sha256sum -- "$work/manifest" | cut -c1-16)
   mkdir -p -- "$wav_dir"
   wavs=$(cd -- "$wav_dir" && pwd)
 fi
