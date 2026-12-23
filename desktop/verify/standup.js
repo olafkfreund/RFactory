@@ -66,6 +66,11 @@ function speechPause(event) {
 }
 
 const normalize = text => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// #170: words every scripted question shares carry no signal about which question was heard
+const COMMON = new Set(['which', 'what', 'those', 'this', 'that', 'have', 'many', 'from', 'with', 'there', 'their', 'about',
+  'factory', 'card', 'cards']);
+const content = text => new Set(normalize(text).split(' ').filter(word => word.length >= 4 && !COMMON.has(word)));
+const sharesContent = (heard, script) => { const words = content(heard); return [...content(script)].some(word => words.has(word)); };
 const time = value => new Date(value).getTime();
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
@@ -93,8 +98,10 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
     (turn.kind !== 'ask' && question.kind !== turn.kind) ||
-    // #170: an audio transcript is not exact ("cars" for "cards"), so audio matches on the kind alone
-    (mode !== 'audio' && normalize(question.text) !== normalize(turn.text.slice(wake.length))))) return finish(failed('ambiguous'));
+    // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
+    // question, one shared content word, so a late transcript of another turn cannot pass
+    (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
+      : normalize(question.text) !== normalize(turn.text.slice(wake.length))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
   if (terminal && (turn.kind !== 'leave' || terminal.state !== 'stopped')) return finish(failed('call ended'));

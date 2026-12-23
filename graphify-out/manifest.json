@@ -4410,9 +4410,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.js": {
-    "mtime": 1798048266.7390091,
-    "seen": 1798048385.0975537,
-    "ast_hash": "287f5e10be35267aa0b58a155707b2a4",
+    "mtime": 1798048654.6520052,
+    "seen": 1798048762.6786995,
+    "ast_hash": "139e6cc370d4125098164e6a40317c0b",
     "semantic_hash": ""
   },
   "desktop/verify/standup.sh": {
@@ -4422,9 +4422,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.test.js": {
-    "mtime": 1798048265.7013907,
-    "seen": 1798048385.0975585,
-    "ast_hash": "bd5c4a9aa5df4607e405b43a1cc1a404",
+    "mtime": 1798048661.8177898,
+    "seen": 1798048762.6787062,
+    "ast_hash": "a8c1199a87e2da34d669dad78ceec847",
     "semantic_hash": ""
   },
   "intent/2026-12-23-57-synthetic-standup.md": {
@@ -4446,9 +4446,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-170-audio-wake.md": {
-    "mtime": 1798048208.5485616,
-    "seen": 1798048385.098491,
-    "ast_hash": "50fc4a5b3aad129c4848666b3520a810",
+    "mtime": 1798048756.0913982,
+    "seen": 1798048762.679764,
+    "ast_hash": "8c095ee0f283f6bb6b8a86e90d89e854",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {

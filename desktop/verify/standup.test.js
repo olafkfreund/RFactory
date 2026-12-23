@@ -132,7 +132,7 @@ test('a question before asked is counted', () => {
 
 // #170: audio transcripts are not exact; audio matches the heard question on its kind only
 test('a misheard question passes in audio and stays ambiguous in captions', () => {
-  const misheard = ([q, a]) => [{ ...q, text: 'WHICH CARS ARE IN THE BACKLOG' }, a];
+  const misheard = ([q, a]) => [{ ...q, text: 'HOW MANY CARS ARE IN PROGRESS' }, a];
   const audio = fixture({ mode: 'audio', changes: { [questionName]: misheard } });
   assert.equal(audio.state[questionName].state, 'done');
   includes(audio.report, `PASS standup-${questionName}-answered`);
@@ -142,6 +142,13 @@ test('a misheard question passes in audio and stays ambiguous in captions', () =
   assert.equal(note.state.note.state, 'done');
   const wrongKind = fixture({ mode: 'audio', changes: { note: ([q, ...rest]) => [{ ...q, kind: 'next' }, ...rest] } });
   assert.deepEqual(wrongKind.state.note, { state: 'failed', reason: 'ambiguous' });
+  // a question with no content word of its own script (a late transcript of another turn) stays ambiguous
+  for (const text of ['give a standup', 'HOW MANY CARDS ARE IN PROGRESS', 'which card has the highest priority']) {
+    const stray = fixture({ mode: 'audio', changes: { 'p4-ask': ([q, a]) => [{ ...q, kind: 'question', text }, a] } });
+    assert.deepEqual(stray.state['p4-ask'], { state: 'failed', reason: 'ambiguous' }, text);
+  }
+  const followup = fixture({ mode: 'audio', changes: { followup: ([q, a]) => [{ ...q, text: 'in which of those is the oldest' }, a] } });
+  assert.equal(followup.state.followup.state, 'done');
 });
 
 test('speaker mismatch is scored in captions', () => {
