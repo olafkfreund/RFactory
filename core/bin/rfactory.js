@@ -4,11 +4,11 @@ const { parseArgs } = require('node:util');
 const { login, logout, readSession } = require('../src/rfactory-auth.js');
 const { DEFAULT_URL, createClient, failure, sanitize, targetUrl } = require('../src/rfactory-client.js');
 
-const SCOPED = new Set(['standup', 'review', 'actions', 'shares', 'investigations', 'meetings', 'join', 'leave', 'heard']);
+const SCOPED = new Set(['standup', 'review', 'actions', 'shares', 'investigations', 'meetings', 'notes', 'join', 'leave', 'heard']);
 const USAGE = [
   'Usage: rfactory <command> [--url <base-url>] [--json]',
   '  login | logout | status | projects',
-  '  standup | actions | shares | investigations | meetings | leave | heard  --project <id-or-slug>',
+  '  standup | actions | shares | investigations | meetings | notes | leave | heard  --project <id-or-slug>',
   '  review --project <id-or-slug> [card_key]',
   '  join --project <id-or-slug> [--listen auto|platform|audio] <link>',
 ].join('\n');
