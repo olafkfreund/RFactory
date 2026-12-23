@@ -1031,7 +1031,7 @@ async function audioJoined(over = {}) {
     partial() { this.callbacks.onPartial({ audio: Float32Array.of(0.5) }); }
   }
   const s = await joined({ ...over, order, env: { RFACTORY_LISTEN: 'audio', ...over.env },
-    SpeechGate: over.realGate ? require('../node_modules/@vibeconferencing/calls/hearing/speech-gate.js').SpeechGate : Gate,
+    SpeechGate: over.realGate ? undefined : Gate, // realGate: the bot's own default gate
     installSttBridge: async (host, opts) => {
       onAudio = opts.onAudio;
       order.push('install');
@@ -1115,6 +1115,45 @@ test('an echo cut discards a dropped short stretch, so it is never joined across
   const pieces = s.out.filter((m) => m.type === 'audio');
   assert.strictEqual(new Set(pieces.map((p) => p.seg)).size, 1);
   assert.ok(pieces[0].at >= 1600, `start ${pieces[0].at}: joined across the echo cut`);
+  s.msg({ type: 'leave' }); await s.done;
+});
+
+// #174: "Hey Factory, goodbye!" has a speech ratio of 0.35 with the gate's padding, under the library's 0.4
+test('a short request nothing joins goes out alone after 2 s', async () => {
+  const s = await audioJoined({ realGate: true });
+  const voice = fixture('hey-factory-goodbye.wav'), samples = new Int16Array(voice.length + 3 * 16000);
+  samples.set(voice);
+  feed(s, samples);
+  const pieces = s.out.filter((m) => m.type === 'audio');
+  assert.strictEqual(new Set(pieces.map((p) => p.seg)).size, 1);
+  assert.ok(pieces.reduce((n, p) => n + Buffer.from(p.data, 'base64').length, 0) / 32000 > 1.2);
+  s.msg({ type: 'leave' }); await s.done;
+});
+
+test('a 200 or 300 ms click is still dropped', async () => {
+  for (const ms of [200, 300]) {
+    const s = await audioJoined({ realGate: true });
+    const samples = new Int16Array(16000 * 4);
+    samples.fill(16000, 16000, 16000 + ms * 16);
+    feed(s, samples);
+    assert.strictEqual(s.out.filter((m) => m.type === 'audio').length, 0, `${ms} ms`);
+    s.msg({ type: 'leave' }); await s.done;
+  }
+});
+
+test('an echo cut drops a held short request', async () => {
+  const now = { value: 0 };
+  const s = await audioJoined({ realGate: true, now });
+  s.audio({ stream: 'a', event: 'attached' });
+  const voice = fixture('hey-factory-goodbye.wav');
+  let t = 0;
+  for (let i = 0; i < voice.length; i += 320) { t += 20; s.audio({ stream: 'a', at: t, pcm: voice.subarray(i, i + 320) }); }
+  for (let k = 0; k < 40; k++) { t += 20; s.audio({ stream: 'a', at: t, pcm: new Int16Array(320) }); }
+  now.value = t; s.msg({ type: 'speak', seq: 1, wav: 'AAAA' }); await tick();
+  t += 20; s.audio({ stream: 'a', at: t, pcm: new Int16Array(320).fill(16000) });   // inside the playback window
+  now.value = t + 100; s.speaks[0].resolve({ cancelled: false }); await tick();
+  for (let k = 0; k < 200; k++) { t += 20; s.audio({ stream: 'a', at: t, pcm: new Int16Array(320) }); }
+  assert.strictEqual(s.out.filter((m) => m.type === 'audio').length, 0);
   s.msg({ type: 'leave' }); await s.done;
 });
 

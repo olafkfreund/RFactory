@@ -122,6 +122,11 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test bot/test/run.test.js` → pass 77, fail 0 (goodbye one segment; 200/300 ms clicks dropped; wake-pause-question still one segment; echo cut drops the held request)
+- 1 red: `node --test bot/test/run.test.js` against the pre-change bot/run.js → pass 76, fail 1 (the goodbye test)
+- O1: `node --test bot/test/run.test.js` → 'a short request nothing joins goes out alone after 2 s' passes
+- O2: `node --test bot/test/run.test.js` → click, echo-cut and all existing real-gate tests pass; removing the echo-cut clearing makes 2 tests fail
+
 ## Review triage
 
 - codex-plan r1: 3 findings
