@@ -303,6 +303,52 @@ test('a private key stays hidden after its BEGIN leaves the log buffer, until it
   await f.manager.stop('owner@example.com');
 });
 
+async function logFrames(batches) {
+  const f = setup(); await f.manager.recover(); await f.manager.startCall(1, { desktop: f.desktop });
+  let batch = 0;
+  const provider = async () => ({ repo: 'notes-api', sha: 'a'.repeat(40), at: new Date(f.clock.now()).toISOString(), lines: batches[batch++] });
+  assert.equal((await f.manager.openFor('owner@example.com', { view: 'log', provider, title: 'Log' })).status, 200);
+  await until(() => f.entries.at(-1).state === 'running');
+  const frames = [f.calls.find((c) => c[0] === 'openView')[3].lines];
+  const updates = () => f.calls.filter((c) => c[0] === 'updateView');
+  while (frames.length < batches.length) {
+    await tick(); f.clock.advance(5000);
+    await until(() => updates().length === frames.length);
+    frames.push(updates().at(-1)[2].lines);
+  }
+  await f.manager.stop('owner@example.com');
+  return frames;
+}
+
+test('#139 (a) the first visible line stays masked when the opening batch evicts the seed', async () => {
+  const [frame] = await logFrames([['f'.repeat(80), ...Array(200).fill('ab~'.repeat(14)),
+    'shortpayload', ...Array(199).fill('')]]);
+  assert.equal(frame.length, 200);
+  assert.equal(frame[0], '[redacted]');
+});
+
+test('#139 (b) a later poll masks a continuation after the seed was evicted', async () => {
+  for (const cr of ['', '\r']) {
+    const chain = 'ab~'.repeat(14) + cr;
+    const frames = await logFrames([['f'.repeat(80) + cr, ...Array(399).fill(chain)], [chain], ['shortpayload' + cr]]);
+    assert.equal(frames[2].at(-1), '[redacted]' + cr);
+  }
+});
+
+test('#139 (c) masks from an oversized opening batch stay aligned on the next poll', async () => {
+  const chain = 'ab~'.repeat(14);
+  const [, frame] = await logFrames([['f'.repeat(80), ...Array(449).fill(chain)], [chain, 'shortpayload', '', 'visible text']]);
+  assert.deepEqual(frame.slice(-4), ['[redacted]', '[redacted]', '', 'visible text']);
+});
+
+test('#139 (d) frames before the first eviction match a fresh scan', async () => {
+  const batches = [['f'.repeat(41), 'a'.repeat(39)], ['visible text']];
+  const redactor = makeRedactor([KEY]);
+  const [first, second] = await logFrames(batches);
+  assert.deepEqual(first, redactor.logSafeWindow(batches[0]).slice(-200));
+  assert.deepEqual(second, redactor.logSafeWindow(batches.flat()).slice(-200));
+});
+
 test('a Stop naming an entry ends only that entry and refuses any other id', async () => {
   const f = setup();
   await f.manager.recover();
