@@ -3073,3 +3073,23 @@ test('agreed card HTTP approval sends the listed description once and only retri
     assert.ok(!JSON.stringify([history, journalRows(), sends]).includes(marker));
   }
 });
+
+test('card review attempts need the switch and ?attempts=1, and are redacted', async (t) => {
+  const secret = 'synthetic-secret-value-0123456789';
+  const reads = [];
+  const attemptSource = { reviewData: async (key, opts) => {
+    reads.push(opts);
+    return { found: true, card: { card_key: key }, discussion: { available: false }, freshness: boardData.freshness,
+      ...(opts?.attempts ? { work: { state: 'ok', attempts: { plan: [], code: [], test: [{ task_id: 't', failing_tests: [`${'x'.repeat(490)}${secret}`] }] } } } : {}) };
+  } };
+  const app = (enabled) => start(t, { source: attemptSource, brain: fakeBrain, redactor: makeRedactor([secret]), scope: { review_attempts_enabled: enabled } });
+  const on = await app(true);
+  const text = await (await on('/api/review/AF-1?attempts=1')).text();
+  assert.equal(JSON.parse(text).attempts.test.length, 1);
+  assert.ok(!text.includes(secret.slice(0, 8)));
+  assert.equal((await on('/api/review/AF-1?attempts=1', {}, 'other@example.com')).status, 403);
+  for (const url of ['/api/review/AF-1', '/api/review/AF-1?attempts=true']) assert.equal((await (await on(url)).json()).attempts, undefined);
+  const off = await app(false);
+  assert.equal((await (await off('/api/review/AF-1?attempts=1')).json()).attempts, undefined);
+  assert.deepEqual(reads, [{ attempts: true }, undefined, undefined, undefined]);
+});

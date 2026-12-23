@@ -60,6 +60,17 @@ test('stage stop requires a boolean and a writable CFactory source', t => {
   assert.throws(() => f.load([], env), /^Error: invalid-scope$/);
 });
 
+test('review attempts switch is a boolean for a CFactory source only', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  f.scope.review_attempts_enabled = 'true';
+  assert.throws(() => f.load(), /^Error: review-attempts-enabled$/);
+  f.scope.review_attempts_enabled = true;
+  assert.equal(f.load().review_attempts_enabled, true);
+  f.scope.source.kind = 'github';
+  assert.throws(() => f.load(), /^Error: review-attempts-enabled$/);
+});
+
 test('summary brain: switch mismatch, unsupported pair, key, URL credentials and hash mismatch are refused', t => {
   const f = fixture();
   t.after(f.cleanup);
