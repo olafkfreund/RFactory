@@ -70,7 +70,12 @@ const normalize = text => (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,
 const COMMON = new Set(['which', 'what', 'those', 'this', 'that', 'have', 'many', 'from', 'with', 'there', 'their', 'about',
   'factory', 'card', 'cards']);
 const content = text => new Set(normalize(text).split(' ').filter(word => word.length >= 4 && !COMMON.has(word)));
-const sharesContent = (heard, script) => { const words = content(heard); return [...content(script)].some(word => words.has(word)); };
+// a script word also counts when the transcript splits it ("back log") or cuts its ending ("block" for "blocked")
+const sharesContent = (heard, script) => {
+  const words = [...content(heard)];
+  const joined = normalize(heard).replaceAll(' ', '');
+  return [...content(script)].some(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said)));
+};
 const time = value => new Date(value).getTime();
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });

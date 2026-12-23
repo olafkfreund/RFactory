@@ -148,6 +148,10 @@ test('a misheard question passes in audio and stays ambiguous in captions', () =
     const stray = fixture({ mode: 'audio', changes: { 'p4-ask': ([q, a]) => [{ ...q, kind: 'question', text }, a] } });
     assert.deepEqual(stray.state['p4-ask'], { state: 'failed', reason: 'ambiguous' }, text);
   }
+  for (const [id, text] of [['p3-ask', 'which cars are in the back log'], ['p2-ask', 'what is block']]) {
+    const split = fixture({ mode: 'audio', changes: { [id]: ([q, a]) => [{ ...q, text }, a] } });
+    assert.equal(split.state[id].state, 'done', text);
+  }
   const followup = fixture({ mode: 'audio', changes: { followup: ([q, a]) => [{ ...q, text: 'in which of those is the oldest' }, a] } });
   assert.equal(followup.state.followup.state, 'done');
 });
