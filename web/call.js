@@ -835,6 +835,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     }
   }
 
+  // #185/#190: captured speech text is redacted before the cut
+  const captured = (text) => containsSpokenCredential(text, redactor) ? '[redacted]' : redactor.toModel(text).slice(0, 300);
+
   function settle(c) {
     while (!c.closed && c.turns[0]?.quiet && c.turns[0].segments.every((s) => s.done)) {
       const turn = c.turns.shift();
@@ -845,8 +848,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         c.lastAddressed = null;
         c.hearing.heard({ id, speaker: 'Participant', text, final: true, source: 'audio', settled: true, origin: turn.origin });
         // #185: a settled block dispatches synchronously, so lastAddressed is this turn's; redacted before the cut
-        if (c.capture) emit({ type: 'heard', id, addressed: c.lastAddressed === id,
-          text: containsSpokenCredential(text, redactor) ? '[redacted]' : redactor.toModel(text).slice(0, 300) });
+        if (c.capture) emit({ type: 'heard', id, addressed: c.lastAddressed === id, text: captured(text) });
       }
     }
   }
@@ -1025,8 +1027,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       waiters: new Map(), queue: [], working: false, speech: Promise.resolve(), speaking: false, snapshot: null, fetchedAt: 0, standup: null, standupAt: 0,
       tts: callTts, voice: callTts.voice, shares: new Set(), investigations: new Set(), announced: new Set(), showLog: false, listen: selected, language: whisperLanguage,
       stt: client, parts: new Map(), seen: new Set(), requests: new Set(), dropped: 0, closed: false,
-      // #185: per-project, default-off transcript capture for test projects; audio mode only
-      capture: selected === 'audio' && !!binding && scope?.projects?.allow?.find((p) => p.id === binding.projectId)?.hearing_capture === true, lastAddressed: null,
+      // #185/#190: per-project, default-off capture of audio turns and settled caption blocks, for test projects
+      capture: !!binding && scope?.projects?.allow?.find((p) => p.id === binding.projectId)?.hearing_capture === true, lastAddressed: null,
       turn: null, turns: [], noticeFailed: false, roster: { count: 0 }, inCall: false, presence: 0,
       displayReady: false, delivery: null, displayedCodeId: null,
       holdGreeting: selected === 'platform' && platform === 'meet', greeted: false, inCallAt: 0, firstCaption: false, captionLines: 0, captionTimer: null, lookupTurn: null, lookupSpend: 0, batch: null, runningBatch: null };
@@ -1045,7 +1047,14 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         shares?.invalidateCard?.(slot);
       }, quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
         testWatch: scope?.test_watch_enabled === true, stageStop: scope?.stage_stop_enabled === true,
-        selfNames: SELF_NAMES, onAddressed: (item) => { c.lastAddressed = item.id; addressed(c, item); }, notes: !!notes });
+        selfNames: SELF_NAMES, onAddressed: (item) => { c.lastAddressed = item.id; addressed(c, item); }, notes: !!notes,
+        // #190: one event per settle of a woken caption block; a quiet timer can fire after the call stops
+        onScan: selected === 'platform' ? (scan) => {
+          if (!c.capture || c.stopping || c.closed) return;
+          const text = captured(scan.text);
+          emit({ type: 'heard', id: `caption-${captured(String(scan.id)).slice(0, 64)}`, text, addressed: scan.dispatched,
+            remainders: scan.remainders.map((r) => text === '[redacted]' ? text : captured(r)) });
+        } : undefined });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');

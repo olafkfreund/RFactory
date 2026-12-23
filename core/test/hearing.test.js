@@ -806,3 +806,39 @@ test('watch and card share dispatch distinct targets even when a caption changes
     ['question', undefined, undefined, undefined],
   ]);
 });
+
+// #190: one scan report per settle of a woken caption block, with its full text and remainders
+test('onScan reports one settled scan per woken caption block', () => {
+  const clock = fakeClock();
+  const scans = [];
+  const requests = [];
+  const { heard } = createHearing({ clock, captionsMode: true, onAddressed: (item) => requests.push(item), onScan: (scan) => scans.push(scan) });
+  heard({ id: 'b1', speaker: 'Owner', text: 'Hey Factory,' });
+  clock.tick(200);
+  heard({ id: 'b1', speaker: 'Owner', text: 'Hey Factory, share the board.' });
+  clock.tick(1500);
+  assert.deepEqual(scans, [{ id: 'b1', text: 'Hey Factory, share the board.', dispatched: true, remainders: ['share the board.'] }]);
+  heard({ id: 'b1', speaker: 'Owner', text: 'Hey Factory, share the board.' });
+  clock.tick(1500);
+  heard({ id: 'b2', speaker: 'Owner', text: 'no wake here' });
+  heard({ id: 'b3', speaker: 'Factory (AI)', text: 'Hey Factory, what is next?' });
+  clock.tick(1500);
+  assert.equal(scans.length, 1);
+  heard({ id: 'b4', speaker: 'Owner', text: 'Hey Factory. Hey Factory, what is next?' });
+  heard({ id: 'b5', speaker: 'Owner', text: 'Hey Factory,' });
+  clock.tick(1500);
+  assert.deepEqual(scans.slice(1), [
+    { id: 'b4', text: 'Hey Factory. Hey Factory, what is next?', dispatched: true, remainders: ['', 'what is next?'] },
+    { id: 'b5', text: 'Hey Factory,', dispatched: false, remainders: [''] }]);
+  // a dispatched card share takes the correctionsOnly path on a partial revision: no scan until the window passes
+  heard({ id: 'b6', speaker: 'Owner', text: 'Hey Factory, show FCT-12' });
+  clock.tick(1500);
+  assert.equal(scans.length, 4);
+  heard({ id: 'b6', speaker: 'Owner', text: 'Hey Factory, show FCT-12 please' });
+  clock.tick(1000);
+  assert.equal(scans.length, 4);
+  clock.tick(500);
+  assert.equal(scans.length, 5);
+  assert.deepEqual(scans[4].remainders, ['show FCT-12 please']);
+  assert.ok(requests.length >= 3);
+});

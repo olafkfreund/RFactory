@@ -3577,12 +3577,15 @@ test('hearing capture redacts and bounds the text', async () => {
   } finally { f.restore(); }
 });
 
-test('hearing capture is off without the project switch, without a project, and in platform mode', async () => {
+test('hearing capture is off without the project switch or without a project', async () => {
   const cases = [
     { scope: { projects: { allow: [{ id: 'project' }] } }, binding: captureBinding },
     { scope: { projects: { allow: [{ id: 'project', hearing_capture: false }] } }, binding: captureBinding },
     { scope: CAPTURE_SCOPE, binding: null },
-    { scope: CAPTURE_SCOPE, binding: captureBinding, listen: 'platform' },
+    // #190: captions mode follows the same switch
+    { scope: { projects: { allow: [{ id: 'project' }] } }, binding: captureBinding, listen: 'platform' },
+    { scope: { projects: { allow: [{ id: 'project', hearing_capture: false }] } }, binding: captureBinding, listen: 'platform' },
+    { scope: CAPTURE_SCOPE, binding: null, listen: 'platform' },
   ];
   for (const { scope, binding, listen = 'audio' } of cases) {
     const f = captureCall(['Hey Factory, what changed?'], { scope, listen });
@@ -3595,4 +3598,39 @@ test('hearing capture is off without the project switch, without a project, and 
       await endCall(f);
     } finally { f.restore(); }
   }
+});
+
+// #190: in captions mode, one event per settle of a woken caption block, with what the hearing kept after the wake
+const caption = (f, id, text) => f.children[0].output({ type: 'heard', id, speaker: 'Alice', text });
+test('hearing capture reports a settled caption block once with its remainders', async () => {
+  const f = captureCall([], { listen: 'platform' });
+  try {
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { listen: 'platform', binding: captureBinding, view: viewFor('Blocked') });
+    caption(f, 'c1', 'Hey Factory,'); await flush(); f.clock.tick(200);
+    caption(f, 'c1', 'Hey Factory, share the board.'); await flush(); f.clock.tick(2000); await flush();
+    assert.deepEqual(heardEvents(f), [
+      { type: 'heard', id: 'caption-c1', text: 'Hey Factory, share the board.', addressed: true, remainders: ['share the board.'] }]);
+    assert.ok(!f.manager.current().some((e) => e.type === 'heard'));
+    caption(f, 'c2', `Hey Factory, use ${SECRET} now`); await flush(); f.clock.tick(2000); await flush();
+    const long = 'the build is fine '.repeat(23);
+    caption(f, 'c3', `Hey Factory, ${long}`); await flush(); f.clock.tick(2000); await flush();
+    caption(f, SECRET, 'Hey Factory, what changed?'); await flush(); f.clock.tick(2000); await flush();
+    const [, secret, big, secretId] = heardEvents(f);
+    assert.deepEqual([secret.text, secret.remainders], ['[redacted]', ['[redacted]']]);
+    assert.deepEqual([big.text.length, big.remainders[0].length], [300, 300]);
+    assert.equal(secretId.id, 'caption-[redacted]');
+    assert.ok(!JSON.stringify(f.events).includes(SECRET.slice(0, 12)));
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('hearing capture emits nothing for a caption that settles after the call stops', async () => {
+  const f = captureCall([], { listen: 'platform' });
+  try {
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { listen: 'platform', binding: captureBinding, view: viewFor('Blocked') });
+    caption(f, 'c1', 'Hey Factory, what changed?'); await flush();
+    await endCall(f);
+    f.clock.tick(2000); await flush();
+    assert.equal(heardEvents(f).length, 0);
+  } finally { f.restore(); }
 });
