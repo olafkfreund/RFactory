@@ -148,8 +148,10 @@ xvfb-run -a desktop/verify/standup.sh 6           # the call
 
 - `PASS` and `FAIL`: judged from the events. The exit code is non-zero on any `FAIL`.
 - `SKIP`: not run, because a guest did not join or an earlier turn left the call in an unclear state. A missed turn is never retried.
-- `NOT CHECKED`: only a person can judge it. That covers whether an answer was on topic, whether the follow-up was understood from context, whether the answers were audible, and, in `audio` mode, who spoke. Read the kept events for these.
+- `NOT CHECKED`: only a person can judge it. That covers whether an answer was on topic, whether the follow-up was understood from context, and, in `audio` mode, who spoke. Read the kept events for these.
+- `standup-audible` checks that playback of every scored answer ran to the end in the call. Whether people heard it needs a listening check. Playback is `NOT CHECKED` when scored turns have no `bot-speech` events.
 - `<turn>-seconds` is the time from the question event to the answer event. The bot starts speaking after that.
+- The stream's `bot-speech` events mark when the bot's speech queue is busy (`speaking`, including synthesis) and empty (`idle`, including after cancelled or failed playback). The harness starts the next speaker 2 seconds after the `idle` following a reply, once that tail passes without speech restarting. It uses the length-based pause if there is no sign of speech before that pause runs out.
 - `<turn>-no-wake` on a status update means no false wake was observed. It does not prove that Meet delivered the update.
 
 The report has no question or answer text. The kept events do: they hold board text of the test project, so keep the directory local and delete it after the results are posted.

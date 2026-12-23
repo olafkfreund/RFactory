@@ -82,6 +82,7 @@ const sharesContent = (heard, script) => sharedWords(heard, script) > 0;
 // #173: an audio note keeps two of "update", "runbook", "friday": one generic word (the guests' "update") is no signal
 const noteHeard = (heard, script) => sharedWords(heard, script.split(':').pop()) >= 2;
 const time = value => new Date(value).getTime();
+const speechTail = 2;
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
 const failed = reason => ({ state: 'failed', reason });
@@ -97,7 +98,32 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   const inTime = (event, seconds) => time(event.received_at) <= time(askedAt) + seconds * 1000;
   const settle = event => {
     const pause = speechPause(event, mode);
-    if (time(now) >= time(event.received_at) + pause * 1000) return done(pause);
+    const replyAt = time(event.received_at);
+    const fallbackAt = replyAt + pause * 1000;
+    const capAt = replyAt + (mode === 'audio' ? 90 : 60) * 1000;
+    const nowAt = time(now);
+    const replyIndex = events.indexOf(event);
+    // The recorded cursor can include events the live decision never saw.
+    const visibleSpeech = event => event.type === 'bot-speech' &&
+      ['speaking', 'idle'].includes(event.state) && time(event.received_at) <= nowAt;
+    const before = events.slice(0, replyIndex).findLast(visibleSpeech);
+    const after = events.slice(replyIndex + 1).filter(visibleSpeech);
+    const hasSpeech = before?.state === 'speaking' || after.some(event => time(event.received_at) < fallbackAt);
+    if (!hasSpeech) {
+      if (nowAt >= fallbackAt) return done(pause);
+    } else {
+      const idle = after.find((event, index) => {
+        const idleAt = time(event.received_at);
+        return event.state === 'idle' && idleAt < capAt && !after.slice(index + 1).some(event =>
+          event.state === 'speaking' && time(event.received_at) < idleAt + speechTail * 1000);
+      });
+      if (idle) {
+        if (nowAt >= time(idle.received_at) + speechTail * 1000) {
+          result.idle = idle;
+          return done(speechTail);
+        }
+      } else if (nowAt >= capAt) return failed('bot still speaking');
+    }
     return readerAlive ? pending : failed('event reader exited');
   };
   if (events.some(event => unexpected(event, turn))) return finish(failed('unexpected'));
@@ -182,6 +208,9 @@ function reportRun(events, runLog, mode, waits) {
   const early = runLog.some(record => record.rec === 'reader' && record.exited_early);
   let blocked = guestIds.length < 5;
   let scored = false;
+  let sawBotSpeech = false;
+  let audibleFailure;
+  let audibleChecked = false;
   const unexpectedAt = events.findIndex((event, index) => unexpected(event,
     ordered.find(turn => {
       const record = records.get(turn.id);
@@ -208,13 +237,21 @@ function reportRun(events, runLog, mode, waits) {
       else for (const name of checksFor(turn)) report('SKIP', name);
       continue;
     }
-    if (turn.kind === 'note' || (turn.kind === 'ask' && turn.id !== 'warmup')) scored = true;
     const window = events.slice(record.cursor, record.end_cursor);
+    const scoredAsk = turn.kind === 'ask' && turn.id !== 'warmup';
+    if (turn.kind === 'note' || scoredAsk) {
+      scored = true;
+      sawBotSpeech ||= window.some(event => event.type === 'bot-speech' && time(event.received_at) <= time(record.ended_at));
+    }
     const result = evaluate(turn, window, { mode, askedAt: record.asked_at, now: record.ended_at,
       readerAlive: !early || record.end_cursor < events.length, notesBefore: notesAt(events, record.cursor) }, waits);
-    const { state, question, answer, note } = result;
+    const { state, question, answer, note, idle } = result;
     const reason = state.reason ?? 'turn incomplete';
     const ok = state.state === 'done';
+    if (scoredAsk && answer) audibleChecked = true;
+    if (scoredAsk && answer && idle?.result !== 'done') {
+      audibleFailure ??= `${turn.id}: ${idle?.result ?? (ok ? 'no playback result' : reason)}`;
+    }
     if (turn.id === 'warmup') value('warmup', question ? 'heard=yes' : 'heard=no');
     else if (turn.kind === 'update') {
       check(ok, `${turn.id}-no-wake`, reason);
@@ -252,9 +289,11 @@ function reportRun(events, runLog, mode, waits) {
   if (set) check(runLog.some(record => record.rec === 'discard' && record.set === set && record.ok === true),
     'notes-discard', 'discard not confirmed');
   else report('SKIP', 'notes-discard');
+  if (sawBotSpeech && audibleChecked) check(!audibleFailure, 'audible', audibleFailure);
+  else report('NOT CHECKED', 'audible', sawBotSpeech ? 'no answered turn' : 'stream has no end-of-speech event');
   for (const [name, why] of [
     ['on-topic', 'answer content needs review'], ['followup-context', 'context needs review'],
-    ['audible', 'stream has no end-of-speech event'], ['watch', 'watch emits no question event'],
+    ['watch', 'watch emits no question event'],
     ['overlap', 'overlap and interruption were unscripted'],
   ]) report('NOT CHECKED', name, why);
   if (mode === 'audio') report('NOT CHECKED', 'speaker', 'audio has no speaker attribution');

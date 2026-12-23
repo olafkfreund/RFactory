@@ -75,7 +75,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   let callCount = 0; // unique per call, so a late request from an old call cannot match a new one
   const now = () => typeof clock.now === 'function' ? clock.now() : Date.now();
   const emit = (event) => {
-    if (['state', 'mic', 'voice', 'greeting', 'hearing', 'roster', 'limits', 'project', 'notes', 'provider'].includes(event.type)) current.set(event.type, event);
+    if (['state', 'mic', 'voice', 'greeting', 'hearing', 'roster', 'limits', 'project', 'notes', 'provider', 'bot-speech'].includes(event.type)) current.set(event.type, event);
     if (event.type === 'action-pending' || event.type === 'action-updated') actionEvents.set(event.action.id, event);
     if (event.type.startsWith('share-')) shareEvents.set(event.share.id || 'unavailable', event);
     if (event.type === 'investigation-updated') investigationEvents.set(event.investigation.id, event);
@@ -284,25 +284,40 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   }
 
   async function say(c, text, generation = c.generation, { cancelled = () => false, watch, aborted } = {}) {
-    if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
+    if (call !== c || c.generation !== generation || c.stopping || cancelled()) return 'cancelled';
     const sentences = toSpeech(text);
-    if (!sentences.length) return;
+    if (!sentences.length) return 'cancelled';
     const synthesise = (sentence) => Promise.resolve().then(() => c.tts.say(sentence))
       .catch((error) => ({ error }));
     let next = synthesise(sentences[0]);
+    let result = 'cancelled';
     for (let i = 0; i < sentences.length; i++) {
       const { wav, voice, error } = await (aborted ? Promise.race([next, aborted]) : next);
-      if (call !== c || c.generation !== generation || c.stopping || cancelled()) return;
-      if (error) { log(`tts failed: ${error.message}`); if (c.seq === 0) emit({ type: 'greeting', result: 'failed' }); return; }
+      if (call !== c || c.generation !== generation || c.stopping || cancelled()) return 'cancelled'; // cut before the next sentence
+      if (error) { log(`tts failed: ${error.message}`); if (c.seq === 0) emit({ type: 'greeting', result: 'failed' }); return 'failed'; }
       if (voice !== c.voice) { c.voice = voice; emit({ type: 'voice', voice }); }
       next = i + 1 < sentences.length ? synthesise(sentences[i + 1]) : null;
-      await speak(c, c.seq++, wav, watch);
+      const acknowledgement = await speak(c, c.seq++, wav, watch);
+      result = ['done', 'cancelled', 'failed'].includes(acknowledgement) ? acknowledgement : 'failed';
     }
+    return result;
   }
 
   function queueSpeech(c, text, generation = c.generation, options) {
+    if (call === c && !c.closed && !c.speaking) {
+      c.speaking = true;
+      emit({ type: 'bot-speech', state: 'speaking' });
+    }
     const playing = c.speech.then(() => say(c, text, generation, options));
-    c.speech = playing.catch((error) => logFor(c, `speech failed: ${error.message}`));
+    const tail = c.speech = playing.catch((error) => {
+      logFor(c, `speech failed: ${error.message}`);
+      return 'failed';
+    });
+    tail.then((result) => {
+      if (c.speech !== tail || !c.speaking || call !== c || c.closed) return;
+      c.speaking = false;
+      emit({ type: 'bot-speech', state: 'idle', result });
+    });
     return playing;
   }
 
@@ -1003,7 +1018,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       lookups: own?.lookups ?? null,
       projectCall: target ?? null, // what the desktop routes may do, and read
       child, exit: exited, exited: false, stopping: null, generation: 0, seq: 0,
-      waiters: new Map(), queue: [], working: false, speech: Promise.resolve(), snapshot: null, fetchedAt: 0, standup: null, standupAt: 0,
+      waiters: new Map(), queue: [], working: false, speech: Promise.resolve(), speaking: false, snapshot: null, fetchedAt: 0, standup: null, standupAt: 0,
       tts: callTts, voice: callTts.voice, shares: new Set(), investigations: new Set(), announced: new Set(), showLog: false, listen: selected, language: whisperLanguage,
       stt: client, parts: new Map(), seen: new Set(), requests: new Set(), dropped: 0, closed: false,
       turn: null, turns: [], noticeFailed: false, roster: { count: 0 }, inCall: false, presence: 0,

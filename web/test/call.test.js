@@ -350,6 +350,100 @@ const MEET = 'https://meet.google.com/abc-defg-hij';
 const logsOf = (f) => f.events.filter((e) => e.type === 'log').map((e) => e.message);
 const speaks = (f) => f.messages().filter((m) => m.type === 'speak');
 async function stopNow(f) { const stopping = f.manager.stop(); f.children[0].close(); await stopping; }
+const botSpeech = (events) => events.filter((e) => e.type === 'bot-speech');
+const speaking = { type: 'bot-speech', state: 'speaking' };
+const idle = (result) => ({ type: 'bot-speech', state: 'idle', result });
+
+test('bot speech replays speaking until the answer is acknowledged, then replays idle until stop', async (t) => {
+  const f = setup();
+  t.after(f.restore);
+  await f.manager.start('link');
+  await f.heard('1', 'Factory, why is FCT-1 blocked?');
+  assert.equal(speaks(f).length, 1);
+  assert.deepEqual(botSpeech(f.events), [speaking]);
+  assert.deepEqual(botSpeech(f.manager.current()), [speaking]);
+  await finishSpeech(f);
+  assert.deepEqual(botSpeech(f.events), [speaking, idle('done')]);
+  assert.deepEqual(botSpeech(f.manager.current()), [idle('done')]);
+  await stopNow(f);
+  assert.deepEqual(botSpeech(f.manager.current()), []);
+});
+
+test('bot speech stays busy through a held cue and every sentence of a queued answer', async (t) => {
+  const pending = deferred();
+  const f = setup({ brainTurn: () => pending.promise });
+  t.after(f.restore);
+  await f.manager.start('link');
+  await f.heard('1', 'Factory, why is FCT-1 blocked?');
+  f.clock.tick(3000); await flush();
+  pending.resolve({ text: 'First. Second.' }); await flush();
+  assert.ok(f.events.some((e) => e.type === 'answer'));
+  for (const [index, sentence] of ['One moment.', 'First.', 'Second.'].entries()) {
+    const messages = speaks(f);
+    assert.equal(messages.length, index + 1);
+    const { seq, wav } = messages[index];
+    assert.equal(Buffer.from(wav, 'base64').toString(), sentence);
+    assert.deepEqual(botSpeech(f.events), [speaking]);
+    f.children[0].output({ type: 'spoke', seq, result: 'done' });
+    await flush();
+  }
+  assert.deepEqual(botSpeech(f.events), [speaking, idle('done')]);
+  await stopNow(f);
+});
+
+test('bot speech reports failed when synthesis fails', async (t) => {
+  const f = setup({ ttsSay: async () => { throw new Error('synthesis failed'); } });
+  t.after(f.restore);
+  await f.manager.start('link');
+  await f.heard('1', 'Factory, why is FCT-1 blocked?');
+  assert.deepEqual(speaks(f), []);
+  assert.deepEqual(botSpeech(f.events), [speaking, idle('failed')]);
+  await stopNow(f);
+});
+
+test('bot speech emits no idle on stop and nothing leaks into a new call', async (t) => {
+  const f = setup();
+  t.after(f.restore);
+  await f.manager.start('link');
+  await f.heard('1', 'Factory, why is FCT-1 blocked?');
+  const [{ seq }] = speaks(f);
+  const child = f.children[0];
+  await stopNow(f);
+  const stopped = f.events.findIndex((e) => e.type === 'state' && e.state === 'stopped');
+  assert.ok(stopped >= 0);
+  assert.deepEqual(botSpeech(f.events.slice(0, stopped)), [speaking]);
+  await f.manager.start('link');
+  child.output({ type: 'spoke', seq, result: 'done' }); await flush();
+  assert.deepEqual(botSpeech(f.events.slice(stopped)), []);
+  assert.deepEqual(botSpeech(f.manager.current()), []);
+  const stopping = f.manager.stop(); f.children[1].close(); await stopping;
+});
+
+test('bot speech follows the farewell tail while the previous utterance is still synthesizing', async (t) => {
+  const pending = deferred();
+  const synthesizing = [];
+  const f = setup({ brainTurn: async () => ({ text: 'First.' }), ttsSay: (sentence) => {
+    synthesizing.push(sentence);
+    return sentence === 'Leaving now.' ? Buffer.from(sentence) : pending.promise;
+  } });
+  t.after(f.restore);
+  await f.manager.start('link');
+  await f.heard('1', 'Factory, why is FCT-1 blocked?');
+  assert.deepEqual(synthesizing, ['First.']);
+  assert.deepEqual(speaks(f), []);
+  await f.heard('2', 'Factory, leave.');
+  assert.deepEqual(said(f), ['Leaving now.']);
+  assert.deepEqual(botSpeech(f.events), [speaking]);
+  await finishSpeech(f);
+  assert.equal(f.messages().at(-1).type, 'leave');
+  const speech = botSpeech(f.events);
+  assert.deepEqual(speech, speech.length === 1 ? [speaking] : [speaking, idle('done')]);
+  await stopNow(f);
+  pending.resolve(Buffer.from('Old answer.')); await flush();
+  assert.deepEqual(said(f), ['Leaving now.']);
+  assert.deepEqual(botSpeech(f.events), speech);
+  assert.deepEqual(botSpeech(f.manager.current()), []);
+});
 
 test('Meet captions off holds the greeting; a later on greets once', async () => {
   const f = setup();
@@ -460,11 +554,10 @@ test('current replays the latest call indicators and clears them after stop', as
     f.children[0].output({ type: 'state', state: 'lobby' });
     f.children[0].output({ type: 'state', state: 'in-call' });
     f.children[0].output({ type: 'mic', muted: false });
-    await flush();
-    f.children[0].output({ type: 'spoke', seq: 0, result: 'done' });
+    await finishSpeech(f);
     assert.deepEqual(f.manager.current(), [
       { type: 'voice', voice: 'espeak-ng' }, { type: 'hearing', state: 'captions', notConfigured: true }, { type: 'state', state: 'in-call' },
-      { type: 'mic', muted: false }, { type: 'greeting', result: 'done' },
+      idle('done'), { type: 'mic', muted: false }, { type: 'greeting', result: 'done' },
     ]);
     const stopping = f.manager.stop(); f.children[0].close(); await stopping;
     assert.deepEqual(f.manager.current(), []);
@@ -3390,7 +3483,10 @@ test('test watch binding mismatch cancels playback before acknowledgement', asyn
   await c.request();
   assert.deepEqual(c.writes.map(msg => msg.type), ['speak', 'cancel']);
   assert.equal(c.reads.length, 1);
-  c.ack();
+  assert.deepEqual(botSpeech(f.events), [speaking]);
+  const { seq } = c.writes.find((msg) => msg.type === 'speak');
+  c.child.output({ type: 'spoke', seq, result: 'cancelled' }); await flush();
+  assert.deepEqual(botSpeech(f.events), [speaking, idle('cancelled')]);
   c.binding.projectId = 'alpha';
   await c.request(); assert.equal(c.reads.length, 2);
 });
