@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 156
 intent: intent/2026-12-23-156-investigation-presend-check.md
 ---
