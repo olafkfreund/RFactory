@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 154
 spec: spec/2026-12-23-154-stop-confirmation.md
 coders:
