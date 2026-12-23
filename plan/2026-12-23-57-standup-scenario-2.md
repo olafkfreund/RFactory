@@ -219,9 +219,23 @@ Revert the PR. The default scenario is unchanged, and no product code or deploym
 
 ## Deviations
 
-None yet.
+- Step 1: the judge also handles a share that expires at once with no `share-pending`. `web/shares.js:302-310` sends `share-updated proposed` and then `expired` when there is no shared view, not a `share-unavailable`. It is reported as `NOT CHECKED standup-share-proposed: no shared view: the proposal expired at once`.
+- Step 1: the card key comes from the `action-updated` stream event (`action.card.card_key`). The `card` field the plan put on the decision record is kept as a fallback, from the approve reply (agy diff F1). A failed share `approve` or `stop` call is reported as `decision call failed` on `share-started` or `share-stopped`.
+- Step 2: the features record is `{rec:"features",features:"actions=<status>,shares=<status>"}`, the same string as `VERIFY_FEATURES`, instead of two fields.
 
 ## Evidence
+
+- 1: `cd desktop && node --test verify/standup.test.js` → tests 61, pass 61, fail 0
+- 1 red: `cd desktop && node --test verify/standup.test.js` (new tests, pre-step standup.js) → tests 61, pass 50, fail 11 (lib.seenIds is not a function; the CLI accepted VERIFY_SCENARIO=bogus)
+- 2: `cd desktop && node --test --test-name-pattern="demo|unknown scenario" verify/verify.test.js` → tests 6, pass 6, fail 0
+- 2 red: the same tests on a scratch copy with the pre-step standup.sh and standup.js → tests 5, pass 0, fail 5 (before the late-cleanup test was added)
+- 2: `bash -n desktop/verify/standup.sh && shellcheck desktop/verify/standup.sh` → clean
+- 3: `grep -n 'VERIFY_SCENARIO' docs/multi-participant-test.md` → lines 163, 199, 200 (section "Demo scenario")
+- O1: `cd desktop && node --test verify/standup.test.js` → "demo turn list and real hearing kinds" passes in platform and audio
+- O2: `cd desktop && node --test verify/standup.test.js` → the demo judge tests (passing run per mode, share unavailable or off, card off, card failures, gated key, unexpected and cleanup) pass
+- O3: `cd desktop && node --test verify/verify.test.js` → the demo runner tests (default reject, double key, unknown scenario and default unchanged, changes off, failed decision, late cleanup) pass
+- O4: docs/multi-participant-test.md
+- Final: `node --test desktop/verify/*.test.js` → tests 165, pass 165, fail 0
 
 ## Review triage
 
@@ -233,3 +247,8 @@ None yet.
 - agy-plan r1 F5 A filled slice-1 WAV cache skips synthesis and the demo WAVs are missing => fixed (plan: the demo uses `$VERIFY_WAV_DIR/demo`)
 - agy-plan r1 F6 `expected_kind` is set only for note and leave, so the `decision`, `share` and `card` turns would trip unsafe_since => fixed (plan: step 2 maps each turn to its kind)
 - agy-plan r1 F7 Gap 4 is wrong: writes_enabled is deployment-wide and visible as a 404 on GET /api/actions => fixed (plan: gap 4 dropped, three gaps remain)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 send_decision dropped the approve reply, so the card key was lost if the stream missed the result => fixed (standup.sh records `card` from `.action.card.card_key`; the judge falls back to it; test "the stream missed the result")
+- agy-diff r1 F2 No offline standup.sh test showed that late cleanup updates pass unsafe_since and the judge => fixed (verify.test.js "late cleanup updates of its own proposals pass, but not a new proposal")
+- agy-diff r1 F3 With actions 404, card-created did not say changes are off => fixed (standup.js reports NOT CHECKED "changes are turned off on this deployment"; unit test)
+- agy-diff r1 F4 A failed share stop call was reported as "turn incomplete" => fixed (share-stopped reports "decision call failed"; unit test)

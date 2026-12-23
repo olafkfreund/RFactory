@@ -4,6 +4,8 @@
 # Set VERIFY_TTS_IMAGE to synthesize audio, VERIFY_WAV_DIR to cache it, and VERIFY_KEEP to save logs.
 # How to run it and read the report: docs/multi-participant-test.md, "Synthetic standup".
 # Set VERIFY_AUDIO_ONLY=1 to prepare and check the WAVs without contacting the call server.
+# VERIFY_SCENARIO=demo runs the share, notes and card scenario; VERIFY_STANDUP_CREATE_CARD=1 approves its card only when
+# VERIFY_STANDUP_DISPOSABLE_PROJECT equals VERIFY_PROJECT_ID (docs/multi-participant-test.md, "Demo scenario").
 set -euo pipefail
 umask 077
 # shellcheck source=desktop/verify/lib.sh disable=SC1091
@@ -24,6 +26,13 @@ fi
 n=${1:-6} mode=${VERIFY_LISTEN:-platform}
 [[ $# -le 1 && $n =~ ^([5-9]|10)$ ]] || die 'usage: standup.sh [N], N is 5 to 10'
 [[ $mode == platform || $mode == audio ]] || die 'invalid VERIFY_LISTEN'
+scenario=${VERIFY_SCENARIO:-standup}
+[[ $scenario == standup || $scenario == demo ]] || die 'invalid VERIFY_SCENARIO'
+export VERIFY_SCENARIO=$scenario
+if [[ ${VERIFY_STANDUP_CREATE_CARD:-} == 1 ]] && [[ $scenario != demo || -z ${VERIFY_PROJECT_ID:-} ||
+    ${VERIFY_STANDUP_DISPOSABLE_PROJECT:-} != "$VERIFY_PROJECT_ID" ]]; then
+  die 'VERIFY_STANDUP_CREATE_CARD needs VERIFY_SCENARIO=demo and VERIFY_STANDUP_DISPOSABLE_PROJECT=VERIFY_PROJECT_ID'
+fi
 for wait_var in VERIFY_JOIN_WAIT VERIFY_ANSWER_WAIT VERIFY_TURN_WAIT VERIFY_LEAVE_WAIT VERIFY_SETTLE VERIFY_STOP_WAIT VERIFY_GUEST_STAGGER; do
   [[ ! -v $wait_var || ${!wait_var} =~ ^(0|[1-9][0-9]{0,5})$ ]] || die "invalid $wait_var"
 done
@@ -125,8 +134,11 @@ node "$verify/standup.js" manifest "$n" "$mode" >"$work/manifest"
 wavs="$work/wavs"
 cache=''
 if [[ -n ${VERIFY_WAV_DIR:-} ]]; then
-  mkdir -p -- "$VERIFY_WAV_DIR"
-  wavs=$(cd -- "$VERIFY_WAV_DIR" && pwd)
+  wav_dir=$VERIFY_WAV_DIR
+  # the demo lines get their own cache, so a filled standup cache is never taken for them
+  if [[ $scenario == demo ]]; then wav_dir=$VERIFY_WAV_DIR/demo; fi
+  mkdir -p -- "$wav_dir"
+  wavs=$(cd -- "$wav_dir" && pwd)
 fi
 shopt -s nullglob dotglob
 cached=("$wavs"/*)
@@ -197,6 +209,21 @@ probe_meetings() {
   printf '{"rec":"meetings","access":%s}\n' "$access" >>"$run"
 }
 probe_meetings
+# #57 demo: a 404 means the deployment has no actions or shares manager; the judge reports those checks NOT CHECKED
+probe_features() {
+  local name status pair=()
+  for name in actions shares; do
+    WEB_STATUS=
+    approver GET "/api/$name?project=$project" >/dev/null 2>&1 || true
+    status=${WEB_STATUS:-0}
+    [[ $status =~ ^[0-9]{3}$ ]] || status=0
+    pair+=("$name=$status")
+  done
+  VERIFY_FEATURES=$(IFS=,; echo "${pair[*]}")
+  export VERIFY_FEATURES
+  jq -nc --arg f "$VERIFY_FEATURES" '{rec:"features",features:$f}' >>"$run"
+}
+if [[ $scenario == demo ]]; then probe_features; fi
 starting=true
 body=$(jq -nc --arg l "$VERIFY_MEET_LINK" --arg m "$mode" --arg p "$VERIFY_PROJECT_ID" '{link:$l,listen:$m,project_id:$p}')
 if ! response=$(approver POST /api/call "$body") || ! jq -es 'length == 1 and .[0].ok == true' <<<"$response" >/dev/null; then
@@ -262,9 +289,42 @@ done
 sleep "${VERIFY_SETTLE:-5}"
 
 unsafe_since() {
+  if [[ $scenario == demo ]]; then
+    # the same rule as standup.js unexpected(): a turn owns its kind's events; elsewhere only updates of proposals seen before
+    jq -es --argjson from "$1" --arg expected "${2:-}" '
+      def side: if (.type | test("^share-")) then "share" elif (.type | test("^action-")) then "action" else null end;
+      def key: side as $s | if $s == null then null else $s + ":" + ((if $s == "share" then .share else .action end).id // "" | tostring) end;
+      . as $all | [$all[:$from][] | key | select(. != null)] as $seen |
+      any($all[$from:][]; (.type | test("^investigation"))
+        or (side != null and side != $expected and (
+          (.type | IN("share-pending","share-unavailable","action-pending"))
+          or (.type == "action-result" and ([$seen[] | select(startswith("action:"))] | length) == 0)
+          or (.type != "action-result" and (key as $k | $seen | index([$k]) | not))))
+        or (.type == "question" and .kind != $expected and (.kind | IN("question","standup","next") | not)))' "$ev" >/dev/null 2>&1
+    return
+  fi
   tail -n "+$(($1 + 1))" "$ev" | jq -es --arg expected "${2:-}" '
     any(.[]; .type == "action-pending" or (.type | test("^(share-|investigation)"))
       or (.type == "question" and .kind != $expected and (.kind | IN("question","standup","next") | not)))' >/dev/null 2>&1
+}
+
+# #57 demo: send one approval call that standup.js decide asked for, and record it
+send_decision() {
+  local turn=$1 verb=$2 kind=$3 id=$4 hash=${5:-} path body reply='' card ok=false
+  [[ $kind =~ ^(shares|actions)$ && $id =~ ^[A-Za-z0-9_-]{1,64}$ ]] || return 1
+  if [[ $verb == stop && $kind == shares ]]; then
+    path="/api/shares/stop?project=$project" body=$(jq -nc --arg id "$id" '{id:$id}')
+  elif [[ $verb =~ ^(approve|reject)$ && $hash =~ ^[0-9a-f]{64}$ ]]; then
+    path="/api/$kind/$id/$verb?project=$project" body=$(jq -nc --arg h "$hash" '{hash:$h}')
+  else
+    return 1
+  fi
+  if reply=$(approver POST "$path" "$body" 2>/dev/null); then ok=true; fi
+  # an approved card's key, kept for the cleanup line even if the stream misses the result
+  card=$(jq -r '.action.card.card_key // empty | strings | select(test("^[A-Za-z][A-Za-z0-9]*-[0-9]+$"))' <<<"${reply:-}" 2>/dev/null) || card=''
+  jq -nc --arg turn "$turn" --arg kind "$kind" --arg id "$id" --arg verb "$verb" --argjson ok "$ok" --arg card "$card" \
+    '{rec:"decision",$turn,$kind,$id,$verb,$ok} + (if $card == "" then {} else {$card} end)' >>"$run"
+  [[ $ok == true ]]
 }
 
 reader_early() {
@@ -301,7 +361,12 @@ if (( ${#joined[@]} >= 5 )); then
     reader_early && break
     cursor=$(wc -l <"$ev")
     expected_kind=''
-    if [[ $turn == note || $turn == leave ]]; then expected_kind=$turn; fi
+    case $turn in
+      note|leave) expected_kind=$turn ;;
+      decision) expected_kind=note ;;
+      share) [[ $scenario == demo ]] && expected_kind=share ;;
+      card) [[ $scenario == demo ]] && expected_kind=action ;;
+    esac
     dir="$work/$id"
     cp -- "$wavs/$wav.wav" "$dir/$turn.wav"
     touch "$dir/ask-$turn"
@@ -313,6 +378,13 @@ if (( ${#joined[@]} >= 5 )); then
     asked_at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
     if grep -Fxq "asked $turn" "$dir/observer.log"; then
       while :; do
+        if [[ $scenario == demo ]]; then
+          decision=$(node "$verify/standup.js" decide "$turn" "$ev" "$cursor" "$run" "$mode") || decision='wait'
+          if [[ $decision != wait ]]; then
+            read -r -a step <<<"$decision"
+            if ! send_decision "$turn" "${step[@]}"; then result='failed decision'; break; fi
+          fi
+        fi
         result=$(node "$verify/standup.js" state "$turn" "$ev" "$cursor" "$asked_at" "$mode")
         [[ $result == pending ]] || break
         if reader_early; then result='failed event reader exited'; break; fi
@@ -329,7 +401,7 @@ if (( ${#joined[@]} >= 5 )); then
       --arg ended_at "$ended_at" '{rec:"turn",$id,$cursor,$asked_at,$end_cursor,$ended_at}' >>"$run"
     case "$result" in
       done*|'failed no question') ;;
-      'failed unexpected'|'failed playback'|'failed event reader exited') break ;;
+      'failed unexpected'|'failed playback'|'failed event reader exited'|'failed decision') break ;;
       *) scored=false ;;
     esac
   done <"$work/turns"

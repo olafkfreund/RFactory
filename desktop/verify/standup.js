@@ -22,6 +22,18 @@ const updates = [
 const wake = 'Hey Factory, ';
 const answerKinds = ['question', 'standup', 'next'];
 const modes = ['platform', 'audio'];
+const scenarios = ['standup', 'demo'];
+// #57 demo: fixed roles, one WAV per line; the decision note names its kind and the words that prove it was heard
+const demoLines = [
+  ['p1-update', 'p1', 'update', updates[0]],
+  ['share', 'p2', 'share', 'share the board.'],
+  ['issues', 'p3', 'ask', 'show us the issue list.'],
+  ['decision', 'p4', 'note', 'decision: we ship the login fix on Friday.',
+    { kind: 'decision', pattern: /\blogin\b/i, words: 'ship login friday' }],
+  ['card', 'p5', 'action', 'create a card for the login timeout.'],
+  ['note', 'p1', 'note', 'action item for Dev: update the runbook by Friday.'],
+  ['leave', 'p1', 'leave', 'goodbye.'],
+];
 
 function participants(n = 6) {
   if (!/^(?:[5-9]|10)$/.test(String(n))) throw new Error('expected 5 to 10 participants');
@@ -32,12 +44,19 @@ function participants(n = 6) {
   }));
 }
 
-function turns(n, mode, joined) {
+function turns(n, mode, joined, scenario = 'standup') {
   if (!modes.includes(mode)) throw new Error('invalid mode');
+  if (!scenarios.includes(scenario)) throw new Error('invalid scenario');
   const guests = participants(n);
   if (joined && joined.some(id => !guests.some(guest => guest.id === id))) throw new Error('invalid guest');
   const present = joined ? guests.filter(guest => joined.includes(guest.id)) : guests;
   if (!present.length) return [];
+  if (scenario === 'demo') {
+    const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines];
+    return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => ({
+      id, guest: guests.find(guest => guest.id === guestId), kind, wav: id, text: kind === 'update' ? phrase : wake + phrase,
+      ...(note ? { note } : {}) }));
+  }
   const script = [];
   function add(guest, id, kind, phrase) {
     const wav = id.startsWith('p') || guest.id === 'p1' ? id : `${guest.id}-${id}`;
@@ -55,7 +74,8 @@ function turns(n, mode, joined) {
   return script;
 }
 
-function manifest(n, mode) {
+function manifest(n, mode, scenario = 'standup') {
+  if (scenario === 'demo') return turns(n, mode, undefined, scenario);
   // The first joined guest owns the shared turns, so prebuild each guest's WAVs.
   return [...turns(n, mode), ...participants(n).slice(1).flatMap(({ id }) =>
     turns(n, mode, [id]).filter(turn => turn.wav !== turn.id))];
@@ -87,11 +107,80 @@ const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
 const failed = reason => ({ state: 'failed', reason });
 const involvesSideEffect = event => /^(?:share-|investigation)/.test(event.type) || event.type === 'action-pending';
-const unexpected = (event, turn) => involvesSideEffect(event) ||
-  (event.type === 'question' && !answerKinds.includes(event.kind) &&
-    !(['note', 'leave'].includes(event.kind) && event.kind === turn?.kind));
+const proposals = ['share-pending', 'share-unavailable', 'action-pending'];
+// #57 demo: a share or action event is keyed by the proposal it belongs to
+const sideOf = event => /^share-/.test(event.type) ? 'share' : /^action-/.test(event.type) ? 'action' : undefined;
+const keyOf = event => sideOf(event) && `${sideOf(event)}:${(sideOf(event) === 'share' ? event.share : event.action)?.id ?? ''}`;
+const seenIds = events => events.map(keyOf).filter(Boolean);
+// In demo, a turn owns the share or action events of its own kind. Elsewhere only a later update of a proposal seen before
+// passes: the call's end expires and stops what is still open after the last turn.
+function unexpected(event, turn, { scenario = 'standup', seen = [] } = {}) {
+  if (/^investigation/.test(event.type)) return true;
+  if (scenario === 'demo' && sideOf(event)) {
+    if (sideOf(event) === turn?.kind) return false;
+    if (proposals.includes(event.type)) return true;
+    if (event.type === 'action-result') return !seen.some(key => key.startsWith('action:'));
+    return !seen.includes(keyOf(event));
+  }
+  return involvesSideEffect(event) || (event.type === 'question' && !answerKinds.includes(event.kind) &&
+    !(['note', 'leave', 'share', 'action'].includes(event.kind) && event.kind === turn?.kind));
+}
+function firstUnexpected(events, turnAt, options, seen = []) {
+  const keys = [...seen];
+  return events.findIndex((event, index) => {
+    const bad = unexpected(event, turnAt(index), { ...options, seen: keys });
+    if (keyOf(event)) keys.push(keyOf(event));
+    return bad;
+  });
+}
+const validId = id => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
+const validHash = hash => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash);
+const off = (options, name) => String(options?.features?.[name]) === '404';
+const doneCard = ['done', 'done (started)', 'done, start failed'];
+const finalCard = ['rejected', ...doneCard, 'failed', 'refused', 'expired', 'uncertain'];
+const shareEnds = ['stopped', 'failed', 'expired', 'rejected'];
 
-function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform' }, waits) {
+// The share turn's events: its proposal, the running share, its end, or why it cannot run
+function shareFlow(events) {
+  const pending = events.find(event => event.type === 'share-pending' && event.share?.view === 'board');
+  const id = pending?.share?.id;
+  const updates = events.filter(event => event.type === 'share-updated' && (!id || event.share?.id === id));
+  const running = id ? updates.find(event => event.share.state === 'running') : undefined;
+  const end = updates.find(event => shareEnds.includes(event.share?.state) &&
+    (!running || events.indexOf(event) > events.indexOf(running)));
+  const unavailable = events.find(event => event.type === 'share-unavailable');
+  return { pending, id, running, end, unavailable };
+}
+
+function cardFlow(events) {
+  const pending = events.find(event => event.type === 'action-pending' && event.action?.action === 'create_card');
+  const id = pending?.action?.id;
+  const end = id && events.find(event => event.type === 'action-updated' && event.action?.id === id &&
+    finalCard.includes(event.action.state));
+  return { pending, id, end };
+}
+
+// The next approval call a demo turn needs, or null: approve then stop the share, reject (or, behind the gate, approve) the card
+function decide(turn, events, decisions = [], { createCard = false } = {}) {
+  const sent = (kind, id, verb) => decisions.find(item => item.kind === kind && item.id === id && item.verb === verb);
+  if (turn.kind === 'share') {
+    const { pending, id, running } = shareFlow(events);
+    if (!pending || !validId(id)) return null;
+    const approved = sent('shares', id, 'approve');
+    if (!approved) return validHash(pending.share.hash) ? { kind: 'shares', id, verb: 'approve', hash: pending.share.hash } : null;
+    if (approved.ok === true && running && !sent('shares', id, 'stop')) return { kind: 'shares', id, verb: 'stop' };
+  } else if (turn.kind === 'action') {
+    const { pending, id } = cardFlow(events);
+    if (!pending || !validId(id) || !validHash(pending.action.hash) || decisions.some(item => item.kind === 'actions' && item.id === id)) return null;
+    return { kind: 'actions', id, verb: createCard ? 'approve' : 'reject', hash: pending.action.hash };
+  }
+  return null;
+}
+
+function evaluate(turn, events, options, waits) {
+  const { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform', seenBefore = [], createCard = false } = options;
+  // with changes off the server answers a card request as a question (web/call.js, question.kind rewrite)
+  if (turn.kind === 'action' && off(options, 'actions')) turn = { ...turn, kind: 'ask' };
   const result = {};
   const finish = state => ({ ...result, state });
   const timeout = (seconds, reason) => time(now) >= time(askedAt) + seconds * 1000 ? failed(reason) : pending;
@@ -126,7 +215,7 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
     }
     return readerAlive ? pending : failed('event reader exited');
   };
-  if (events.some(event => unexpected(event, turn))) return finish(failed('unexpected'));
+  if (firstUnexpected(events, () => turn, options, seenBefore) >= 0) return finish(failed('unexpected'));
   const terminal = events.find(event => event.type === 'state' && ['removed', 'error', 'left', 'stopped'].includes(event.state));
 
   const questionsList = events.filter(event => event.type === 'question');
@@ -151,13 +240,29 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
     } else if (turn.kind === 'note') {
       for (const event of after) {
         if (event.type !== 'notes' || !inTime(event, waits.turn)) continue;
+        const spec = turn.note ?? { kind: 'action', pattern: /\brunbook\b/i, words: turn.text };
         const note = event.set?.notes?.find(item => item.id && !notesBefore.includes(item.id) &&
           // #173: audio writes "runbook" as "Remba"; there the note needs a content word of its script
-          item.kind === 'action' && (mode === 'audio' ? noteHeard(item.text, turn.text) : /\brunbook\b/i.test(item.text)));
+          item.kind === spec.kind && (mode === 'audio' ? noteHeard(item.text, spec.words) : spec.pattern.test(item.text)));
         if (note) {
           result.note = note;
           return finish(settle(event));
         }
+      }
+    } else if (turn.kind === 'share') {
+      const { end, unavailable } = shareFlow(after);
+      const outcome = [unavailable, end].filter(event => event && inTime(event, waits.turn))
+        .sort((a, b) => after.indexOf(a) - after.indexOf(b))[0];
+      if (outcome) {
+        result.share = outcome;
+        return finish(settle(outcome));
+      }
+    } else if (turn.kind === 'action') {
+      const { end } = cardFlow(after);
+      if (end && inTime(end, waits.turn)) {
+        result.card = end;
+        const wanted = createCard ? doneCard.includes(end.action.state) : end.action.state === 'rejected';
+        return finish(wanted ? settle(end) : failed(`card ${end.action.state}`));
       }
     } else {
       const answer = after.find(event => event.type === 'answer');
@@ -176,8 +281,9 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   if (terminal) return finish(failed('spoken stop not confirmed'));
   if (turn.kind === 'update') return finish(pending);
   if (!result.question) return finish(timeout(heardWait, 'no question'));
-  return finish(timeout(turn.kind === 'leave' ? waits.leave : waits.turn,
-    turn.kind === 'leave' ? 'spoken stop not confirmed' : turn.kind === 'note' ? 'no new action item' : 'no answer'));
+  const missingWhat = { leave: 'spoken stop not confirmed', note: turn.note ? `no new ${turn.note.kind}` : 'no new action item',
+    share: 'no share outcome', action: cardFlow(events).pending ? 'no card outcome' : 'no card proposal' };
+  return finish(timeout(turn.kind === 'leave' ? waits.leave : waits.turn, missingWhat[turn.kind] ?? 'no answer'));
 }
 
 function turnState(turn, windowEvents, options) {
@@ -189,11 +295,12 @@ function notesAt(events, cursor) {
   return events.slice(0, cursor).findLast(event => event.type === 'notes')?.set?.notes?.map(note => note.id) ?? [];
 }
 
-function judge(events, runLog, mode) {
-  return reportRun(events, runLog, mode, defaultWaits);
+function judge(events, runLog, mode, options = {}) {
+  return reportRun(events, runLog, mode, defaultWaits, options);
 }
 
-function reportRun(events, runLog, mode, waits) {
+function reportRun(events, runLog, mode, waits, options = {}) {
+  const scenario = options.scenario ?? 'standup';
   const lines = [];
   const report = (status, check, why) => lines.push(`${status} standup-${check}${why ? ': ' + why : ''}`);
   const check = (ok, name, why) => report(ok ? 'PASS' : 'FAIL', name, ok ? undefined : why);
@@ -201,8 +308,8 @@ function reportRun(events, runLog, mode, waits) {
   const guests = runLog.filter(record => record.rec === 'guest');
   const guestIds = guests.filter(record => record.joined === true).map(record => record.id);
   const n = guests.length || 6;
-  const ordered = turns(n, mode);
-  const present = new Map(turns(n, mode, guestIds).map(turn => [turn.id, turn]));
+  const ordered = turns(n, mode, undefined, scenario);
+  const present = new Map(turns(n, mode, guestIds, scenario).map(turn => [turn.id, turn]));
   const records = new Map(runLog.filter(record => record.rec === 'turn').map(record => [record.id, record]));
   const stop = runLog.findLast(record => record.rec === 'stop');
   const early = runLog.some(record => record.rec === 'reader' && record.exited_early);
@@ -211,15 +318,18 @@ function reportRun(events, runLog, mode, waits) {
   let sawBotSpeech = false;
   let audibleFailure;
   let audibleChecked = false;
-  const unexpectedAt = events.findIndex((event, index) => unexpected(event,
-    ordered.find(turn => {
-      const record = records.get(turn.id);
-      return record && index >= record.cursor && index < record.end_cursor;
-    })));
+  const unexpectedAt = firstUnexpected(events, index => ordered.find(turn => {
+    const record = records.get(turn.id);
+    return record && index >= record.cursor && index < record.end_cursor;
+  }), options);
+  const actionsOff = off(options, 'actions');
   const checksFor = turn => turn.id === 'warmup' ? ['warmup']
     : turn.kind === 'update' ? [`${turn.id}-no-wake`]
-      : [`${turn.id}-heard`, `${turn.id}-speaker`, ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : [turn.id]),
-        ...(turn.kind === 'note' ? ['note-owner'] : [])];
+      : [`${turn.id}-heard`, `${turn.id}-speaker`,
+        ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : turn.kind === 'share' ? ['share-proposed', 'share-started', 'share-stopped']
+          : turn.kind === 'action' ? (actionsOff ? ['card-answered'] : ['card-proposed', 'card-decided']) : [turn.id]),
+        ...(turn.id === 'note' ? ['note-owner'] : [])];
+  let card;
   value('guests', `${guestIds.length}/${n}`);
   for (const guest of participants(n)) check(guestIds.includes(guest.id), `guest-${guest.id}`, 'guest did not join');
 
@@ -239,12 +349,13 @@ function reportRun(events, runLog, mode, waits) {
     }
     const window = events.slice(record.cursor, record.end_cursor);
     const scoredAsk = turn.kind === 'ask' && turn.id !== 'warmup';
-    if (turn.kind === 'note' || scoredAsk) {
+    if (['note', 'share', 'action'].includes(turn.kind) || scoredAsk) {
       scored = true;
       sawBotSpeech ||= window.some(event => event.type === 'bot-speech' && time(event.received_at) <= time(record.ended_at));
     }
-    const result = evaluate(turn, window, { mode, askedAt: record.asked_at, now: record.ended_at,
-      readerAlive: !early || record.end_cursor < events.length, notesBefore: notesAt(events, record.cursor) }, waits);
+    const result = evaluate(turn, window, { ...options, mode, askedAt: record.asked_at, now: record.ended_at,
+      readerAlive: !early || record.end_cursor < events.length, notesBefore: notesAt(events, record.cursor),
+      seenBefore: seenIds(events.slice(0, record.cursor)) }, waits);
     const { state, question, answer, note, idle } = result;
     const reason = state.reason ?? 'turn incomplete';
     const ok = state.state === 'done';
@@ -266,12 +377,56 @@ function reportRun(events, runLog, mode, waits) {
         check(ok && stop?.idle === true && !stop.fallback, 'leave',
           stop?.fallback ? 'fallback stop required' : ok ? 'idle not confirmed' : reason);
       } else if (turn.kind === 'note') {
-        const hidden = !ok && reason === 'no new action item' && !window.some(event => event.type === 'notes') &&
+        const hidden = !ok && /^no new /.test(reason) && !window.some(event => event.type === 'notes') &&
           runLog.findLast(record => record.rec === 'meetings')?.access === false;
-        check(ok, 'note', hidden ? `${reason}; the observer has no meeting access, so a meeting's notes may be hidden from it` : reason);
-        if (!note) report('SKIP', 'note-owner');
-        else if (/\bdev\b/i.test(note.owner ?? '')) report('PASS', 'note-owner');
-        else report('NOT CHECKED', 'note-owner', 'owner did not contain Dev');
+        check(ok, turn.id, hidden ? `${reason}; the observer has no meeting access, so a meeting's notes may be hidden from it` : reason);
+        if (turn.id === 'note') {
+          if (!note) report('SKIP', 'note-owner');
+          else if (/\bdev\b/i.test(note.owner ?? '')) report('PASS', 'note-owner');
+          else report('NOT CHECKED', 'note-owner', 'owner did not contain Dev');
+        }
+      } else if (turn.kind === 'share') {
+        const after = question ? window.slice(window.indexOf(question) + 1) : [];
+        const { pending, running, end, unavailable } = shareFlow(after);
+        if (!question) for (const name of ['share-proposed', 'share-started', 'share-stopped']) report('SKIP', name);
+        else if (!pending) {
+          const why = off(options, 'shares') ? 'sharing is turned off on this deployment'
+            : unavailable ? unavailable.share?.reason || 'share unavailable'
+              : end?.share?.state === 'expired' ? 'no shared view: the proposal expired at once' : undefined;
+          if (why) report('NOT CHECKED', 'share-proposed', why);
+          else check(false, 'share-proposed', reason);
+          report('SKIP', 'share-started');
+          report('SKIP', 'share-stopped');
+        } else {
+          report('PASS', 'share-proposed');
+          const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'shares' && item.id === pending.share.id &&
+            item.verb === 'approve');
+          if (approved?.ok === false) check(false, 'share-started', 'decision call failed');
+          else if (running) check(true, 'share-started');
+          else if (unavailable) report('NOT CHECKED', 'share-started', unavailable.share?.reason || 'share unavailable');
+          else check(false, 'share-started', end ? `share ${end.share.state}` : reason);
+          const stop = runLog.find(item => item.rec === 'decision' && item.kind === 'shares' && item.id === pending.share.id &&
+            item.verb === 'stop');
+          if (!running) report('SKIP', 'share-stopped');
+          else check(end?.share?.state === 'stopped', 'share-stopped',
+            stop?.ok === false ? 'decision call failed' : end ? `share ${end.share.state}` : reason);
+        }
+      } else if (turn.kind === 'action' && actionsOff) {
+        if (question) check(ok, 'card-answered', reason);
+        else report('SKIP', 'card-answered');
+        for (const name of ['card-proposed', 'card-decided']) report('NOT CHECKED', name, 'changes are turned off on this deployment');
+      } else if (turn.kind === 'action') {
+        const flow = cardFlow(question ? window.slice(window.indexOf(question) + 1) : []);
+        card = flow.end;
+        if (!question) for (const name of ['card-proposed', 'card-decided']) report('SKIP', name);
+        else if (!flow.pending) {
+          check(false, 'card-proposed', reason);
+          report('SKIP', 'card-decided');
+        } else {
+          report('PASS', 'card-proposed');
+          const sent = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.id === flow.id);
+          check(ok, 'card-decided', !sent ? 'no decision sent' : sent.ok !== true ? 'decision call failed' : reason);
+        }
       } else if (question) {
         check(ok, `${turn.id}-answered`, reason);
         if (answer) value(`${turn.id}-seconds`, (time(answer.received_at) - time(question.received_at)) / 1000);
@@ -291,11 +446,30 @@ function reportRun(events, runLog, mode, waits) {
   else report('SKIP', 'notes-discard');
   if (sawBotSpeech && audibleChecked) check(!audibleFailure, 'audible', audibleFailure);
   else report('NOT CHECKED', 'audible', sawBotSpeech ? 'no answered turn' : 'stream has no end-of-speech event');
+  if (scenario === 'demo') {
+    report('NOT CHECKED', 'share-visible', 'the guests cannot see the shared screen');
+    report('NOT CHECKED', 'share-issue-list', 'no issue-list share view; the request is answered as a question');
+    // the key comes from the stream, or from the approve reply when the stream missed it
+    const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.verb === 'approve' && item.ok === true);
+    const key = [card?.action?.card?.card_key, approved?.card].find(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(item));
+    const state = card?.action?.state;
+    if (actionsOff) report('NOT CHECKED', 'card-created', 'changes are turned off on this deployment');
+    else if (!options.createCard) report('NOT CHECKED', 'card-created', 'card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project');
+    else if (doneCard.includes(state)) report('PASS', 'card-created');
+    else report('SKIP', 'card-created');
+    if (key) value('card-key', key);
+    if (state === 'uncertain') {
+      report('NOT CHECKED', 'card-cleanup', 'the result was uncertain; check the board for a new card and delete it in CFactory');
+    } else if (doneCard.includes(state) || approved) {
+      report('NOT CHECKED', 'card-cleanup', key ? `RFactory cannot delete a card; delete ${key} in CFactory`
+        : 'RFactory cannot delete a card; find the new card on the board and delete it in CFactory');
+    }
+  }
   for (const [name, why] of [
     ['on-topic', 'answer content needs review'], ['followup-context', 'context needs review'],
     ['watch', 'watch emits no question event'],
     ['overlap', 'overlap and interruption were unscripted'],
-  ]) report('NOT CHECKED', name, why);
+  ].filter(([name]) => scenario === 'standup' || name === 'on-topic')) report('NOT CHECKED', name, why);
   if (mode === 'audio') report('NOT CHECKED', 'speaker', 'audio has no speaker attribution');
   return lines;
 }
@@ -317,6 +491,15 @@ function main([command, ...args]) {
     return lines.filter(Boolean).map(line => JSON.parse(line));
   };
   const waits = { ...defaultWaits };
+  const scenario = process.env.VERIFY_SCENARIO || 'standup';
+  if (!scenarios.includes(scenario)) throw new Error('invalid scenario');
+  const projectId = process.env.VERIFY_PROJECT_ID;
+  // the double key: a card is approved only on the project named disposable (#57)
+  const createCard = scenario === 'demo' && process.env.VERIFY_STANDUP_CREATE_CARD === '1' && !!projectId &&
+    process.env.VERIFY_STANDUP_DISPOSABLE_PROJECT === projectId;
+  const features = Object.fromEntries((process.env.VERIFY_FEATURES ?? '').split(',').map(item => item.split('='))
+    .filter(([name, status]) => ['actions', 'shares'].includes(name) && /^\d{1,3}$/.test(status ?? '')));
+  const options = { scenario, createCard, features };
   for (const [key, env] of Object.entries({
     settle: 'VERIFY_SETTLE', heard: 'VERIFY_ANSWER_WAIT', turn: 'VERIFY_TURN_WAIT', leave: 'VERIFY_LEAVE_WAIT',
   })) {
@@ -325,27 +508,36 @@ function main([command, ...args]) {
     waits[key] = Number(process.env[env]);
   }
   if (command === 'manifest' && args.length === 2) {
-    for (const turn of manifest(...args)) console.log([turn.wav, turn.guest.voice, turn.guest.scale, turn.text].join('\t'));
+    for (const turn of manifest(...args, scenario)) console.log([turn.wav, turn.guest.voice, turn.guest.scale, turn.text].join('\t'));
   } else if (command === 'turns' && args.length >= 3) {
     const [n, mode, ...ids] = args;
     const joined = ids.flatMap(id => id.split(/[,\s]+/).filter(Boolean));
-    for (const turn of turns(n, mode, joined)) console.log([turn.id, turn.guest.id, turn.wav].join('\t'));
+    for (const turn of turns(n, mode, joined, scenario)) console.log([turn.id, turn.guest.id, turn.wav].join('\t'));
   } else if (command === 'state' && args.length === 5) {
     const [id, file, start, askedAt, mode] = args;
-    const turn = turns(10, mode).find(item => item.id === id);
+    const turn = turns(10, mode, undefined, scenario).find(item => item.id === id);
     if (!turn || !/^\d+$/.test(start) || !Number.isFinite(time(askedAt))) throw new Error('invalid turn');
     const cursor = Number(start);
     const events = read(file, true);
     if (!Number.isSafeInteger(cursor) || cursor > events.length) throw new Error('invalid cursor');
-    const { state } = evaluate(turn, events.slice(cursor), { mode,
-      askedAt, now: Date.now(), notesBefore: notesAt(events, cursor),
+    const { state } = evaluate(turn, events.slice(cursor), { ...options, mode,
+      askedAt, now: Date.now(), notesBefore: notesAt(events, cursor), seenBefore: seenIds(events.slice(0, cursor)),
     }, waits);
     console.log(state.state === 'done' ? `done ${state.pause}` : state.reason ? `failed ${state.reason}` : state.state);
+  } else if (command === 'decide' && args.length === 5 && scenario === 'demo') {
+    const [id, file, start, log, mode] = args;
+    const turn = turns(10, mode, undefined, scenario).find(item => item.id === id);
+    if (!turn || !/^\d+$/.test(start)) throw new Error('invalid turn');
+    const events = read(file, true);
+    const cursor = Number(start);
+    if (!Number.isSafeInteger(cursor) || cursor > events.length) throw new Error('invalid cursor');
+    const next = decide(turn, events.slice(cursor), read(log).filter(item => item.rec === 'decision' && item.turn === id), options);
+    console.log(next ? [next.verb, next.kind, next.id, ...(next.hash ? [next.hash] : [])].join(' ') : 'wait');
   } else if (command === 'access' && args.length === 2) {
     console.log(meetingAccess(...args));
   } else if (command === 'judge' && args.length === 3) {
     const [file, log, mode] = args;
-    const report = reportRun(read(file), read(log), mode, waits);
+    const report = reportRun(read(file), read(log), mode, waits, options);
     console.log(report.join('\n'));
     return report.some(line => line.startsWith('FAIL ')) ? 1 : 0;
   } else throw new Error('invalid usage');
@@ -355,9 +547,9 @@ function main([command, ...args]) {
 if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch {
-    console.error('usage: standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | judge <events file> <run log> <mode> | access <http status> <body>');
+    console.error('usage: [VERIFY_SCENARIO=standup|demo] standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | decide <turn id> <events file> <cursor> <run log> <mode> (demo) | judge <events file> <run log> <mode> | access <http status> <body>');
     process.exitCode = 2;
   }
 }
 
-module.exports = { participants, turns, manifest, speechPause, turnState, judge, meetingAccess };
+module.exports = { participants, turns, manifest, speechPause, turnState, judge, meetingAccess, decide, seenIds };

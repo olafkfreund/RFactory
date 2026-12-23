@@ -253,7 +253,8 @@ esac
 
 // Standup forks these local fakes through the same entry points as a live run.
 function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok: true, generation: 7 }, statusGeneration = 7,
-  busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false } = {}) {
+  busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false,
+  actionsOff = false, decisionFail = '', leaveExtra = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
@@ -294,8 +295,24 @@ if (method === 'POST' && route === '/api/call') {
 }
 if (method === 'POST' && route.endsWith('/discard')) reply = { text: 'Discarded.' };
 if (method === 'DELETE') fs.rmSync(marker, { force: true });
+// #57 demo: the decision routes answer and the stream reports what each decision did
+let code = 200;
+if (method === 'GET' && route === '/api/actions' && ${actionsOff}) code = 404;
+const decided = method === 'POST' && new RegExp('^/api/(shares|actions)/(?:[A-Za-z0-9_-]+/(approve|reject)|stop)$').test(route);
+if (decided && '${decisionFail}' && route.endsWith('${decisionFail}')) code = 409;
+else if (decided) {
+  const work = fs.readdirSync('${dir}').map(name => '${dir}/' + name).find(name => fs.existsSync(name + '/events.jsonl'));
+  const at = new Date(Date.now() - 10000).toISOString();
+  const share = state => ({ type: 'share-updated', share: { id: 'share-1', view: 'board', state } });
+  const act = (state, extra) => ({ type: 'action-updated', action: { id: 'act-1', action: 'create_card', state, ...extra } });
+  const rows = route === '/api/shares/stop' ? [share('stopping'), share('stopped')]
+    : route.startsWith('/api/shares/') ? [share('approved'), share('running')]
+      : route.endsWith('/reject') ? [act('rejected')] : [act('done', { card: { card_key: 'TST-9' } })];
+  if (route.endsWith('/approve') && route.startsWith('/api/actions/')) reply = { text: 'done', action: { card: { card_key: 'TST-9' } } };
+  fs.appendFileSync(work + '/events.jsonl', rows.map(row => JSON.stringify({ received_at: at, ...row })).join('\\n') + '\\n');
+}
 fs.writeFileSync(val('-o'), JSON.stringify(reply));
-console.log(200);
+console.log(code);
 `);
   exe('docker', `#!${process.execPath}
 const fs = require('node:fs');
@@ -331,7 +348,8 @@ if (script.endsWith('/callevents.js')) {
   if (${JSON.stringify(missing)}.includes(guest)) process.exit(1);
   console.log('in-call');
   const { turns } = require(path.join(path.dirname(script), 'standup.js'));
-  const spoken = turns(10, 'platform', [guest]);
+  const spoken = turns(10, 'platform', [guest], process.env.VERIFY_SCENARIO || 'standup');
+  const actionsOff = /(?:^|,)actions=404(?:,|$)/.test(process.env.VERIFY_FEATURES || '');
   setInterval(() => {
     if (fs.existsSync(path.join(work, 'end'))) process.exit(0);
     for (const file of fs.readdirSync(work).filter(file => file.startsWith('ask-'))) {
@@ -340,14 +358,19 @@ if (script.endsWith('/callevents.js')) {
       const turn = spoken.find(turn => turn.id === id);
       record('turn ' + id + ' ' + guest);
       if (turn.kind !== 'update') {
-        const rows = [{ type: 'question', kind: turn.kind === 'ask' ? 'question' : turn.kind,
+        const kind = turn.kind === 'ask' || (turn.kind === 'action' && actionsOff) ? 'question' : turn.kind;
+        const rows = [{ type: 'question', kind,
           speaker: process.env.VERIFY_OBSERVER_NAME, text: turn.text.slice('Hey Factory, '.length) }];
         if (id === 'p1-ask' && '${wrongAsk}' === 'ambiguous') rows[0].text = 'a different question';
         if (id === 'p1-ask' && '${wrongAsk}' === 'unexpected') rows.push({ type: 'action-pending' });
-        if (turn.kind === 'ask') rows.push({ type: 'answer', text: 'synthetic' });
+        if (kind === 'question') rows.push({ type: 'answer', text: 'synthetic' });
+        if (turn.kind === 'share') rows.push({ type: 'share-updated', share: { id: 'share-1', view: 'board', state: 'proposed' } },
+          { type: 'share-pending', share: { id: 'share-1', view: 'board', state: 'proposed', hash: 'a'.repeat(64) } });
+        if (kind === 'action') rows.push({ type: 'action-pending', action: { id: 'act-1', action: 'create_card', state: 'pending', hash: 'b'.repeat(64) } });
         if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: ${statusGeneration},
-          set: { id: 'synthetic-set', notes: [{ id: 'new', kind: 'action', text: 'update the runbook', owner: 'Dev' }] } });
-        if (turn.kind === 'leave') rows.push({ type: 'log', message: 'stopping: asked' },
+          set: { id: 'synthetic-set', notes: [id === 'decision' ? { id: 'dec', kind: 'decision', text: 'ship the login fix' }
+            : { id: 'new', kind: 'action', text: 'update the runbook', owner: 'Dev' }] } });
+        if (turn.kind === 'leave') rows.push(...${JSON.stringify(leaveExtra)}, { type: 'log', message: 'stopping: asked' },
           { type: 'state', state: 'stopped' }, { type: 'ended' });
         fs.appendFileSync(path.join(path.dirname(work), 'events.jsonl'), events(rows));
       }
@@ -1294,4 +1317,78 @@ test('loopback web and both E2E streams bypass proxies and ignore redirect and v
   assert.equal(proxied, 0);
   assert.equal(hits, 3);
   assert.equal(redirected, 0);
+});
+
+// #57 demo scenario
+const demoEnv = { VERIFY_SCENARIO: 'demo' };
+const decisionsOf = result => result.log.filter(line => /^POST \/api\/(shares|actions)\//.test(line));
+test('standup demo approves and stops the share and rejects the card by default', () => {
+  const result = standup({ env: demoEnv });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(decisionsOf(result), [
+    `POST /api/shares/share-1/approve?project=dummy-project {"hash":"${'a'.repeat(64)}"}`,
+    'POST /api/shares/stop?project=dummy-project {"id":"share-1"}',
+    `POST /api/actions/act-1/reject?project=dummy-project {"hash":"${'b'.repeat(64)}"}`]);
+  assert.ok(result.log.includes('GET /api/actions?project=dummy-project '));
+  for (const line of ['PASS standup-share-started', 'PASS standup-share-stopped', 'PASS standup-card-decided', 'PASS standup-decision',
+    'PASS standup-unexpected', 'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) {
+    assert.match(result.stdout, new RegExp(`^${line.replace(/[.;=]/g, '\\$&')}$`, 'm'));
+  }
+  assert.ok(result.log.includes(standupDiscard));
+  assert.equal(result.workLeft, false);
+});
+
+test('standup demo approves the card only behind the double key', () => {
+  const gated = standup({ env: { ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'dummy-project' } });
+  assert.equal(gated.status, 0, gated.stdout + gated.stderr);
+  assert.ok(decisionsOf(gated).some(line => line.startsWith('POST /api/actions/act-1/approve?')));
+  assert.match(gated.stdout, /^standup-card-key TST-9$/m);
+  assert.match(gated.stdout, /^NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-9 in CFactory$/m);
+  for (const env of [{ ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1' },
+    { ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'real-project' },
+    { VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'dummy-project' }]) {
+    const refused = standup({ env });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr + refused.stdout, /VERIFY_STANDUP_CREATE_CARD needs/);
+    assert.ok(!refused.log.some(line => line.startsWith('POST ')), refused.log.join('\n'));
+  }
+});
+
+test('standup refuses an unknown scenario and keeps the default scenario free of demo requests', () => {
+  const bad = standup({ env: { VERIFY_SCENARIO: 'other' } });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr + bad.stdout, /invalid VERIFY_SCENARIO/);
+  assert.equal(bad.log.length, 0);
+  const plain = standup();
+  assert.ok(!plain.log.some(line => /\/api\/(actions|shares)/.test(line)), plain.log.join('\n'));
+});
+
+test('standup demo with changes off sends no card decision and reports NOT CHECKED', () => {
+  const result = standup({ env: demoEnv, actionsOff: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!decisionsOf(result).some(line => line.startsWith('POST /api/actions/')));
+  assert.match(result.stdout, /^NOT CHECKED standup-card-proposed: changes are turned off on this deployment$/m);
+  assert.match(result.stdout, /^PASS standup-card-answered$/m);
+});
+
+test('standup demo stops at a failed decision call and still cleans up', () => {
+  const result = standup({ env: demoEnv, decisionFail: '/approve' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^FAIL standup-share-started: decision call failed$/m);
+  assert.ok(!result.log.some(line => line.startsWith('turn card ')));
+  assert.ok(result.log.includes(standupDelete));
+  assert.equal(result.workLeft, false);
+});
+
+test('standup demo lets late cleanup updates of its own proposals pass, but not a new proposal', () => {
+  const late = [{ type: 'share-updated', share: { id: 'share-1', view: 'board', state: 'stopped' } },
+    { type: 'action-updated', action: { id: 'act-1', action: 'create_card', state: 'expired' } }, { type: 'action-result', text: 'expired' }];
+  const result = standup({ env: demoEnv, leaveExtra: late });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^PASS standup-unexpected$/m);
+  assert.match(result.stdout, /^PASS standup-leave$/m);
+  const stray = standup({ env: demoEnv, leaveExtra: [{ type: 'share-pending', share: { id: 'share-2', view: 'board', hash: 'c'.repeat(64) } }] });
+  assert.equal(stray.status, 1);
+  assert.match(stray.stdout, /^FAIL standup-unexpected: unexpected call event$/m);
+  assert.ok(!stray.log.some(line => line.startsWith('POST /api/shares/share-2/')));
 });
