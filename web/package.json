@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "type": "commonjs",
   "engines": { "node": ">=22" },
-  "dependencies": { "@rfactory/core": "file:../core" },
+  "dependencies": { "@rfactory/core": "file:../core", "jose": "6.2.17" },
   "devDependencies": { "playwright-core": "1.65.1" },
   "scripts": { "test": "node --test" }
 }

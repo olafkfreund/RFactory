@@ -8,6 +8,8 @@ const { createReads, refusal, describe, CARD_KEY } = require('./reads.js');
 const { createVmSpawn, platformOf } = require('./vm-call.js');
 const { createMeetings, meetingMember, UUID } = require('./meetings.js');
 
+const { cliDecisionAuthorized } = require('./cli-decision-auth.js');
+
 const PUBLIC = path.join(__dirname, 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -88,7 +90,7 @@ function keepAlive(desktop_id, runner, ms) {
   t.unref();
 }
 
-function createApp({ source, redactor, roles, highlight = null, now = Date.now, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
+function createApp({ source, redactor, roles, highlight = null, now = Date.now, call = null, schedule = null, actions = null, shares = null, live, investigations = null, notes = null, desktop = null, profiles = null, heartbeatMs = 10000, commit = '', scope = null, meetings = null, cliApprovals = process.env.RFACTORY_CLI_APPROVALS, cliDecisionKey, zoomEnabled = false, slot = { starting: false } }) { // slot.starting: #52, the call slot, reserved while a project is resolved
   let busy = false;
   const restricted = ['jira', 'gitlab', 'linear', 'local-git'].includes(source.kind);
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
@@ -194,7 +196,7 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
 
   // #52: approve, reject and stop act on an entry of the requested project only. The running call's frozen binding
   // answers for its own project, so a Stop does not depend on CFactory; any other is resolved afresh.
-  function decide(res, query, manager, entryId, email, act) {
+  function decide(res, query, manager, entryId, email, source, act) {
     if (!allowed) return act();
     const id = query.get('project');
     const running = call?.project?.id === id ? call.projectCall?.binding : null;
@@ -203,8 +205,9 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       if (recordedProject && recordedProject !== binding.projectId) return json(res, 409, { error: 'not-this-project' });
       const list = manager.list(true, email);
       const entry = [...list.pending, ...(list.active || []), ...(list.running ? [list.running] : [])].find((e) => e.id === entryId);
+      if (!entry && source === 'cli') return json(res, 409, { error: 'no-longer-pending' });
       return entry && !belongs(entry, binding) ? json(res, 409, { error: 'not-this-project' }) : act();
-    }).catch(readFailed(res));
+    }, readFailed(res));
   }
 
   // a link names a project by its canonical slug only: an id, alias or ambiguous name is unknown
@@ -329,21 +332,6 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       if (!allowed) return reply(list());
       bind(query.get('project')).then((binding) => reply(mine(list(), binding))).catch(readFailed(res));
     };
-    if (actions && req.method === 'GET' && url === '/api/actions') return sendList(actions);
-    const act = actions && req.method === 'POST' && /^\/api\/actions\/([\w-]{1,64})\/(approve|reject)$/.exec(url);
-    if (act) {
-      if (req.headers['x-rfactory-action'] !== '1') { req.resume(); return json(res, 403, { error: 'forbidden' }); }
-      let origin;
-      try { origin = new URL(req.headers.origin).host; } catch { origin = null; }
-      if (!origin || origin !== req.headers.host) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
-      readJson(req).then((body) => decide(res, query, actions, act[1], email, () => {
-        if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
-        if (Object.keys(body).length !== 1 && (actions.isJira?.(act[1]) || actions.isAgreedCard?.(act[1]))) return json(res, 400, { error: 'bad-request' });
-        return actions[act[2]](act[1], email, body.hash).then(({ status, text, action }) => json(res, status, { text, ...(action ? { action } : {}) }),
-          () => json(res, 500, { error: 'internal' }));
-      }));
-      return;
-    }
     const cf = notes && /^\/api\/notes\/([\w-]{1,64})\/confluence\/(preview|confirm|status)$/.exec(url);
     if (cf) {
       const [,setId,verb] = cf, projectId = query.get('project');
@@ -453,26 +441,40 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
         return;
       }
     }
-    // shares (#12) and investigations (#18) have the same routes and checks
-    const approvals = { shares, investigations };
-    const listed = req.method === 'GET' && /^\/api\/(shares|investigations)$/.exec(url);
+    const approvals = { actions, shares, investigations };
+    const listed = req.method === 'GET' && /^\/api\/(actions|shares|investigations)$/.exec(url);
     if (listed && approvals[listed[1]]) return sendList(approvals[listed[1]]);
-    const decision = req.method === 'POST' && /^\/api\/(shares|investigations)\/(?:([\w-]{1,64})\/(approve|reject)|(stop))$/.exec(url);
-    if (decision && approvals[decision[1]]) {
+    const decision = req.method === 'POST' && /^\/api\/(actions|shares|investigations)\/(?:([\w-]{1,64})\/(approve|reject)|(stop))$/.exec(url);
+    if (decision && approvals[decision[1]] && !(decision[1] === 'actions' && decision[4])) {
       const [, kind, id, verb, stop] = decision;
       const manager = approvals[kind];
-      if (!sameOrigin(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
-      const reply = ({ status, text, share }) => json(res, status, { text, ...(share ? { share } : {}) });
-      readJson(req).then((body) => decide(res, query, manager, stop ? String(body?.id ?? '') : id, email, () => {
-        // Stop carries the id it was shown for; a share needs it only with projects, so no id there matches nothing
-        if (stop) {
-          return manager.stop(email, decision[1] === 'shares' ? (allowed ? String(body?.id ?? '') : undefined) : body?.id)
-            .then(reply, () => json(res, 500, { error: 'internal' }));
+      const forbidden = () => { req.resume(); return json(res, 403, { error: 'forbidden' }); };
+      if (!stop && !roles.has(email, 'approver')) return forbidden();
+      const handle = async () => {
+        let source;
+        if (req.headers.origin !== undefined) {
+          if (req.headers.authorization !== undefined || !sameOrigin(req) || !/^https?:\/\//.test(req.headers.origin)
+              || new URL(req.headers.origin).origin !== req.headers.origin) return forbidden();
+          source = 'page';
+        } else {
+          if (!allowed || cliApprovals !== '1' || query.getAll('project').length !== 1 || !allowed.has(query.get('project'))
+              || !await cliDecisionAuthorized(req, email, cliDecisionKey)) return forbidden();
+          source = 'cli';
         }
-        if (!body || typeof body.hash !== 'string') return json(res, 400, { error: 'bad-request' });
-        return manager[verb](id, email, body.hash).then(reply, () => json(res, 500, { error: 'internal' }));
-      }));
-      return;
+        const body = await readJson(req);
+        if (stop && source === 'cli' && (typeof body?.id !== 'string' || !/^[\w-]{1,64}$/.test(body.id))) {
+          return json(res, 400, { error: 'bad-request' });
+        }
+        const stopId = kind === 'shares' ? (allowed ? String(body?.id ?? '') : undefined) : body?.id;
+        return decide(res, query, manager, stop ? stopId : id, email, source, async () => {
+          if (!stop && typeof body?.hash !== 'string') return json(res, 400, { error: 'bad-request' });
+          if (kind === 'actions' && Object.keys(body).length !== 1 && (actions.isJira?.(id) || actions.isAgreedCard?.(id))) return json(res, 400, { error: 'bad-request' });
+          const { status, text, action, share } = stop ? await manager.stop(email, stopId, source)
+            : await manager[verb](id, email, body.hash, source);
+          return json(res, status, { text, ...(action ? { action } : {}), ...(share ? { share } : {}) });
+        });
+      };
+      return handle().catch(() => json(res, 500, { error: 'internal' }));
     }
     const prof = profiles && /^\/api\/profiles(?:\/([0-9a-f-]{36})(\/attach)?)?$/.exec(url);
     if (prof) {
