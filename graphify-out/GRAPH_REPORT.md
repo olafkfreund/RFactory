@@ -1,7 +1,7 @@
 # Graph Report - 60-w8  (2026-12-23)
 
 ## Corpus Check
-- 577 files · ~983,668 words
+- 577 files · ~983,961 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0733a382`
+- Built from commit: `7df9c75e`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -477,16 +477,16 @@
 10. `logSafeWindow()` - 39 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Proposed outcome` --references--> `compareAfter()`  [INFERRED]
-  intent/2026-12-12-60-removal-runbook.md → core/bin/e2e-inventory.js
-- `Post-merge` --references--> `compareAfter()`  [INFERRED]
-  plan/2026-12-12-60-removal-runbook.md → core/bin/e2e-inventory.js
-- `5. Operator runbook (`docs/e2e-removal-runbook.md`)` --references--> `compareAfter()`  [INFERRED]
-  spec/2026-12-12-60-removal-runbook.md → core/bin/e2e-inventory.js
-- `Deviations` --references--> `readInventoryConfig()`  [INFERRED]
-  plan/2026-12-12-60-removal-runbook.md → core/bin/e2e-inventory.js
-- ``core/tools/e2e-remove.js`` --references--> `takeInventory()`  [INFERRED]
-  docs/e2e-removal-runbook.md → core/bin/e2e-inventory.js
+- `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
+  plan/2026-11-17-3-agent-workspace.md → web/actions.js
+- `Design` --references--> `checkElevation()`  [INFERRED]
+  spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Scope and access` --references--> `composeStandalone()`  [INFERRED]
+  spec/2026-12-12-2-local-git.md → web/server.js
+- `Plan decisions (new here; the owner approves them with this plan)` --references--> `createApp()`  [INFERRED]
+  plan/2026-11-27-27-mcp-server.md → web/server.js
+- `3. Shared reads (the one control API)` --references--> `createApp()`  [INFERRED]
+  spec/2026-11-27-27-mcp-server.md → web/server.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2178,16 +2178,16 @@ Nodes (6): Affected users and systems, Constraints, Intent: The standalone stand
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `rfb.js`, `browser.js`?**
-  _High betweenness centrality (0.084) - this node is a cross-community bridge._
+  _High betweenness centrality (0.096) - this node is a cross-community bridge._
 - **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _35 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `ref_node_child_process`, `redact.test.js`, `cfactory-write.js`, `redact.js`, `rfactory-meetings.test.js`, `gemini.test.js`, `core/test/actions.test.js`, `core/test/notes.test.js`, `gateway.test.js`, `cfactory-write.test.js`, `claude-cli.test.js`, `destination.js`, `lookups.test.js`, `rfactory-notes.test.js`, `Steps`, `rfactory.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `rfactory-standup.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `e2e-inventory.js`, `e2e-remove.js`, `run.js`, `cfactory.js`, `addressed`, `bot run()`, `Plan: Phase 1a, a text standup in the web UI`, `standup.test.js`, `desktop.test.js`, `cfactory.test.js`, `createApp`, `server.js`, `resolveListen`, `loadScope`?**
-  _High betweenness centrality (0.052) - this node is a cross-community bridge._
+  _High betweenness centrality (0.038) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0896551724137931 - nodes in this community are weakly interconnected._
-- **Why does `RFB` connect `RFB` to `Websock`, `rfb.js`, `Display`, `RSAAESAuthenticationState`, `browser.js`, `._updateConnectionState`, `Keyboard`?**
-  _High betweenness centrality (0.038) - this node is a cross-community bridge._
+- **Why does `Display` connect `Display` to `rfb.js`, `RFB`, `createShareManager`, `browser.js`?**
+  _High betweenness centrality (0.031) - this node is a cross-community bridge._
 - **Should `runner.js` be split into smaller, more focused modules?**
   _Cohesion score 0.07957957957957958 - nodes in this community are weakly interconnected._
