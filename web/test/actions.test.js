@@ -24,7 +24,7 @@ function setup(options = {}) {
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
     grants: options.grants, scope: { ...(options.stageStop !== undefined ? { stage_stop_enabled: options.stageStop } : {}),
       agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
-    enabled: options.enabled ?? true, rebind: options.rebind });
+    enabled: options.enabled ?? true, rebind: options.rebind, closePulls: options.closePulls });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
 }
@@ -976,6 +976,102 @@ const move = { action: 'move_card', args: { card_key: 'FCT-9', status: 'done' } 
 const create = { action: 'create_card', args: { title: 'Synthetic note item', status: 'backlog' } };
 const submit = (f, proposal = move, options = {}) => f.manager.submit(proposal, 'Someone', {
   generation: 1, snapshotKeys: new Set(['FCT-9']), ...options,
+});
+
+function prSetup(pulls = [{ number: 12, state: 'merged' }], repo = 'repo') {
+  const state = { pulls, reads: [] };
+  const f = setup({ closePulls: { owner: 'Owner', repo, linkedPulls: async (number, signal) => {
+    state.reads.push(number);
+    assert.ok(signal instanceof AbortSignal);
+    await state.during?.();
+    if (!state.pulls) throw new Error('synthetic');
+    return state.pulls;
+  } } });
+  Object.assign(f.card, { issue_ref: 'owner/repo#4', stage_runs: { code: { status: 'done' } } });
+  return { f, state };
+}
+async function started(prepared) {
+  await prepared.f.manager.recover();
+  await prepared.f.manager.startCall(1, { projectId: 'project-a' });
+  return prepared;
+}
+
+test('close evidence without the reader or for another repository reads nothing and is unchanged', async () => {
+  const off = setup(); off.card.issue_ref = 'owner/repo#4';
+  const other = prSetup(undefined, 'elsewhere');
+  await started({ f: off });
+  await started(other);
+  for (const f of [off, other.f]) {
+    const close = await submit(f, move, { evidence: true });
+    assert.equal(close.action.evidence.pull_request, 'not checked');
+  }
+  assert.deepEqual(other.state.reads, []);
+});
+
+test('an open linked pull request needs confirmation; a merged one enqueues; a failed read is not checked', async () => {
+  const open = await started(prSetup([{ number: 12, state: 'open' }]));
+  const refused = await submit(open.f, move, { evidence: true });
+  assert.deepEqual([refused.status, refused.contradicted, refused.text], [409, true, 'The stage or pull request results contradict this.']);
+  assert.equal(refused.evidence.pull_request, 'owner/repo#4: #12 open');
+  assert.deepEqual(open.state.reads, [4]);
+  assert.equal((await submit(open.f, move, { evidence: true, confirm: refused.evidence_hash })).status, 202);
+
+  const merged = await submit((await started(prSetup())).f, move, { evidence: true });
+  assert.deepEqual([merged.status, merged.action.evidence.verdict, merged.action.evidence.pull_request],
+    [202, 'no contradiction found', 'owner/repo#4: #12 merged']);
+
+  const failed = await submit((await started(prSetup(null))).f, move, { evidence: true });
+  assert.deepEqual([failed.status, failed.action.evidence.verdict, failed.action.evidence.pull_request],
+    [202, 'not checked', 'owner/repo#4: not checked']);
+});
+
+test('a linked pull request change before approval expires with no write', async () => {
+  const two = [{ number: 12, state: 'merged' }, { number: 14, state: 'closed' }];
+  for (const [before, change, writes] of [
+    [two, { pulls: [...two].reverse() }, 1],
+    [two, { pulls: [...two, { number: 15, state: 'merged' }] }, 0],
+    [two, { pulls: two.slice(1) }, 0],
+    [two, { pulls: [{ number: 12, state: 'open' }, two[1]] }, 0],
+    [two, { pulls: two, issue_ref: 'owner/repo#5' }, 0],
+    [null, { pulls: null, issue_ref: 'owner/repo#5' }, 0],
+    [two, { pulls: null }, 0],
+    [null, { pulls: null }, 1],
+  ]) {
+    const { f, state } = await started(prSetup(before));
+    const close = await submit(f, move, { evidence: true });
+    assert.equal(close.status, 202);
+    state.pulls = change.pulls;
+    if (change.issue_ref) f.card.issue_ref = change.issue_ref;
+    const approved = await approve(f, close.action);
+    assert.equal(f.calls.length, writes, `${JSON.stringify(before)} ${JSON.stringify(change)}`);
+    assert.equal(approved.status === 200, writes === 1);
+    assert.deepEqual(f.manager.list().pending, []);
+  }
+});
+
+test('a card change during the approval pull request read expires with no write', async () => {
+  for (const change of [{ updated_at: 'changed' }, { issue_ref: 'owner/repo#5' }]) {
+    const { f, state } = await started(prSetup());
+    f.readSource.getCard = async () => ({ card: { ...f.card }, inRepository: true });
+    const close = await submit(f, move, { evidence: true });
+    state.during = () => Object.assign(f.card, change);
+    assert.equal((await approve(f, close.action)).status, 409);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('the call ending during a linked pull request read refuses the proposal and the approval', async () => {
+  const proposing = await started(prSetup());
+  proposing.state.during = () => proposing.f.manager.startCall(2, { projectId: 'project-a' });
+  const refused = await submit(proposing.f, move, { evidence: true });
+  assert.deepEqual([refused.status, refused.text], [409, 'The call has ended.']);
+  assert.deepEqual(proposing.f.manager.list().pending, []);
+
+  const approving = await started(prSetup());
+  const close = await submit(approving.f, move, { evidence: true });
+  approving.state.during = () => { approving.f.clock.t += 60 * 60 * 1000; };
+  assert.equal((await approve(approving.f, close.action)).status, 409);
+  assert.deepEqual(approving.f.calls, []);
 });
 
 test('project note proposals use the default repository and keep the project approval checks', async () => {

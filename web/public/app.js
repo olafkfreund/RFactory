@@ -522,7 +522,7 @@ function renderAction(doc, a, store, now) {
     for (const s of a.evidence.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
     li.appendChild(el(doc, 'div', `Source: CFactory card, read ${a.proposed_at}`, 'evidence'));
     if (a.evidence.note) li.appendChild(el(doc, 'div', a.evidence.note, 'evidence'));
-    li.appendChild(el(doc, 'div', 'Pull request: not checked.', 'evidence'));
+    li.appendChild(el(doc, 'div', `Pull request: ${a.evidence.pull_request}.`, 'evidence'));
   }
   li.appendChild(el(doc, 'span', a.description || `${a.action} ${a.card_key || ''}`.trim(), 'action-text'));
   let args = a.args;
@@ -684,7 +684,9 @@ function renderNote(doc, set, n, store) {
   const ev = n.close_evidence;
   if (ev) {
     for (const s of ev.stages || []) li.appendChild(el(doc, 'div', `${s.stage}: ${s.status}`, 'evidence'));
-    li.appendChild(el(doc, 'div', 'the stage results contradict this', 'evidence'));
+    const pr = ev.pull_request && ev.pull_request !== 'not checked';
+    if (pr) li.appendChild(el(doc, 'div', `Pull request: ${ev.pull_request}.`, 'evidence'));
+    if (ev.verdict === 'contradicted') li.appendChild(el(doc, 'div', `the stage ${pr ? 'or pull request ' : ''}results contradict this`, 'evidence'));
   }
   if (store.canApprove && set.state === 'approved' && n.kind === 'action' && n.can_propose_agreed_card === true) {
     const propose = el(doc, 'button', 'Propose backlog card', 'btn');
@@ -749,7 +751,7 @@ function renderNote(doc, set, n, store) {
         button('Propose owner', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'owner' }));
       }
       if (Array.isArray(n.cards) && n.cards.length === 1) {
-        if (ev) button('Propose close anyway', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close', confirm: ev.evidence_hash }));
+        if (ev?.evidence_hash) button('Propose close anyway', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close', confirm: ev.evidence_hash }));
         else button('Propose close', () => postNote(doc, `${sid}/${nid}/propose`, { what: 'close' }));
       }
       const jira = jiraNoteEligible(set, n);

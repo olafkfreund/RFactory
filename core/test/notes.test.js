@@ -89,6 +89,29 @@ test('closeEvidence uses the latest recorded stage and makes no verified claim',
   assert.equal(closeEvidence(base).verdict, 'not checked');
 });
 
+test('closeEvidence weighs linked pull requests', () => {
+  const card = (status) => ({ card_key: 'FCT-1', status: 'done', stage_runs: status ? { code: { status } } : {} });
+  const pull = (number, state) => ({ number, state });
+  for (const [status, pulls, verdict, found] of [
+    ['done', [pull(12, 'merged')], 'no contradiction found', '#12 merged'],
+    ['done', [pull(12, 'open'), pull(14, 'merged')], 'contradicted', '#12 open, #14 merged'],
+    ['done', [pull(12, 'closed')], 'no contradiction found', '#12 closed'],
+    ['done', [], 'no contradiction found', 'no linked pull request in this repository'],
+    [null, [pull(14, 'merged')], 'no contradiction found', '#14 merged'],
+    [null, [pull(14, 'closed')], 'not checked', '#14 closed'],
+    ['failed', [pull(14, 'merged')], 'contradicted', '#14 merged'],
+    ['unknown', [pull(14, 'merged')], 'not checked', '#14 merged'],
+    ['done', null, 'not checked', 'not checked'],
+    ['failed', null, 'contradicted', 'not checked'],
+  ]) {
+    const proof = closeEvidence(card(status), { ref: 'owner/repo#4', pulls });
+    assert.deepEqual([proof.verdict, proof.pull_request], [verdict, `owner/repo#4: ${found}`], `${status} ${found}`);
+  }
+  assert.deepEqual(closeEvidence(card('done'), null), closeEvidence(card('done')));
+  assert.equal(closeEvidence(card('done')).pull_request, 'not checked');
+  assert.deepEqual(Object.keys(closeEvidence(card('done'), { ref: 'owner/repo#4', pulls: [] })), Object.keys(closeEvidence(card('done'))));
+});
+
 test('toMarkdown escapes every untrusted field and keeps proposals after note removal', () => {
   const hostile = '[x](http://e) ![i](u) # h <b> &amp; `tick`\nnext';
   const set = {

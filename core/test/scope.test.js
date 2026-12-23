@@ -1358,6 +1358,34 @@ test('agreed card details are optional and require agreed items when enabled', t
   assert.throws(() => f.load([], env), error);
 });
 
+test('close PR evidence requires notes, writes, lookups, a CFactory source and github_read', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const tokenFile = path.join(path.dirname(f.keyFile), 'github-token');
+  fs.writeFileSync(tokenFile, 'read-only-token-value\n', { mode: 0o600 });
+  Object.assign(f.scope, { notes_enabled: true, writes_enabled: true, lookups_enabled: true });
+  f.scope.source.github_read = { owner: 'olaf', repo: 'demo', token_file: tokenFile };
+  f.scope.source.write_key_file = path.join(path.dirname(f.keyFile), 'write-key');
+  fs.writeFileSync(f.scope.source.write_key_file, 'cfk_syntheticwritekey0001\n', { mode: 0o600 });
+  const env = { RFACTORY_NOTES: 'on', RFACTORY_WRITES: 'on' };
+  const load = () => f.load([], { ...env, RFACTORY_NOTES: f.scope.notes_enabled ? 'on' : 'off',
+    RFACTORY_WRITES: f.scope.writes_enabled ? 'on' : 'off' });
+  const error = { message: 'close-pr-evidence-enabled' };
+  for (const value of [false, true]) {
+    f.scope.close_pr_evidence_enabled = value;
+    assert.deepEqual(load(), f.scope);
+  }
+  f.scope.close_pr_evidence_enabled = 'yes';
+  assert.throws(load, error);
+  f.scope.close_pr_evidence_enabled = true;
+  for (const [object, key, value] of [[f.scope, 'notes_enabled', false], [f.scope, 'writes_enabled', false],
+    [f.scope, 'lookups_enabled', false], [f.scope.source, 'kind', 'github'], [f.scope.source, 'github_read', undefined]]) {
+    const orig = object[key];
+    if (value === undefined) delete object[key]; else object[key] = value;
+    assert.throws(load, key === 'kind' ? /close-pr-evidence-enabled|invalid-scope/ : error, key);
+    object[key] = orig;
+  }
+});
+
 test('local Git binds one absolute clone path without opening it', t => {
   const f = fixture();
   t.after(f.cleanup);
