@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 174
 tiers:
   1: "standard — new acceptance logic in bot/run.js's audio path, with real-gate regression tests"
