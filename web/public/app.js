@@ -514,6 +514,8 @@ function renderAction(doc, a, store, now) {
     const remaining = Date.parse(a.expires_at) - now;
     const left = Math.max(0, Math.round(remaining / 60000));
     li.appendChild(el(doc, 'div', `${left} min left`, 'evidence'));
+    if (a.action === 'stop_stage' && a.stop)
+      li.appendChild(el(doc, 'div', `Run ${a.stop.run_id}, revision ${a.stop.revision}, ${a.stop.status}`, 'evidence'));
     if (store.canApprove && !(a.origin === 'approved_note' && remaining <= 0)) {
       const row = el(doc, 'div', undefined, 'action-buttons');
       for (const verb of ['approve', 'reject']) {

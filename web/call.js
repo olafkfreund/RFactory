@@ -588,10 +588,24 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   async function requestAction(c, item, generation) {
     let text;
     try {
-      const result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
-        : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
-      if (result.question) return answer(c, { ...item, kind: 'question' }, generation);
-      text = result.text;
+      if (item.kind === 'stop') {
+        if (!actions) text = "Stopping work isn't available here.";
+        else {
+          const callGeneration = callCount;
+          const snap = await c.view.snapshot();
+          if (call !== c || c.generation !== generation || c.stopping) return;
+          const result = await actions.submit({ action: 'stop_stage', args: item.target }, item.speaker, {
+            generation: callGeneration, snapshotKeys: new Set(snap.items.map(item => item.id)),
+            defaultRepositoryOnly: false, stageStop: true,
+          });
+          text = result.text;
+        }
+      } else {
+        const result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
+          : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
+        if (result.question) return answer(c, { ...item, kind: 'question' }, generation);
+        text = result.text;
+      }
     }
     catch (error) {
       if (c.generation === generation && !c.stopping) log(`action failed: ${error.message}`);
@@ -656,7 +670,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.workingShareSlot = question.target?.slot;
     const generation = c.generation;
     if (question.requester) typedResult(c, question, generation, 'working');
-    (question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : question.kind === 'action' ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+    (question.kind === 'stop-clarify' ? queueSpeech(c, 'Please name one stage and one card, for example: stop the tests on FCT-12.', generation)
+      : question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : ['action', 'stop'].includes(question.kind) ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
       if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
       else logFor(c, `answer failed: ${error.message}`);
     }).finally(() => {
@@ -754,7 +769,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       ? '[redacted]' : redactor.toModel(value);
     const question = { ...item, id: label(item.id), text: refused ? '[redacted]' : redactor.toModel(item.text), speaker: label(item.speaker) };
     if (refused) delete question.providerRequest;
-    question.desktop = !!desktop && !['share', 'share-clarify', 'investigate', 'note', 'notes', 'next'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
+    question.desktop = !!desktop && !['share', 'share-clarify', 'investigate', 'stop', 'stop-clarify', 'note', 'notes', 'next'].includes(question.kind) && /^(?:open|click|type|scroll|share|screenshot|take a screenshot)\b/i.test(question.text);
     if (question.desktop) question.kind = 'action';
     // no write path here: 1b behaviour
     if (question.kind === 'action' && !actions && !question.desktop) question.kind = 'question';
@@ -1003,7 +1018,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         c.queue = c.queue.filter((item) => item.target?.slot !== slot);
         shares?.invalidateCard?.(slot);
       }, quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
-        testWatch: scope?.test_watch_enabled === true, selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
+        testWatch: scope?.test_watch_enabled === true, stageStop: scope?.stage_stop_enabled === true,
+        selfNames: SELF_NAMES, onAddressed: (item) => addressed(c, item), notes: !!notes });
       c.limitTimer = clock.setTimeout(() => stopCall(c, '60-minute limit'), 60 * 60 * 1000);
       let buffer = '', skipping = false;
       child.stdout.setEncoding('utf8');

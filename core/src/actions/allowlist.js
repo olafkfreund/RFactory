@@ -2,13 +2,14 @@
 const { createHash } = require('node:crypto');
 const { containsPreviewCredential } = require('../redact.js');
 
-const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card']);
+const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage']);
 const FIELDS = {
   create_card: ['title', 'description', 'acceptance_criteria', 'tier', 'status'],
   update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
   move_card: ['card_key', 'status'],
   reprioritise_card: ['card_key', 'priority'],
   run_card: ['card_key'], plan_card: ['card_key'], code_card: ['card_key'], test_card: ['card_key'],
+  stop_stage: ['card_key', 'stage'],
 };
 const INVESTIGATION_LIMITS = Object.freeze({ minutes: 30, tokens: 2000000, turns: 200 });
 const INVESTIGATION_FIELDS = ['id', 'kind', 'repo', 'sha', 'request', 'test_command', 'limits', 'show_log', 'proposed_by', 'proposed_at', 'expires_at'];
@@ -28,17 +29,18 @@ function previewableText(value, redactor) {
     !containsPreviewCredential(value, redactor);
 }
 
-function hasAllowedFields(proposal, repositories) {
+function hasAllowedFields(proposal, repositories, stageStop) {
   if (!plain(proposal) || Object.keys(proposal).some(key => !['action', 'args'].includes(key)) ||
-      !ACTIONS.has(proposal.action) || !plain(proposal.args)) return false;
+      !ACTIONS.has(proposal.action) || (proposal.action === 'stop_stage' && stageStop !== true) ||
+      !plain(proposal.args)) return false;
   const { action, args } = proposal;
   return Object.keys(args).every(key => FIELDS[action].includes(key) ||
     (repositories && action === 'create_card' && key === 'repository_id'));
 }
 
-function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
+function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop }) {
   const refuse = () => ({ ok: false, reason: "I can't do that." });
-  if (!hasAllowedFields(proposal, repositories)) return refuse();
+  if (!hasAllowedFields(proposal, repositories, stageStop)) return refuse();
   const { action, args } = proposal;
   if (action === 'create_card') {
     if (repositories && !repositories.length) return refuse();
@@ -51,7 +53,9 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
       !(snapshotKeys instanceof Set ? snapshotKeys.has(args.card_key) : snapshotKeys?.includes(args.card_key))) return refuse();
   if ((action === 'update_card' && Object.keys(args).length === 1) ||
       (action === 'move_card' && !Object.hasOwn(args, 'status')) ||
-      (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority'))) return refuse();
+      (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority')) ||
+      (action === 'stop_stage' && (!Object.hasOwn(args, 'card_key') || !Object.hasOwn(args, 'stage') ||
+        !['plan', 'code', 'test'].includes(args.stage)))) return refuse();
   for (const [key, value] of Object.entries(args)) {
     if (key === 'description' && (!bounded(value, 1, 4096) || !value.trim() || !previewableText(value, redactor))) return refuse();
     if (key === 'title' && !bounded(value, 1, 200)) return refuse();

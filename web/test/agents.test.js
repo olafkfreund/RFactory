@@ -209,7 +209,7 @@ const writeAgents = ['writer', 'another'].map((name, i) => ({
   name, scope: 'write', projects: [ALPHA], key: 'rfk_' + String(i).repeat(32),
 }));
 
-async function proposals(t, { grants, writer, onAppend, view, allowedProjects = [ALPHA, BETA], repositories = [{ id: 2, path: 'o/a' }] } = {}) {
+async function proposals(t, { grants, writer, onAppend, view, stageStop, allowedProjects = [ALPHA, BETA], repositories = [{ id: 2, path: 'o/a' }] } = {}) {
   const rows = [], writes = [], events = [], reads = [];
   const call = { running: true, project: { id: ALPHA }, generation: 1, grantStatus: () => ({ grant: null }) };
   const ctx = { sessionId: 'session', linkHash: 'hash', projectId: ALPHA, inCall: true, isLive: () => call.running };
@@ -217,7 +217,7 @@ async function proposals(t, { grants, writer, onAppend, view, allowedProjects = 
   view ??= { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
     getCard: async () => ({ inRepository: true, repositoryId: 2, card: cards.cards[0] }) };
   const actions = require('../actions.js').createActionManager({ enabled: true, redactor, roles, grants,
-    scope: { ...scope, writes_enabled: true, elevated_builds_enabled: !!grants }, rebind: async () => binding,
+    scope: { ...scope, writes_enabled: true, elevated_builds_enabled: !!grants, stage_stop_enabled: stageStop }, rebind: async () => binding,
     brain: { propose: async () => create },
     writer: writer || { apply: async (...args) => { writes.push(args); return { outcome: 'done' }; } },
     record: { unfinished: () => [], append: async row => { await onAppend?.(row); rows.push(row); } } });
@@ -241,6 +241,16 @@ async function proposals(t, { grants, writer, onAppend, view, allowedProjects = 
   const propose = (proposal = create, c = client) => answer(tool(c, 'propose_action', proposal));
   return { propose, client, connect, rows, writes, events, reads, approve, queue, actions, ctx, slot, call };
 }
+
+test('agent stop proposals remain bad requests with the stage stop switch off or on', async t => {
+  for (const stageStop of [false, true]) {
+    const f = await proposals(t, { stageStop });
+    assert.deepEqual(await f.propose({ action: 'stop_stage', args: { card_key: 'AF-1', stage: 'test' } }),
+      { error: 'bad-request' });
+    assert.deepEqual(f.actions.list().pending, []);
+    assert.deepEqual(f.writes, []);
+  }
+});
 
 test('MCP proposal reaches browser approval', async t => {
   const f = await proposals(t);

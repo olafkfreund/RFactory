@@ -22,7 +22,8 @@ function setup(options = {}) {
   const brain = { propose: options.propose || (async () => ({ action: 'move_card', args: { card_key: 'FCT-9', status: 'ready' } })) };
   const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
-    grants: options.grants, scope: { agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
+    grants: options.grants, scope: { ...(options.stageStop !== undefined ? { stage_stop_enabled: options.stageStop } : {}),
+      agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
@@ -40,6 +41,173 @@ async function proposal(f) {
   return response.action;
 }
 const approve = (f, action, email = 'owner@example.com', hash = action.hash) => f.manager.approve(action.id, email, hash);
+
+const stopRun = { run_id: '12345678-abcd-4abc-8abc-123456789abc', revision: 2, repository_id: 1,
+  status: 'dispatched', service: 'tfactory' };
+const stopProposal = { action: 'stop_stage', args: { card_key: 'FCT-9', stage: 'test' } };
+const submitStop = (f, proposal = stopProposal) => f.manager.submit(proposal, 'Caller', {
+  generation: 1, snapshotKeys: new Set(['FCT-9']), defaultRepositoryOnly: false, stageStop: true,
+});
+
+test('stop approval rejects a replaced run', async () => {
+  const f = setup({ stageStop: true });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  f.card.stage_runs.test = { ...stopRun };
+  const result = await submitStop(f);
+  assert.equal(result.status, 202);
+  assert.equal(result.action.stop.run_id, stopRun.run_id);
+  f.card.stage_runs.test.run_id = '87654321-abcd-4abc-8abc-123456789abc';
+  const approved = await approve(f, result.action);
+  assert.equal(approved.status, 409);
+  assert.equal(approved.text, 'That run has changed or finished. Nothing was stopped.');
+  assert.deepEqual(f.calls, []);
+});
+
+async function stopFixture(options = {}, project = false) {
+  const f = setup({ stageStop: true, result: { outcome: 'stopped' }, rebind: async () => binding, ...options });
+  f.card.stage_runs.test = { ...stopRun };
+  await f.manager.recover();
+  await f.manager.startCall(1, project ? { binding, view: projectView(f) } : undefined);
+  return f;
+}
+
+function assertStopSpeech(f, text, generation = 1) {
+  assert.deepEqual(f.events.filter(event => event.type === 'action-result').at(-1),
+    { type: 'action-result', action: { text, generation }, generation });
+}
+
+test('stop approval expires if the fresh card or stage attempt differs', async () => {
+  for (const change of [
+    card => { card.stage_runs.test.revision++; },
+    card => { card.stage_runs.test.repository_id = 2; },
+    card => { card.stage_runs.test.status = 'queued'; },
+    card => { card.stage_runs.test.status = 'done'; },
+    card => { card.stage_runs.test.service = 'pfactory'; },
+    card => { delete card.stage_runs.test; },
+    card => { card.card_key = 'FCT-10'; },
+  ]) {
+    const f = await stopFixture({}, true);
+    const { action } = await submitStop(f);
+    change(f.card);
+    const result = await approve(f, action);
+    const text = 'That run has changed or finished. Nothing was stopped.';
+    assert.deepEqual(result, { status: 409, text });
+    assert.equal(f.entries.at(-1).state, 'expired');
+    assert.equal(f.entries.at(-1).detail, text);
+    assertStopSpeech(f, text);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('stop approval ignores unrelated edits and sends the hashed attempt once in either view', async () => {
+  for (const project of [false, true]) {
+    const f = await stopFixture({ elevated: true }, project);
+    const { action } = await submitStop(f);
+    const { hash, ...payload } = action;
+    assert.equal(hash, hashPayload(payload));
+    assert.deepEqual(action.args, stopProposal.args);
+    assert.deepEqual(action.stop, { run_id: stopRun.run_id, revision: 2, repository_id: 1, status: 'dispatched' });
+    assert.deepEqual(action.effects.stages, []);
+    assert.equal((await approve(f, action, undefined, hashPayload({ ...payload, stop: { ...action.stop, revision: 3 } }))).status, 409);
+    assert.deepEqual(f.calls, []);
+    f.card.title = 'Edited';
+    f.card.updated_at = '2026-11-17T11:10:00Z';
+    assert.equal((await approve(f, action)).status, 200);
+    assert.deepEqual(f.calls, [['stop_stage', { ...stopProposal.args, run_id: stopRun.run_id, revision: 2, repository_id: 1 },
+      undefined, f.calls[0][3]]]);
+    assert.equal(typeof f.calls[0][3], 'function');
+    assert.equal((await approve(f, action)).status, 409);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('stop proposals require a queued or dispatched attempt with valid identity and service', async () => {
+  for (const change of [
+    card => { card.card_key = 'FCT-10'; },
+    card => { delete card.stage_runs.test; },
+    ...[{ status: 'done' }, { status: 'stopping' }, { run_id: undefined }, { revision: undefined },
+      { revision: 0 }, { repository_id: null }, { repository_id: 2 }, { service: 'pfactory' },
+    ].map(fields => card => Object.assign(card.stage_runs.test, fields)),
+  ]) {
+    const f = await stopFixture();
+    change(f.card);
+    assert.deepEqual(await submitStop(f), {
+      status: 409, text: 'Nothing is queued or running for that stage on FCT-9.',
+    });
+    assert.deepEqual(f.manager.list().pending, []);
+  }
+  const f = await stopFixture();
+  assert.equal((await submitStop(f, { ...stopProposal, args: { ...stopProposal.args, run_id: stopRun.run_id } })).status, 400);
+  assert.deepEqual(f.manager.list().pending, []);
+  f.card.stage_runs.test.status = 'queued';
+  assert.equal((await submitStop(f)).status, 202);
+});
+
+test('only a flagged submission with the scope switch on can propose a stop', async () => {
+  const refusal = { status: 400, text: "I can't do that." };
+  for (const stageStop of [undefined, false]) {
+    const f = await stopFixture({ stageStop });
+    assert.deepEqual(await submitStop(f), refusal);
+    assert.deepEqual(f.manager.list().pending, []);
+  }
+  const f = await stopFixture({ propose: async () => stopProposal }, true);
+  await f.manager.startCall(1, { binding, view: projectView(f), grantCtx: { isLive: () => true } });
+  assert.deepEqual(await f.manager.request('stop', 'Caller'), refusal);
+  assert.deepEqual(await f.manager.submitAgent('agent', binding.projectId, 1, stopProposal, () => projectView(f)), refusal);
+  assert.deepEqual(f.manager.list().pending, []);
+});
+
+test('stop uses no work budget even when all ten slots have been used', async () => {
+  const writes = [];
+  const f = await stopFixture({ propose: async () => ({ action: 'test_card', args: { card_key: 'FCT-9' } }),
+    writer: { apply: async action => {
+      writes.push(action);
+      return { outcome: action === 'stop_stage' ? 'stopped' : 'done (started)' };
+    } } });
+  for (let i = 0; i < 10; i++) assert.equal((await approve(f, await proposal(f))).status, 200);
+  assert.equal((await approve(f, await proposal(f))).status, 409);
+  const { action } = await submitStop(f);
+  assert.equal((await approve(f, action)).action.state, 'stopped');
+  assert.equal((await approve(f, await proposal(f))).status, 409);
+  assert.deepEqual(writes, [...Array(10).fill('test_card'), 'stop_stage']);
+});
+
+test('stop outcomes record and speak fixed sentences and return their specified status', async () => {
+  const changed = 'That run has changed or finished. Nothing was stopped.';
+  const expired = 'This action has expired.';
+  for (const [outcome, reason, detail, state, status, text] of [
+    ['stopped', undefined, 'provider text', 'stopped', 200, "FCT-9's tests was stopped. Later stages are held."],
+    ['failed', undefined, 'CFactory cannot stop a stage here. Nothing was sent.', 'failed', 200,
+      "The stop of FCT-9's tests failed. CFactory cannot stop a stage here. Nothing was sent."],
+    ['failed', undefined, 'provider text', 'failed', 200, "The stop of FCT-9's tests failed. Nothing was sent."],
+    ['uncertain', undefined, 'provider text', 'uncertain', 200, "I'm not sure the stop of FCT-9's tests went through; check the board."],
+    ...['run_not_found', 'already_terminal', 'revision_mismatch'].map(reason => ['refused', reason, 'provider text', 'refused', 409, changed]),
+    ['refused', 'stop_in_progress', 'provider text', 'refused', 409, 'A stop is already in progress for that run.'],
+    ['refused', 'not_stoppable', 'provider text', 'refused', 409, 'That run cannot be stopped.'],
+    ['refused', 'provider text', 'provider text', 'refused', 409, 'That run cannot be stopped.'],
+    ...['proposal-expired', 'action-expired'].map(reason => ['refused', reason, 'provider text', 'expired', 409, expired]),
+    ...[
+      ['upstream_stop_unsupported', 'PFactory cannot interrupt a running plan. '],
+      ['no_upstream_id', 'CFactory has no upstream task to stop for it. '],
+      ['upstream_not_running', 'The service did not find the run. '],
+      ['upstream_unconfirmed', 'The service did not confirm the stop. '],
+      [undefined, ''],
+    ].map(([reason, why]) => ['stop accepted', reason, 'provider text', 'stop accepted', 200,
+      `The stop of FCT-9's tests was accepted, but it is not confirmed yet. ${why}Later stages are held. Check the board.`]),
+  ]) {
+    const f = await stopFixture({ result: { outcome, reason, detail } });
+    const { action } = await submitStop(f);
+    const result = await approve(f, action);
+    assert.equal(result.status, status);
+    assert.equal(result.text, text);
+    assert.equal(f.entries.at(-1).state, state);
+    assert.equal(f.entries.at(-1).detail, text);
+    assert.equal(f.entries.at(-1).reason, state === 'expired' || reason === 'provider text' ? undefined : reason);
+    assertStopSpeech(f, text);
+    assert.ok(!JSON.stringify([f.entries, f.events]).includes('provider text'));
+  }
+});
 
 test('project create asks for a repository, then hashes and writes the named target', async () => {
   let selected;
@@ -565,6 +733,81 @@ function deferredWriter(t) {
     connectClient() { connecting.resolve(); return connected.promise; } });
   return { writer, connecting, connected };
 }
+
+test('a stop expires while tool discovery is pending without sending', async t => {
+  const { writer, connected } = deferredWriter(t);
+  const discovery = deferred(), tools = deferred(), calls = [];
+  connected.resolve({
+    listTools() { discovery.resolve(); return tools.promise; },
+    callTool(...args) { calls.push(args); },
+  });
+  const f = await stopFixture({ writer });
+  const { action } = await submitStop(f);
+  const approval = approve(f, action);
+  await discovery.promise;
+  f.clock.t = Date.parse(action.expires_at);
+  tools.resolve({ tools: [{ name: 'cfactory_stop_card_stage' }] });
+  const result = await approval;
+  assert.equal(result.status, 409);
+  assert.equal(result.text, 'This action has expired.');
+  assert.equal(f.entries.at(-1).state, 'expired');
+  assert.equal(Object.hasOwn(f.entries.at(-1), 'reason'), false);
+  assert.deepEqual(calls, []);
+  assertStopSpeech(f, 'This action has expired.');
+});
+
+test('a late stop result still belongs to the originating call generation', async () => {
+  const sent = deferred(), response = deferred();
+  const f = await stopFixture({ writer: { apply() { sent.resolve(); return response.promise; } } });
+  const { action } = await submitStop(f);
+  const approval = approve(f, action);
+  await sent.promise;
+  await f.manager.startCall(2);
+  response.resolve({ outcome: 'stopped' });
+  await approval;
+  assertStopSpeech(f, "FCT-9's tests was stopped. Later stages are held.", 1);
+  assert.equal(f.events.some(event => event.type === 'action-result' && event.generation === 2), false);
+});
+
+test('recovery marks an executing stop uncertain without sending it', async () => {
+  const f = await stopFixture({ unfinished: [{ ...stopProposal, stop: stopRun, id: 'old-stop', state: 'executing' }] });
+  assert.equal(f.entries[0].state, 'uncertain');
+  assert.equal(f.entries[0].detail, 'The result could not be confirmed.');
+  assert.deepEqual(f.calls, []);
+});
+
+test('start proposals and upstream refusal text respect the stage stop switch', async () => {
+  const sentence = 'A stop is still in progress on that stage, or has only just finished. Try again shortly.';
+  const result = { outcome: 'failed', reason: 'stage_stopping', detail: 'Upstream refusal.' };
+  for (const stageStop of [undefined, false, true]) {
+    for (const action of ['test_card', 'run_card']) {
+      const f = await stopFixture({ stageStop, result, propose: async () => ({ action, args: { card_key: 'FCT-9' } }) });
+      f.card.stage_runs.test.status = 'stopping';
+      const proposalResult = await f.manager.request('start work', 'Caller');
+      if (stageStop) assert.deepEqual(proposalResult, { status: 409, text: sentence });
+      else assert.equal(proposalResult.status, 202);
+      f.card.stage_runs.test.status = 'stopped';
+      const approved = await approve(f, await proposal(f));
+      const text = stageStop ? sentence : 'FCT-9 failed. Upstream refusal.';
+      assert.equal(approved.status, 200);
+      assert.equal(approved.text, text);
+      assert.equal(f.entries.at(-1).detail, stageStop ? sentence : result.detail);
+      assertStopSpeech(f, text);
+    }
+  }
+});
+
+test('starting a stopping or stopped build still checks elevation first', async () => {
+  const f = await elevationFixture('code_card', { stageStop: true });
+  f.card.stage_runs.code = { status: 'stopping' };
+  assert.equal((await f.request()).text, elevationDetail);
+  f.card.stage_runs.code.status = 'stopped';
+  assert.equal((await f.request()).text, elevationDetail);
+  await f.grant();
+  const proposed = await f.request();
+  assert.equal(proposed.status, 202);
+  assert.equal(proposed.action.effects.startsWork, true);
+});
 
 for (const action of ['code_card', 'run_card']) {
   test(action + ' refuses missing, insufficient and mismatched grants before card lookup', async () => {

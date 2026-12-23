@@ -198,6 +198,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
   }
+  if ((Object.hasOwn(scope, 'stage_stop_enabled') && typeof scope.stage_stop_enabled !== 'boolean') ||
+      (scope.stage_stop_enabled === true && (scope.source?.kind !== 'cfactory' || scope.writes_enabled !== true)))
+    throw new Error('stage-stop-enabled');
   if (Object.hasOwn(scope, 'avatar')) {
     const validId = (id) => typeof id === 'string' && !!portraits[id]?.anchors;
     if (!(scope.avatar === 'random' || validId(scope.avatar) ||

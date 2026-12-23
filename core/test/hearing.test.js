@@ -716,6 +716,49 @@ test('a partial question can complete one watch in the same caption slot', () =>
   assert.deepEqual(out, [['question', undefined], ['watch', 'FCT-12']]);
 });
 
+test('stage stop hears one stage and card and preserves the existing kinds when disabled', () => {
+  const cases = [
+    ['stop the tests on FCT-12', 'stop', 'question', { card_key: 'FCT-12', stage: 'test' }],
+    ['cancel the build for FCT 12.', 'stop', 'question', { card_key: 'FCT-12', stage: 'code' }],
+    ['please abort planning on card FCT - 7', 'stop', 'question', { card_key: 'FCT-7', stage: 'plan' }],
+    ['stop', 'leave', 'leave'], ['stop please', 'leave', 'leave'],
+    ['stop sharing', 'question', 'question'], ['stop the investigation', 'question', 'question'],
+    ['cancel the share', 'question', 'question'], ['stop that', 'question', 'question'],
+    ['why did the build stop on FCT-12?', 'question', 'question'],
+    ['stop the tests', 'stop-clarify', 'question'], ['stop FCT-12', 'stop-clarify', 'question'],
+    ['cancel that', 'stop-clarify', 'question'], ['abort', 'stop-clarify', 'question'],
+    ['stop the tests on FCT-12 and FCT-13', 'stop-clarify', 'question'],
+  ];
+  for (const stageStop of [undefined, false, true]) {
+    const out = [];
+    const { heard } = createHearing({ stageStop, onAddressed: item => out.push(item) });
+    for (const [id, [text, enabled, disabled, target]] of cases.entries()) {
+      heard({ id, text: 'Factory, ' + text, speaker: 'Owner', settled: true });
+      assert.equal(out.length, id + 1, text);
+      assert.equal(out[id].kind, stageStop ? enabled : disabled, text);
+      assert.deepEqual(out[id].target, stageStop ? target : undefined, text);
+    }
+  }
+});
+
+test('one caption can grow from a clarification into exactly one stage stop', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ stageStop: true, clock, captionsMode: true, onAddressed: item => out.push(item) });
+  const partial = 'Factory, stop the tests';
+  const edit = (text, settled = false) => {
+    hearing.heard({ id: 'caption', text, speaker: 'Owner', settled });
+    clock.tick(1500);
+  };
+  edit(partial);
+  assert.deepEqual(out.map(item => item.kind), ['stop-clarify']);
+  edit(partial + ' on FCT-12');
+  edit(partial + ' on FCT-12.', true);
+  edit(partial + ' on FCT-13.', true);
+  assert.deepEqual(out.map(({ kind, target }) => [kind, target]),
+    [['stop-clarify', undefined], ['stop', { card_key: 'FCT-12', stage: 'test' }]]);
+});
+
 test('a pre-call caption can gain ordinary commands after joining with watches enabled', () => {
   const kinds = [];
   const hearing = createHearing({ testWatch: true, onAddressed: ({ kind }) => kinds.push(kind) });

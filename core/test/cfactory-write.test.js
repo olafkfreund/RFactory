@@ -121,6 +121,107 @@ test('stage replies classify started, already done and failed', async (t) => {
   }
 });
 
+const stopArgs = { card_key: 'FCT-9', stage: 'test', run_id: '8ab849cf-36c9-4ec4-9d4e-b6fa3d112e99',
+  revision: 1, repository_id: 2 };
+const stopTool = 'cfactory_stop_card_stage';
+const listStop = async () => ({ tools: [{ name: stopTool }] });
+const stopped = { ...stopArgs, outcome: 'stopped', reason: null };
+
+test('stop sends the five values once', async t => {
+  const s = setup(t, reply(stopped), listStop);
+  const result = await s.writer.apply('stop_stage', stopArgs);
+  assert.deepEqual(s.calls, [{ name: 'cfactory_stop_card_stage', arguments: {
+    repository_id: 2, card_key: 'FCT-9', stage: 'test', run_id: '8ab849cf-36c9-4ec4-9d4e-b6fa3d112e99',
+    expected_revision: 1,
+  } }]);
+  assert.equal(result.outcome, 'stopped');
+});
+
+test('stop replies classify outcomes and retain only known reason codes', async t => {
+  for (const [outcome, expected, reasons] of [
+    ['stopped', 'stopped', [null, 'upstream_not_running']],
+    ['stop_accepted', 'stop accepted', ['upstream_not_running', 'upstream_unconfirmed', 'upstream_stop_unsupported', 'no_upstream_id']],
+    ['refused', 'refused', ['run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable']],
+  ]) {
+    for (const reason of reasons) {
+      const revision = outcome === 'refused' ? stopArgs.revision : stopArgs.revision + 1;
+      const s = setup(t, reply({ ...stopped, outcome, reason, revision, detail: 'provider text' }), listStop);
+      assert.deepEqual(await s.writer.apply('stop_stage', stopArgs),
+        { outcome: expected, reason: reason ?? undefined, card: null });
+      assert.equal(s.calls.length, 1);
+    }
+  }
+  const s = setup(t, reply({ ...stopped, reason: 'unrecognised provider text' }), listStop);
+  assert.deepEqual(await s.writer.apply('stop_stage', stopArgs), { outcome: 'stopped', reason: undefined, card: null });
+  const withoutRepository = setup(t, reply({ ...stopped, repository_id: null }), listStop);
+  assert.equal((await withoutRepository.writer.apply('stop_stage', { ...stopArgs, repository_id: null })).outcome, 'stopped');
+  assert.equal(withoutRepository.calls[0].arguments.repository_id, null);
+});
+
+test('stop replies with mismatched or invalid data are uncertain after one send', async t => {
+  for (const response of [
+    ...[{ repository_id: '2' }, { card_key: 'FCT-8' }, { stage: 'code' }, { run_id: 'another run' },
+      { revision: undefined }, { revision: 1.5 }, { revision: 0 }, { revision: Number.MAX_SAFE_INTEGER + 1 },
+      { outcome: 'unknown' }, { error: 'provider text' }, { error: '' },
+    ].map(fields => reply({ ...stopped, ...fields })),
+    reply(null), reply('provider text'), reply([stopped]),
+    { ...reply(stopped), isError: true },
+    { content: [{ type: 'text', text: '{bad json' }] },
+  ]) {
+    const s = setup(t, response, listStop);
+    assert.deepEqual(await s.writer.apply('stop_stage', stopArgs), { outcome: 'uncertain', card: null });
+    assert.equal(s.calls.length, 1);
+  }
+});
+
+test('stop discovery must advertise the tool before any send', async t => {
+  for (const [list, detail] of [
+    [async () => ({ tools: [{ name: 'cfactory_test_card' }] }), 'CFactory cannot stop a stage here. Nothing was sent.'],
+    [async () => { throw Error('provider text'); }, 'Nothing was sent.'],
+  ]) {
+    const s = setup(t, reply(stopped), list);
+    assert.deepEqual(await s.writer.apply('stop_stage', stopArgs), { outcome: 'failed', detail, card: null });
+    assert.deepEqual(s.calls, []);
+  }
+});
+
+test('stop discovery resolving after timeout sends nothing', async t => {
+  let resolve;
+  const s = setup(t, reply(stopped), () => new Promise(r => { resolve = r; }));
+  assert.deepEqual(await s.writer.apply('stop_stage', stopArgs),
+    { outcome: 'failed', detail: 'Nothing was sent.', card: null });
+  resolve(await listStop());
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(s.calls, []);
+});
+
+test('stop timing out after send is uncertain and never retried', async t => {
+  const s = setup(t, () => new Promise(() => {}), listStop);
+  assert.deepEqual(await s.writer.apply('stop_stage', stopArgs), { outcome: 'uncertain', card: null });
+  assert.equal(s.calls.length, 1);
+});
+
+test('stop checks before sending after discovery and preserves a refusal reason', async t => {
+  let discovered = false;
+  const s = setup(t, reply(stopped), () => { discovered = true; return listStop(); });
+  const result = await s.writer.apply('stop_stage', stopArgs, undefined, () => {
+    assert.equal(discovered, true);
+    return { ok: false, reason: 'proposal-expired' };
+  });
+  assert.deepEqual(result, { outcome: 'refused', reason: 'proposal-expired' });
+  assert.deepEqual(s.calls, []);
+});
+
+test('start actions preserve the stage_stopping refusal reason and existing detail', async t => {
+  const error = 'the test stage of FCT-9 is being stopped; wait for the stop to be confirmed (and 15 s after it) before starting it again.';
+  for (const action of ['test_card', 'run_card']) {
+    const s = setup(t, reply({ error, reason: 'stage_stopping' }));
+    assert.deepEqual(await s.writer.apply(action, { card_key: 'FCT-9' }, before),
+      { outcome: 'failed', detail: error, reason: 'stage_stopping', card: null });
+    assert.equal(s.calls.length, 1);
+  }
+});
+
 test('bare card writes classify applied, started and start failed', async (t) => {
   for (const [fixture, args, outcome] of [
     [card, { card_key: 'FCT-9', status: 'backlog' }, 'done'],
