@@ -496,3 +496,208 @@ test('CLI validates usage and derives the note baseline at the cursor', t => {
   assert.equal(run('manifest', '4', 'audio').status, 2);
   assert.match(run('turns', '5', 'platform', 'p2,p3').stdout, /^warmup\tp2\tp2-warmup$/m);
 });
+
+// #57 demo scenario: share the board, ask for the issue list, add notes, propose a card
+const lib = require('./standup.js');
+const shareId = 'share-1', actionId = 'act-1', shareHash = 'a'.repeat(64), actionHash = 'b'.repeat(64);
+const share = (type, state, extra = {}) => ({ type, share: { id: shareId, view: 'board', state, ...extra } });
+const act = (type, state, extra = {}) => ({ type, action: { id: actionId, action: 'create_card', state, ...extra } });
+const shareFlow = [share('share-updated', 'proposed'), share('share-pending', 'proposed', { hash: shareHash }),
+  share('share-updated', 'approved'), share('share-updated', 'running'), share('share-updated', 'stopping'),
+  share('share-updated', 'stopped')];
+const cardFlow = (state = 'rejected', extra = {}) => [act('action-pending', 'pending', { hash: actionHash }), act('action-updated', state, extra)];
+const decision = (turn, kind, id, verb, ok = true) => ({ rec: 'decision', turn, kind, id, verb, ok });
+
+function demo({ mode = 'platform', changes = {}, createCard = false, features = {}, decisions, tail = [], missing = [] } = {}) {
+  const options = { scenario: 'demo', createCard, features };
+  const script = lib.turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id), 'demo');
+  const events = [];
+  const log = participants().map(guest => ({ rec: 'guest', id: guest.id, joined: !missing.includes(guest.id) }));
+  const state = {};
+  for (const [index, turn] of script.entries()) {
+    const start = (index + 1) * 200;
+    const kind = turn.kind === 'ask' ? 'question' : turn.kind;
+    const question = { type: 'question', kind, speaker: turn.guest.name,
+      text: turn.text.slice('Hey Factory, '.length).toUpperCase().replace(/[^A-Z ]/g, '') };
+    const flows = { share: shareFlow, action: cardFlow(createCard ? 'done' : 'rejected', createCard ? { card: { card_key: 'TST-9' } } : {}),
+      ask: [answer], leave: [stopping, stopped],
+      note: [notes(turn.id === 'decision' ? { id: 'dec', kind: 'decision', text: 'We ship the login fix on Friday' } : action)] };
+    const normal = turn.kind === 'update' ? [] : [question, ...flows[turn.kind]];
+    const window = (changes[turn.id] ? changes[turn.id](normal, question) : normal)
+      .map((event, offset) => ({ received_at: stamp(start + offset), ...event }));
+    const cursor = events.length;
+    const asked_at = stamp(start - 1);
+    const ended_at = stamp(start + 99);
+    const notesBefore = events.findLast(event => event.type === 'notes')?.set.notes.map(note => note.id) ?? [];
+    const seenBefore = lib.seenIds(events);
+    events.push(...window);
+    log.push({ rec: 'turn', id: turn.id, cursor, asked_at, end_cursor: events.length, ended_at });
+    if (turn.id === 'share' && !decisions) log.push(decision('share', 'shares', shareId, 'approve'), decision('share', 'shares', shareId, 'stop'));
+    if (turn.id === 'card' && !decisions) log.push(decision('card', 'actions', actionId, createCard ? 'approve' : 'reject'));
+    state[turn.id] = lib.turnState(turn, window, { mode, askedAt: asked_at, now: ended_at, notesBefore, seenBefore, ...options });
+  }
+  if (decisions) log.push(...decisions);
+  events.push({ type: 'limits', spent_usd: 0.1 }, ...tail);
+  log.push({ rec: 'stop', idle: true, fallback: false }, { rec: 'reader', exited_early: false },
+    { rec: 'discard', set: 'set', ok: true });
+  return { report: lib.judge(events, log, mode, options).join('\n'), state, events, log };
+}
+
+for (const mode of ['platform', 'audio']) {
+  test(`demo turn list and real hearing kinds in ${mode}`, () => {
+    const list = lib.turns(6, mode, undefined, 'demo');
+    assert.deepEqual(list.map(turn => turn.id), [...(mode === 'platform' ? ['warmup'] : []),
+      'p1-update', 'share', 'issues', 'decision', 'card', 'note', 'leave']);
+    assert.deepEqual(list.map(turn => turn.guest.id).slice(mode === 'platform' ? 1 : 0), ['p1', 'p2', 'p3', 'p4', 'p5', 'p1', 'p1']);
+    assert.ok(list.every(turn => turn.wav === turn.id));
+    assert.deepEqual(lib.manifest(6, mode, 'demo'), list);
+    assert.deepEqual(lib.turns(6, mode, ['p1', 'p3', 'p4', 'p5', 'p6'], 'demo').map(turn => turn.id).includes('share'), false);
+    assert.throws(() => lib.turns(6, mode, undefined, 'other'));
+    for (const comma of [true, false]) {
+      const heard = [];
+      const hearing = createHearing({ notes: true, stageStop: true, testWatch: true,
+        captionsMode: mode === 'platform', onAddressed: item => heard.push(item.kind) });
+      for (const turn of list) {
+        const text = comma ? turn.text : turn.text.replace('Hey Factory,', 'Hey Factory');
+        hearing.heard({ id: turn.wav, speaker: turn.guest.name, text, settled: true, source: mode === 'audio' ? 'audio' : 'caption' });
+        const want = { update: [], ask: ['question'], share: ['share'], action: ['action'], note: ['note'], leave: ['leave'] }[turn.kind];
+        assert.deepEqual(heard, want, turn.wav);
+        heard.length = 0;
+      }
+    }
+  });
+
+  test(`passing demo run in ${mode}`, () => {
+    const { report, state } = demo({ mode });
+    assert.ok(Object.values(state).every(result => result.state === 'done'), JSON.stringify(state));
+    assert.doesNotMatch(report, /^FAIL /m);
+    for (const line of ['PASS standup-share-heard', 'PASS standup-share-proposed', 'PASS standup-share-started',
+      'PASS standup-share-stopped', 'PASS standup-issues-answered', 'PASS standup-decision', 'PASS standup-card-proposed',
+      'PASS standup-card-decided', 'PASS standup-note', 'PASS standup-leave', 'PASS standup-unexpected',
+      'NOT CHECKED standup-share-visible: the guests cannot see the shared screen',
+      'NOT CHECKED standup-share-issue-list: no issue-list share view; the request is answered as a question',
+      'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) includes(report, line);
+    includes(report, mode === 'audio' ? 'NOT CHECKED standup-share-speaker: audio has no speaker attribution' : 'PASS standup-share-speaker');
+    assert.doesNotMatch(report, /standup-(followup|overlap|watch|card-cleanup|decision-owner)/);
+  });
+}
+
+test('demo decisions: approve then stop the share, reject or approve the card', () => {
+  const turn = id => lib.turns(6, 'platform', undefined, 'demo').find(item => item.id === id);
+  const q = { type: 'question', kind: 'share' };
+  assert.equal(lib.decide(turn('share'), [q], []), null);
+  assert.deepEqual(lib.decide(turn('share'), [q, ...shareFlow.slice(0, 2)], []), { kind: 'shares', id: shareId, verb: 'approve', hash: shareHash });
+  const approved = [decision('share', 'shares', shareId, 'approve')];
+  assert.equal(lib.decide(turn('share'), shareFlow.slice(0, 3), approved), null);
+  assert.deepEqual(lib.decide(turn('share'), shareFlow.slice(0, 4), approved), { kind: 'shares', id: shareId, verb: 'stop' });
+  assert.equal(lib.decide(turn('share'), shareFlow.slice(0, 4), [...approved, decision('share', 'shares', shareId, 'stop')]), null);
+  assert.equal(lib.decide(turn('share'), shareFlow.slice(0, 4), [decision('share', 'shares', shareId, 'approve', false)]), null);
+  assert.equal(lib.decide(turn('share'), [share('share-unavailable', undefined, { reason: 'no shared view' })], []), null);
+  const bad = [{ type: 'share-pending', share: { id: 'x y', hash: shareHash, view: 'board' } }];
+  assert.equal(lib.decide(turn('share'), bad, []), null);
+  const pending = cardFlow().slice(0, 1);
+  assert.deepEqual(lib.decide(turn('card'), pending, []), { kind: 'actions', id: actionId, verb: 'reject', hash: actionHash });
+  assert.deepEqual(lib.decide(turn('card'), pending, [], { createCard: true }), { kind: 'actions', id: actionId, verb: 'approve', hash: actionHash });
+  assert.equal(lib.decide(turn('card'), pending, [decision('card', 'actions', actionId, 'reject')]), null);
+  assert.equal(lib.decide(turn('card'), [act('action-pending', 'pending', { hash: actionHash, action: 'move_card' })], []), null);
+  assert.equal(lib.decide(turn('issues'), shareFlow, []), null);
+});
+
+test('demo share without a shared view or with sharing off is NOT CHECKED', () => {
+  const expired = demo({ decisions: [], changes: { share: ([q]) => [q, share('share-updated', 'proposed'), share('share-updated', 'expired')] } });
+  assert.equal(expired.state.share.state, 'done');
+  includes(expired.report, 'NOT CHECKED standup-share-proposed: no shared view: the proposal expired at once');
+  includes(expired.report, 'SKIP standup-share-started');
+  includes(expired.report, 'SKIP standup-share-stopped');
+  assert.doesNotMatch(expired.report, /^FAIL /m);
+  const off = demo({ decisions: [], features: { shares: '404' },
+    changes: { share: ([q]) => [q, { type: 'share-unavailable', share: { reason: 'Sharing is turned off here' } }] } });
+  includes(off.report, 'NOT CHECKED standup-share-proposed: sharing is turned off on this deployment');
+  const later = demo({ decisions: [decision('share', 'shares', shareId, 'approve')], changes: { share: ([q]) => [q, ...shareFlow.slice(0, 3),
+    { type: 'share-unavailable', share: { reason: 'the previous viewer did not close' } }] } });
+  includes(later.report, 'PASS standup-share-proposed');
+  includes(later.report, 'NOT CHECKED standup-share-started: the previous viewer did not close');
+  assert.doesNotMatch(later.report, /^FAIL /m);
+  const refused = demo({ decisions: [decision('share', 'shares', shareId, 'approve', false)], changes: { share: ([q]) => [q, ...shareFlow.slice(0, 2)] } });
+  includes(refused.report, 'FAIL standup-share-started: decision call failed');
+  const unstopped = demo({ decisions: [decision('share', 'shares', shareId, 'approve'), decision('share', 'shares', shareId, 'stop', false)],
+    changes: { share: ([q]) => [q, ...shareFlow.slice(0, 4)] } });
+  includes(unstopped.report, 'FAIL standup-share-stopped: decision call failed');
+});
+
+test('demo card with changes off is answered as a question and NOT CHECKED', () => {
+  const { report, state } = demo({ decisions: [], features: { actions: '404' }, changes: { card: ([q]) => [{ ...q, kind: 'question' }, answer] } });
+  assert.equal(state.card.state, 'done');
+  includes(report, 'PASS standup-card-heard');
+  includes(report, 'PASS standup-card-answered');
+  includes(report, 'NOT CHECKED standup-card-proposed: changes are turned off on this deployment');
+  includes(report, 'NOT CHECKED standup-card-decided: changes are turned off on this deployment');
+  includes(report, 'NOT CHECKED standup-card-created: changes are turned off on this deployment');
+  assert.doesNotMatch(report, /^FAIL /m);
+});
+
+test('demo card failures: no proposal, a refused or uncertain result, a failed decision call', () => {
+  const none = demo({ decisions: [], changes: { card: ([q]) => [q] } });
+  assert.equal(none.state.card.reason, 'no card proposal');
+  includes(none.report, 'FAIL standup-card-proposed: no card proposal');
+  const refused = demo({ changes: { card: ([q]) => [q, ...cardFlow('refused')] } });
+  assert.equal(refused.state.card.reason, 'card refused');
+  includes(refused.report, 'FAIL standup-card-decided: card refused');
+  const failedCall = demo({ decisions: [decision('card', 'actions', actionId, 'reject', false)], changes: { card: ([q]) => [q, ...cardFlow().slice(0, 1)] } });
+  includes(failedCall.report, 'FAIL standup-card-decided: decision call failed');
+  const uncertain = demo({ createCard: true, changes: { card: ([q]) => [q, ...cardFlow('uncertain')] } });
+  includes(uncertain.report, 'FAIL standup-card-decided: card uncertain');
+  includes(uncertain.report, 'NOT CHECKED standup-card-cleanup: the result was uncertain; check the board for a new card and delete it in CFactory');
+  // the default scenario never accepts a done card
+  const unwanted = demo({ changes: { card: ([q]) => [q, ...cardFlow('done', { card: { card_key: 'TST-9' } })] } });
+  includes(unwanted.report, 'FAIL standup-card-decided: card done');
+});
+
+test('demo gated card creation reports the key for cleanup', () => {
+  const { report } = demo({ createCard: true });
+  includes(report, 'PASS standup-card-decided');
+  includes(report, 'PASS standup-card-created');
+  includes(report, 'standup-card-key TST-9');
+  includes(report, 'NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-9 in CFactory');
+  // the stream missed the result: the key from the approve reply still reaches the cleanup line
+  const missed = demo({ createCard: true, decisions: [decision('card', 'actions', actionId, 'approve')].map(item => ({ ...item, card: 'TST-10' })),
+    changes: { card: ([q]) => [q, ...cardFlow().slice(0, 1)] } });
+  includes(missed.report, 'NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-10 in CFactory');
+});
+
+test('demo unexpected events: proposals outside their turn fail, cleanup updates do not', () => {
+  const stray = demo({ changes: { card: (normal) => [...normal, share('share-pending', 'proposed', { id: 'other', hash: shareHash })] } });
+  includes(stray.report, 'FAIL standup-unexpected: unexpected call event');
+  const early = demo({ changes: { issues: (normal) => [...normal, act('action-pending', 'pending', { id: 'early', hash: actionHash })] } });
+  assert.equal(early.state.issues.reason, 'unexpected');
+  const investigation = demo({ changes: { share: (normal) => [...normal, { type: 'investigation-updated' }] } });
+  includes(investigation.report, 'FAIL standup-unexpected: unexpected call event');
+  // the call's end expires a pending card and stops a share after the last turn
+  const cleanup = demo({ changes: { share: ([q]) => [q, ...shareFlow.slice(0, 4)], card: ([q]) => [q, ...cardFlow().slice(0, 1)] },
+    tail: [share('share-updated', 'stopping'), share('share-updated', 'stopped'), act('action-updated', 'expired'),
+      { type: 'action-result', text: 'expired' }] });
+  includes(cleanup.report, 'PASS standup-unexpected');
+  includes(cleanup.report, 'FAIL standup-share-stopped: no share outcome');
+  const update = demo({ changes: { issues: (normal) => [...normal, share('share-updated', 'running', { id: 'unknown' })] } });
+  assert.equal(update.state.issues.reason, 'unexpected');
+});
+
+test('demo CLI: scenario switch and decide', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-demo-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (env, ...args) => spawnSync(process.execPath, [require.resolve('./standup.js'), ...args], {
+    encoding: 'utf8', env: { ...process.env, VERIFY_PROJECT_ID: 'disposable', ...env } });
+  assert.equal(run({ VERIFY_SCENARIO: 'bogus' }, 'manifest', '6', 'platform').status, 2);
+  assert.match(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, create a card for the login timeout\.$/m);
+  assert.doesNotMatch(run({}, 'manifest', '6', 'platform').stdout, /^card\t/m);
+  const events = path.join(dir, 'events.jsonl'), log = path.join(dir, 'run.jsonl');
+  fs.writeFileSync(events, [{ type: 'question', kind: 'action' }, ...cardFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');
+  fs.writeFileSync(log, '');
+  assert.equal(run({ VERIFY_SCENARIO: 'demo' }, 'decide', 'card', events, '0', log, 'platform').stdout.trim(), `reject actions ${actionId} ${actionHash}`);
+  const gated = { VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CREATE_CARD: '1' };
+  assert.match(run(gated, 'decide', 'card', events, '0', log, 'platform').stdout, /^reject /, 'gate needs the disposable project too');
+  assert.match(run({ ...gated, VERIFY_STANDUP_DISPOSABLE_PROJECT: 'disposable' }, 'decide', 'card', events, '0', log, 'platform').stdout, /^approve actions /);
+  fs.writeFileSync(log, JSON.stringify(decision('card', 'actions', actionId, 'reject')) + '\n');
+  assert.equal(run({ VERIFY_SCENARIO: 'demo' }, 'decide', 'card', events, '0', log, 'platform').stdout.trim(), 'wait');
+  assert.equal(run({}, 'decide', 'card', events, '0', log, 'platform').status, 2);
+});

@@ -157,3 +157,63 @@ xvfb-run -a desktop/verify/standup.sh 6           # the call
 The report has no question or answer text. The kept events do: they hold board text of the test project, so keep the directory local and delete it after the results are posted.
 
 **Limits.** The guests have two voices at different speeds, not ten voices. The script does not test people talking over each other, an interruption, or both listening modes in one call. Those stay open on the issue.
+
+## Demo scenario
+
+`VERIFY_SCENARIO=demo` runs a second script on the same runner: board sharing, meeting notes and a new card. It needs the same environment as the standup and 5 to 10 guests.
+
+**What the guests say.** Each line belongs to one guest. A guest who did not join leaves its line out, and the report shows it as `SKIP`.
+
+| Turn | Guest | Line |
+|---|---|---|
+| `warmup` | Ana | "Hey Factory, can you hear us?" (captions mode only, not scored) |
+| `p1-update` | Ana | A status update that must not wake the bot |
+| `share` | Ben | "Hey Factory, share the board." |
+| `issues` | Chloe | "Hey Factory, show us the issue list." |
+| `decision` | Dev | "Hey Factory, decision: we ship the login fix on Friday." |
+| `card` | Elin | "Hey Factory, create a card for the login timeout." |
+| `note` | Ana | "Hey Factory, action item for Dev: update the runbook by Friday." |
+| `leave` | Ana | "Hey Factory, goodbye." |
+
+**What the script does in the call.** It acts as the approver on the call page's routes:
+
+- It approves the board share, waits for it to run, then stops it.
+- It rejects the card proposal, so nothing is created.
+- After the call it discards the notes, as the standup does.
+
+If the run stops early, ending the call stops the share and expires the pending card.
+
+**Creating a real card.** The script approves the card only when both of these are set:
+
+- `VERIFY_STANDUP_CREATE_CARD=1`;
+- `VERIFY_STANDUP_DISPOSABLE_PROJECT` with the same value as `VERIFY_PROJECT_ID`.
+
+`VERIFY_STANDUP_CREATE_CARD=1` without the matching project stops the script before the call. RFactory cannot delete a card. The report prints the new key (`standup-card-key`) and `NOT CHECKED standup-card-cleanup: … delete <key> in CFactory`. Delete that card by hand after the run.
+
+**Before the run.**
+
+- Use a test project with one repository. In a project with several repositories, the bot asks which repository the card is for, and no proposal is made.
+- The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses `$VERIFY_WAV_DIR/demo`. Make it once first:
+
+```sh
+VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6
+VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
+```
+
+**The report.** It uses the same words as the standup report. The demo adds these lines:
+
+- `share-heard`, `share-speaker`, `share-proposed`, `share-started`, `share-stopped`: the board share from proposal to stop.
+  - A share that cannot run is `NOT CHECKED` with the server's reason: sharing turned off, no shared view, or another viewer still open.
+- `issues-heard`, `issues-speaker`, `issues-answered`, `issues-seconds`: the issue-list request, answered in speech.
+- `decision-heard`, `decision-speaker`, `decision`: a new note of kind `decision`.
+- `card-heard`, `card-speaker`, `card-proposed`, `card-decided`: the `create_card` proposal and the script's decision.
+  - When changes are turned off on the deployment (`GET /api/actions` is 404), the server answers the request as a question. The report then shows `card-answered`, and `card-proposed` and `card-decided` are `NOT CHECKED`.
+- `card-created`: `NOT CHECKED` unless the card gate is on.
+
+**Known gaps.** These are reported as `NOT CHECKED`:
+
+- `share-issue-list`: Factory has no issue-list view to share. A share request must name the board or the screen, and the views are the board, a card and a log. "Show us the issue list" is answered as a question.
+- `share-visible`: the guests cannot see the shared screen, so nobody checks what the call shows.
+- `card-cleanup`: RFactory has no card delete.
+
+The demo does not ask the bot to plan or run the new card. That would start paid work in CFactory.
