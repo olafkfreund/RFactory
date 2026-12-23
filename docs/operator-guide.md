@@ -65,6 +65,14 @@ The [Brain highlights example](../README.md#brain-highlights) shows the required
 
 The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Errors are `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` and `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
 
+## In-call answer providers: Gemini
+
+A project's `providers` list can offer Gemini (`"provider": "google"`) as an in-call answer model. Meeting speech and repository context then go to Google.
+
+Use a **paid-tier** Gemini API key, from a Google Cloud project with billing enabled. Under Google's terms, prompts sent with a free-tier key may be used to improve Google's products and may be read by human reviewers. Prompts sent with a paid-tier key are not used that way. RFactory cannot tell the two kinds of key apart, so the operator must check this. Read Google's current Gemini API terms before you enable the provider, and tell call participants that Gemini is in use.
+
+Store the key as a 0600 file in the credential broker for `rfactory-web`, and point `key_file` at it. Never put the key in the pod's environment.
+
 ## Jira follow-ups
 
 Approved Jira follow-ups from call notes are off by default. Standalone Jira (`source.kind: "jira"`) stays read-only.
