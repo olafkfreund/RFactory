@@ -117,8 +117,15 @@ function toMarkdown(set, { approver, redactor }) {
   return `${blocks.join('\n\n')}\n`.toWellFormed();
 }
 
+function agreedCardDescription(note, startedAt) {
+  const date = typeof startedAt === 'string' ? startedAt.slice(0, 10) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const source = `From the standup notes of ${date}.`;
+  return typeof note.owner === 'string' && note.owner.trim() ? `Owner: ${note.owner}\n${source}` : source;
+}
+
 function notesHash({ text, setId, projectId }) {
   return hashPayload({ text, set_id: setId, project_id: projectId ?? null, destination: 'page' });
 }
 
-module.exports = { checkNote, sentence, headline, toMarkdown, notesHash, closeEvidence };
+module.exports = { checkNote, sentence, headline, toMarkdown, notesHash, closeEvidence, agreedCardDescription };

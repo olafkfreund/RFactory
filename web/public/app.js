@@ -181,7 +181,7 @@ const scopeWith = (projectId, url) => (projectId !== undefined
   : url);
 const UNAVAILABLE = "This project isn't available for calls";
 const PROVIDER_UNAVAILABLE = 'The selected provider is not available for this project.';
-const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI' };
+const PROVIDER_LABELS = { anthropic: 'Claude', openai: 'OpenAI', google: 'Gemini' };
 const providerStatuses = new WeakMap();
 
 function formatProvider(provider, model) {
@@ -656,6 +656,10 @@ function renderNote(doc, set, n, store) {
     propose.addEventListener('click', () => postNote(doc,
       `${encodeURIComponent(set.id)}/${encodeURIComponent(n.id)}/propose`, { what: 'agreed_card' }));
     li.appendChild(propose);
+    if (typeof n.agreed_card_description === 'string') {
+      li.appendChild(el(doc, 'pre', n.agreed_card_description, 'action-payload'));
+      li.appendChild(el(doc, 'div', 'Proposing keeps this text in the action record for 90 days.', 'evidence'));
+    }
   }
   if (store.canApprove && set.state === 'open') {
     const row = el(doc, 'div', undefined, 'action-buttons');

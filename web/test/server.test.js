@@ -627,11 +627,40 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
   return { w, get, reply, begin, hang, stop };
 }
 
+test('composeProviders hands each Google entry its own key', async () => {
+  const { composeProviders } = require('../server.js');
+  const { destinationHash } = require('../../core/src/brains/destination.js');
+  const first = 'a'.repeat(32), second = 'b'.repeat(32);
+  const googleKeys = new Map([['/private/first', first], ['/private/second', second]]);
+  const config = { provider: 'google', model: 'gemini-2.5-flash', key_file: '/private/second',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', input_usd_per_million: 1, output_usd_per_million: 5 };
+  config.approved_hash = destinationHash({ ...config, kind: 'google' });
+  const redactor = makeRedactor([first, second]);
+  const fetcher = async (url, { headers }) => {
+    assert.equal(url, config.base_url + '/models/' + config.model + ':generateContent');
+    assert.equal(headers['x-goog-api-key'], second);
+    return Response.json({ modelVersion: config.model, usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5 },
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Found it.' }] } }] });
+  };
+  assert.notEqual(typeof composeProviders({ extras: {}, redactor }).gemini, 'function');
+  const { gemini, openAi } = composeProviders({ extras: { googleKeys }, redactor, fetcher });
+  assert.notEqual(typeof openAi, 'function');
+  const env = process.env;
+  try {
+    process.env = {};
+    const result = await gemini(config, {}, { deadline: Date.now() + 1000, signal: new AbortController().signal,
+      question: 'Is it ready?', lookup: { tools: [], remaining: () => 0, budgetUsd: 1 } });
+    assert.equal(result.text, 'Found it.');
+  } finally { process.env = env; }
+});
+
 test('call start rejects out-of-project models before dispatch and only publishes safe choices', async (t) => {
   const openAi = { provider: 'openai', model: 'gpt-5-mini' };
   const claude = { provider: 'anthropic', model: 'default' };
+  const gemini = { provider: 'google', model: 'gemini-2.5-flash' };
   const scope = { ...scope52, lookups_enabled: true, projects: { allow: [
-    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' }] },
+    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' },
+      { ...gemini, key_file: '/private/google', base_url: 'https://generativelanguage.googleapis.com/v1beta', approved_hash: 'private-google-approval' }] },
     { id: BETA },
   ] } };
   const dispatched = [];
@@ -639,18 +668,21 @@ test('call start rejects out-of-project models before dispatch and only publishe
     lookupsFor: () => ({ lookups: {}, githubs: [] }), project: {},
     endpoint: { register: () => 'token', revoke() {}, toolsFor: () => [] }, record: { append: async () => {} },
     openAi: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
+    gemini: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
     brain: { turn: async () => { dispatched.push(['anthropic']); return { text: 'Found it.', cost: 0 }; } },
   } });
   t.after(async () => { if (f.w.call.running) await f.stop(); });
   const [status, result] = await f.reply('/api/projects/resolve?slug=alpha');
   assert.equal(status, 200);
-  assert.deepEqual(result.providers, [claude, openAi]);
-  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai/);
+  assert.deepEqual(result.providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai|key_file|base_url|googleapis/);
   const [, projects] = await f.reply('/api/projects');
-  assert.deepEqual(projects[0].providers, [claude, openAi]);
+  assert.deepEqual(projects[0].providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(projects), /key_file|base_url|googleapis/);
   assert.equal(projects[1].providers, undefined);
   const post = (project_id, choice) => f.reply('/api/call', posting({ link: LINK, project_id, ...choice }));
-  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }]]) {
+  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }],
+    [ALPHA, { ...gemini, model: 'gemini-unapproved' }]]) {
     assert.deepEqual(await post(id, choice), [403, { error: 'provider-unavailable' }]);
   }
   assert.equal(f.w.children.length, 0);
@@ -2840,4 +2872,95 @@ test('reused ids that left the snapshot give summary-invalid and the server dest
   assert.equal(body.summary_error, 'summary-invalid');
   assert.equal(body.destination, 'the server');
   assert.equal(calls, 1);
+});
+
+
+test('agreed card HTTP approval sends the listed description once and only retries a no-write refusal', async t => {
+  const marker = 'synthetic-private-marker', redactor = makeRedactor([marker]);
+  const scope = { ...scope52, agreed_items_enabled: true, agreed_card_details_enabled: true, writes_enabled: true, notes_enabled: true };
+  const roles = rolesFor(ME, ME), repositories = [{ id: 2, path: 'owner/board' }];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-description-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const journal = path.join(dir, 'journal');
+  const record = require('../actions-record.js').createRecord({ dir: journal, redactor });
+  const journalRows = () => fs.readdirSync(journal).flatMap(file =>
+    fs.readFileSync(path.join(journal, file), 'utf8').trim().split('\n').map(line => JSON.parse(line)));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, 'cfk_abcdefghijklmnopqrstuvwx', { mode: 0o600 });
+  let mode;
+  const events = [], sends = [];
+  const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({ writeKeyFile, redactor, client: {
+    listTools() {
+      events.push('listTools');
+      return { tools: [{ name: 'cfactory_create_card', inputSchema: { properties: {
+        description: { type: mode === 'unsupported' ? 'integer' : 'string' } } } }] };
+    },
+    callTool(request) {
+      events.push('callTool');
+      sends.push(request);
+      const card = { card_key: 'FCT-7', issue_ref: null, description: request.arguments.description };
+      return { content: [{ text: JSON.stringify(card) }] };
+    },
+  } });
+  const actions = require('../actions.js').createActionManager({ enabled: true, scope, roles, record, redactor, writer,
+    rebind: async projectId => { events.push('rebind'); return { projectId, writable: true, repositories }; } });
+  await actions.recover();
+  const notes = require('../notes.js').createNotesManager({ actions, roles, record, redactor });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  const read = path => get(path + '?project=' + ALPHA, { method: 'GET' }).then(r => r.json());
+  const post = (path, body) => get(path + '?project=' + ALPHA, { body });
+  const stage = (id, note, extra) => post('/api/notes/' + id + '/' + note.id + '/propose', { what: 'agreed_card', ...extra });
+
+  for (const [index, owner] of [marker, 'A'.repeat(40)].entries()) {
+    const generation = index + 1;
+    notes.startCall(generation, { project: { id: ALPHA, name: 'Alpha', repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Refused owner', owner }, { generation });
+    if (index) notes.note({ kind: 'action', text: 'Eligible', owner: 'Ada' }, { generation });
+    const id = notes.list(ME, ALPHA).sets.find(s => s.running).id;
+    notes.endCall();
+    const listed = async () => (await read('/api/notes')).sets.find(set => set.id === id);
+    const before = await listed();
+    assert.equal((await post('/api/notes/' + id + '/approve', { hash: before.hash })).status, 200);
+    const set = await listed(), [refused, eligible] = set.notes;
+    assert.equal(refused.owner, index ? owner : '[redacted]');
+    assert.ok(!Object.hasOwn(refused, 'can_propose_agreed_card'));
+    assert.ok(!Object.hasOwn(refused, 'agreed_card_description'));
+    const rows = journalRows();
+    assert.equal(rows.at(-1).state, 'approved');
+    assert.equal((await stage(id, refused)).status, 409);
+    assert.deepEqual((await read('/api/actions')).pending, []);
+    assert.deepEqual(journalRows(), rows);
+    assert.deepEqual(events, []);
+    if (!eligible) continue;
+    const description = 'Owner: Ada\nFrom the standup notes of ' + set.started_at.slice(0, 10) + '.';
+    assert.equal(eligible.can_propose_agreed_card, true);
+    assert.equal(eligible.agreed_card_description, description);
+    for (const extra of [{ description: 'Override' }, { date: '2000-01-01' }])
+      assert.equal((await stage(id, eligible, extra)).status, 400);
+    for (mode of ['unsupported', 'exact']) {
+      assert.equal((await stage(id, eligible)).status, 202);
+      const [action] = (await read('/api/actions')).pending;
+      assert.equal(action.args.description, description);
+      assert.deepEqual(sends, []);
+      assert.deepEqual(events.splice(0), ['rebind']);
+      const response = await post('/api/actions/' + action.id + '/approve', { hash: action.hash });
+      const result = await response.json();
+      if (mode === 'unsupported') {
+        assert.equal(response.status, 409);
+        assert.equal(result.text, 'The tool does not support card descriptions. Nothing was sent.');
+        assert.equal(result.action.state, 'refused');
+        assert.deepEqual(events.splice(0), ['listTools']);
+      } else {
+        assert.equal(result.action.state, 'done');
+        assert.deepEqual(events, ['listTools', 'rebind', 'callTool']);
+        assert.equal((await post('/api/actions/' + action.id + '/approve', { hash: action.hash })).status, 409);
+        assert.deepEqual(sends, [{ name: 'cfactory_create_card', arguments: action.args }]);
+        assert.equal((await stage(id, eligible)).status, 409);
+      }
+    }
+    const history = (await read('/api/actions')).history;
+    assert.ok(history.every(item => item.args.description === description));
+    assert.ok(journalRows().filter(row => row.origin === 'approved_note').every(row => row.args.description === description));
+    assert.ok(!JSON.stringify([history, journalRows(), sends]).includes(marker));
+  }
 });

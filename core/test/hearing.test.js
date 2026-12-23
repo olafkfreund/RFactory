@@ -461,6 +461,23 @@ test('what’s next routes only when it is the whole addressed request', () => {
   }
 });
 
+test('Gemini requests accept caption variants and leave ask Google as a question', () => {
+  for (const [text, question] of [
+    ['ask Gemini what is blocked', 'what is blocked'],
+    ['ask Geminy, what is open?', 'what is open?'],
+    ['ask Jemini what is next?', 'what is next?'],
+    ['ask gem in i: what changed?', 'what changed?'],
+    ['ask Google what is blocked', undefined],
+  ]) {
+    const { clock, addressed, heard } = setup();
+    heard('a', 'Factory, ' + text);
+    clock.tick(1500);
+    assert.equal(addressed.length, 1, text);
+    assert.equal(addressed[0].kind, 'question', text);
+    assert.deepEqual(addressed[0].providerRequest, question && { provider: 'google', text: question }, text);
+  }
+});
+
 test('what’s next keeps caption order with a standup or question', () => {
   for (const [text, kinds] of [
     ["Factory, what's next? Factory, stand up.", ['next', 'standup']],
