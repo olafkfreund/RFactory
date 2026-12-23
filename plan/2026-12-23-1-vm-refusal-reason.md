@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 1
 spec: spec/2026-12-23-1-vm-refusal-reason.md
 coders:
