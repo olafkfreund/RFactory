@@ -84,6 +84,15 @@ The scope field `language` (default `'en'`) takes a BCP-47 language tag (such as
     `Factory (AI) is listening and transcribes this call on RFactory's own servers; say 'Hey Factory' and a question. Source (AGPL-3.0): https://github.com/olafkfreund/RFactory` (with `/tree/<commit>` when `RFACTORY_COMMIT` is set).
   - If sending the chat message fails in `audio` mode, the bot retries once after 10 s. If the retry also fails, the bot emits `{ type: 'hearing', state: 'notice-failed' }` and the page displays `Hearing: own transcription (call notice failed)`.
 
+## Seeing what the bot heard (test projects only)
+
+To debug hearing in an `audio` call, a project's `projects.allow` entry may set `"hearing_capture": true` (a boolean; any other value fails the scope load with `invalid-projects`). It is off by default. Turn it on only for a synthetic test project, never for a project whose calls have real people in them, and remove it when you have what you need.
+
+- With it on, in `audio` mode only, every settled transcription turn adds one `{ type: 'heard', id, text, addressed }` event to that project's call event stream (`GET /api/call/events`). `addressed` says whether the hearing woke on the turn.
+- `text` gets the same redaction as a question's text: `[redacted]` when it holds a spoken credential, otherwise redacted text cut to 300 characters.
+- The event is not replayed to a stream opened later and not written to any log. No audio is kept. Platform-caption calls and calls with no project never emit it.
+- Read it with `node desktop/verify/callevents.js <project_id> --full`. The default timings mode keeps only `id` and `addressed`.
+
 ## Waking the bot
 
 The bot answers only a request that opens with its name. The name is "Factory" or "Factories" (any case); there is no "RFactory" alias.
@@ -102,6 +111,7 @@ The bot answers only a request that opens with its name. The name is "Factory" o
 | --- | --- | --- | --- |
 | `listen` | `'auto' \| 'platform' \| 'audio'` | `'auto'` | Default hearing source for calls in this scope. Validated by `loadScope` (`invalid-listen` on bad values). Can be overridden per call from the page before joining. |
 | `language` | `string` (BCP-47) | `'en'` | Call language tag. Its lowercase primary subtag must be one of the 100 codes in `WHISPER_LANGUAGES` (`unsupported-language` on bad values). |
+| `projects.allow[].hearing_capture` | `boolean` | absent (off) | Test projects only: emit a `heard` event with the text of each audio turn. See "Seeing what the bot heard". |
 
 ### Web server environment variables
 

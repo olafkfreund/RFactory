@@ -912,6 +912,19 @@ test('Factory projects validate their Jira binding and keep credentials out of p
   } finally { f.cleanup(); }
 });
 
+test('hearing_capture is an optional boolean on a project entry', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  for (const value of [true, false]) {
+    f.scope.projects = { allow: [{ id: 'repo:2', hearing_capture: value }] };
+    assert.equal(f.load().projects.allow[0].hearing_capture, value);
+  }
+  for (const value of ['true', 1, null]) {
+    f.scope.projects = { allow: [{ id: 'repo:2', hearing_capture: value }] };
+    assert.throws(() => f.load(), { message: 'invalid-projects' });
+  }
+});
+
 test('workspace grants are project-specific and require a canonical HTTPS origin', (t) => {
   const f = fixture();
   t.after(f.cleanup);

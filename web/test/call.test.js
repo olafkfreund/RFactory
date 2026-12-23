@@ -3539,3 +3539,60 @@ for (const scope of [{}, { test_watch_enabled: false }, { test_watch_enabled: tr
     assert.equal(c.reads.length, 0); assert.equal(polls, 0);
   });
 }
+
+// #185: with a project's hearing_capture switch on, each settled audio turn is reported with its text
+const CAPTURE_SCOPE = { projects: { allow: [{ id: 'project', hearing_capture: true }] } };
+const SECRET = 'synthetic-capture-secret-0185';
+function captureCall(texts, { scope = CAPTURE_SCOPE, listen = 'audio' } = {}) {
+  return setup({ listen, stt: { transcribe: async (pcm) => ({ text: texts[pcm[0]] }) },
+    extra: { scope, redactor: makeRedactor([SECRET]) } });
+}
+const captureBinding = { projectId: 'project', name: 'Project', repositories: [] };
+async function sayTurn(f, seg) { f.children[0].output(audio(seg)); await flush(); f.clock.tick(1000); await flush(); }
+const heardEvents = (f) => f.events.filter((e) => e.type === 'heard');
+
+test('hearing capture reports each audio turn and whether it was addressed', async () => {
+  const f = captureCall(['Hey Factory, what changed?', 'factory and which of those is the oldest?']);
+  try {
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { listen: 'audio', binding: captureBinding, view: viewFor('Blocked') });
+    await sayTurn(f, 0); await sayTurn(f, 1);
+    assert.deepEqual(heardEvents(f), [
+      { type: 'heard', id: 'audio-0', text: 'Hey Factory, what changed?', addressed: true },
+      { type: 'heard', id: 'audio-1', text: 'factory and which of those is the oldest?', addressed: false }]);
+    assert.deepEqual(f.events.filter((e) => e.type === 'question').map((e) => e.text), ['what changed?']);
+    assert.ok(!f.manager.current().some((e) => e.type === 'heard'));
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('hearing capture redacts and bounds the text', async () => {
+  const long = 'the build is fine '.repeat(23); // 414 characters of words: a long single token reads as a credential
+  const f = captureCall([long, `please use ${SECRET} now`, `${long.slice(0, 294)} ${SECRET}`]);
+  try {
+    await f.manager.start('https://meet.google.com/abc-defg-hij', { listen: 'audio', binding: captureBinding, view: viewFor('Blocked') });
+    await sayTurn(f, 0); await sayTurn(f, 1); await sayTurn(f, 2);
+    assert.deepEqual(heardEvents(f).map((e) => e.text), [long.slice(0, 300), '[redacted]', '[redacted]']);
+    assert.ok(!JSON.stringify(f.events).includes(SECRET.slice(0, 12)));
+    await endCall(f);
+  } finally { f.restore(); }
+});
+
+test('hearing capture is off without the project switch, without a project, and in platform mode', async () => {
+  const cases = [
+    { scope: { projects: { allow: [{ id: 'project' }] } }, binding: captureBinding },
+    { scope: { projects: { allow: [{ id: 'project', hearing_capture: false }] } }, binding: captureBinding },
+    { scope: CAPTURE_SCOPE, binding: null },
+    { scope: CAPTURE_SCOPE, binding: captureBinding, listen: 'platform' },
+  ];
+  for (const { scope, binding, listen = 'audio' } of cases) {
+    const f = captureCall(['Hey Factory, what changed?'], { scope, listen });
+    try {
+      await f.manager.start('https://meet.google.com/abc-defg-hij', { listen, binding, view: binding ? viewFor('Blocked') : null });
+      if (listen === 'audio') await sayTurn(f, 0);
+      else { f.children[0].output({ type: 'heard', id: 'c1', speaker: 'Alice', text: 'Hey Factory, what changed?' }); f.clock.tick(2000); await flush(); }
+      assert.equal(heardEvents(f).length, 0, JSON.stringify({ scope, binding: !!binding, listen }));
+      assert.deepEqual(f.events.filter((e) => e.type === 'question').map((e) => e.text), ['what changed?']);
+      await endCall(f);
+    } finally { f.restore(); }
+  }
+});
