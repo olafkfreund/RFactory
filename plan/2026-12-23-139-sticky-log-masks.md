@@ -176,11 +176,28 @@ Revert the commit. No stored data changes: `entry.sticky` lives in the in-memory
 
 ## Deviations
 
-None yet.
+None. Codex changed one test import in `web/test/shares.test.js` to a relative path so the suite used this
+worktree's redactor; the manager restored the `@rfactory/core` import and ran the checks with the alias pointed at
+the worktree instead (see Evidence).
 
 ## Evidence
 
-None yet.
+Run by the manager on 2026-12-23. `@rfactory/core` was pointed at this worktree's `core/` through a scratch
+`node_modules` entry placed first in `NODE_PATH`; the plan's `NODE_PATH` alone resolves it to the main checkout.
+
+- 1: `node --test --test-name-pattern='#139' core/test/redact.test.js` → tests 6, pass 6, fail 0
+- 1: `node --test core/test/redact.test.js` → tests 72, pass 72, fail 0 (three runs; an earlier run under load had 1 fail that did not recur)
+- 1 red: `node --test --test-name-pattern='#139' core/test/redact.test.js` with `core/src/redact.js` from aa41b24 → tests 6, pass 2, fail 4: (a), (b), (c), (d)
+- 2: `node --test --test-name-pattern='#139' web/test/shares.test.js` → tests 4, pass 4, fail 0
+- 2: `node --test web/test/shares.test.js` → tests 64, pass 64, fail 0
+- 2 red: `node --test --test-name-pattern='#139' web/test/shares.test.js` with `web/shares.js` from aa41b24 and step 1's `redact.js` → tests 4, pass 1, fail 3: (a), (b), (c)
+- 3: `node --test core/test/*.test.js web/test/*.test.js` → tests 1413, pass 1387, fail 25; a copy of aa41b24 run the same way fails the same 25 tests by name (child-process, MCP-binary and browser tests; none in `redact.test.js` or `shares.test.js`)
+- 3: `graphify update .` → graph.json, graph.html and GRAPH_REPORT.md updated
+- 3: `node bench139.js` (scratch script, 400 held lines plus 1 new, median of 60) → main's render 2.6 ms; new scan 1 2.6 ms plus scan 2 2.4 ms, so about 2.6 ms more per refresh at the cap
+- O1: `node --test --test-name-pattern='#139 \(a\)' core/test/redact.test.js web/test/shares.test.js` → both (a) tests pass
+- O2: `node --test --test-name-pattern='#139 \((b|c|d)\)' core/test/redact.test.js` → pass (rolling LF and CRLF, split hex and Bearer, embedded newline)
+- O3: `node --test --test-name-pattern='#139 \(f\)' core/test/redact.test.js` → pass (3000 rounds, interval containment); full suites: no failure that aa41b24 does not have
+- O4: `node --test --test-name-pattern='#139 \((d|e)\)' web/test/shares.test.js core/test/redact.test.js` → web (d) no-eviction frames and core (e) long END line pass
 
 ## Review triage
 
@@ -190,3 +207,4 @@ None yet.
 - codex-plan r1 F3 a 40/40 hex split is already masked on main, so the fixture would not go red; use 41/39 and assert the exact suffix => fixed (plan/2026-12-23-139-sticky-log-masks.md)
 - codex-plan r1 F4 the embedded-newline and 450-line checks did not pin item alignment to an observable result => fixed (plan/2026-12-23-139-sticky-log-masks.md)
 - codex-plan r1 F5 the no-eviction check compared the test helper with itself; exercise two below-cap polls through `openFor` => fixed (plan/2026-12-23-139-sticky-log-masks.md)
+- agy-diff r1: 0 findings
