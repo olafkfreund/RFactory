@@ -374,3 +374,32 @@ test('Jira tools: bound project only, pre-query validation, defensive filtering,
   assert.equal(lastTwo[1].evidence.length, 1);
   assert.equal(calls.every((entry) => entry.at(-1) === c.signal), true);
 });
+
+test('linkedPulls posts one fixed query and keeps only this repository, sorted', async () => {
+  const node = (number, state, nameWithOwner = 'Bound/Demo') => ({ number, state, repository: { nameWithOwner } });
+  const reply = (nodes, pageInfo = { hasNextPage: false }) => ({ data: { repository: { issue: { closedByPullRequestsReferences: { pageInfo, nodes } } } } });
+  const calls = [];
+  const read = (body, status = 200) => createGithubRead({ token: 'test', fetch: async (url, init) => {
+    calls.push([url, init]);
+    return new Response(JSON.stringify(body), { status });
+  } });
+  const c = { project: { github: { owner: 'bound', repo: 'demo' } }, signal: AbortSignal.timeout(5000) };
+  const nodes = [node(14, 'MERGED'), node(12, 'OPEN'), node(12, 'OPEN', 'other/repo'), node(3, 'CLOSED')];
+  assert.deepEqual(await read(reply(nodes)).linkedPulls(c, 4), [
+    { number: 3, state: 'closed' }, { number: 12, state: 'open' }, { number: 14, state: 'merged' }]);
+  assert.equal(calls.length, 1);
+  const [url, init] = calls[0];
+  assert.equal(url, 'https://api.github.com/graphql');
+  assert.deepEqual([init.method, init.redirect, init.signal, init.headers.Authorization], ['POST', 'error', c.signal, 'Bearer test']);
+  const sent = JSON.parse(init.body);
+  assert.match(sent.query, /closedByPullRequestsReferences\(first:50,includeClosedPrs:true\)/);
+  assert.deepEqual(sent.variables, { owner: 'bound', repo: 'demo', number: 4 });
+  for (const body of [
+    { ...reply([]), errors: [{ message: 'synthetic' }] },
+    { data: { repository: { issue: null } } },
+    reply([], {}), reply([], { hasNextPage: true }), reply(null),
+    reply([{ number: 1, state: 'OPEN' }]), reply([node(0, 'OPEN')]), reply([node(1, 'DRAFT')]),
+  ]) await assert.rejects(read(body).linkedPulls(c, 4), /github-linked-pulls/, JSON.stringify(body));
+  await assert.rejects(read({}, 403).linkedPulls(c, 4), /github-http-403/);
+  await assert.rejects(read(reply([])).linkedPulls(c, '4'), /invalid-number/);
+});

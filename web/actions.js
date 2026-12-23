@@ -92,7 +92,7 @@ function actionVisible(item, email, mayViewJira) {
   return (!item.operation && item.origin !== 'approved_note') || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
 }
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null }) {
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null, closePulls = null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
@@ -122,6 +122,16 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   function elevationLost(entry) {
     return entry.requiresElevation && !checkElevation(entry.grantCtx, entry.payload.grant_id).ok;
+  }
+
+  // null when not applicable; pulls: null when the read failed
+  async function linkedPulls(card) {
+    if (!closePulls) return null;
+    const issue = parseIssueRef(card?.issue_ref);
+    if (issue?.project.toLowerCase() !== `${closePulls.owner}/${closePulls.repo}`.toLowerCase()) return null;
+    let pulls = null;
+    try { pulls = await closePulls.linkedPulls(Number(issue.number), AbortSignal.timeout(5000)); } catch { /* shown as not checked */ }
+    return { ref: card.issue_ref, pulls };
   }
 
   function remember(item) {
@@ -341,9 +351,15 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       }
     }
     if (scope.stage_stop_enabled === true && stopInProgress(action, before)) return reply(409, STOP_IN_PROGRESS);
-    const proof = evidence ? safe(closeEvidence(before)) : null;
+    let proof = null;
+    if (evidence) {
+      const linked = await linkedPulls(before);
+      if (callGeneration !== generation) return reply(409, 'The call has ended.');
+      proof = safe(closeEvidence(before, linked));
+    }
     if (proof?.verdict === 'contradicted' && confirm !== hashPayload(proof)) {
-      return { ...reply(409, 'The stage results contradict this.'), contradicted: true,
+      const text = proof.pull_request === 'not checked' ? 'The stage results contradict this.' : 'The stage or pull request results contradict this.';
+      return { ...reply(409, text), contradicted: true,
         evidence: proof, evidence_hash: hashPayload(proof) };
     }
     let creationTarget;
@@ -595,7 +611,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       let before = null;
       if (!state && entry.payload.card_key) {
         try {
-          const found = await entry.view.getCard(entry.payload.card_key);
+          let found = await entry.view.getCard(entry.payload.card_key);
+          const linked = entry.payload.evidence ? await linkedPulls(found.card) : null;
+          // the card can change during the pull request read: judge it as it is now
+          if (linked) found = await entry.view.getCard(entry.payload.card_key);
           const changed = stopping
             ? canonical(stopIdentity(found, entry.payload.args, scope.source.repository_id)) !== canonical(entry.payload.stop)
             : found.card.updated_at !== entry.payload.card_updated_at;
@@ -605,7 +624,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
               (entry.payload.args.description && found.card.issue_ref && entry.binding &&
                 parseIssueRef(found.card.issue_ref)?.project !== repository.path) ||
-              (entry.payload.evidence && canonical(safe(closeEvidence(found.card))) !== canonical(entry.payload.evidence))) state = 'expired';
+              (entry.payload.evidence && (!live(entry) || (linked && found.card.issue_ref !== linked.ref) ||
+                canonical(safe(closeEvidence(found.card, linked))) !== canonical(entry.payload.evidence)))) state = 'expired';
           else before = found.card;
         } catch { state = 'expired'; } // re-check could not read the card: nothing was sent, so not uncertain
         if (state && stopping) refusalDetail = STOP_CHANGED;

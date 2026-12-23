@@ -893,6 +893,18 @@ test('notes panel: hidden on 404, member sees notes and no buttons, approver see
     ]);
     assert.equal(byId['notes-status'].textContent, 'The stage results contradict this.');
 
+    // #58: the pull request line shows; "anyway" only after a contradiction (which carries a hash)
+    const withPulls = (verdict, extra) => ({ ...withProposalsAndContradiction, notes: [runningSet.notes[0], runningSet.notes[1],
+      { ...runningSet.notes[2], close_evidence: { stages: [], verdict, pull_request: 'owner/repo#4: #12 open', ...extra } }] });
+    handleCall(doc, { type: 'notes', set: withPulls('no contradiction found') });
+    assert.ok(list.textContent.includes('Pull request: owner/repo#4: #12 open.'));
+    assert.ok(!list.textContent.includes('contradict'));
+    assert.ok(labels().includes('Propose close') && !labels().includes('Propose close anyway'));
+    handleCall(doc, { type: 'notes', set: withPulls('contradicted', { evidence_hash: 'ehash-2' }) });
+    assert.ok(list.textContent.includes('the stage or pull request results contradict this'));
+    assert.ok(labels().includes('Propose close anyway'));
+    handleCall(doc, { type: 'notes', set: withProposalsAndContradiction });
+
     // Edit form sends no owner or due when kind is not an action item
     const forms = list.all().filter((n) => n.attrs.class === 'call-form' || n.className === 'call-form');
     const decisionSave = forms[0].all().find((n) => n.tag === 'button' && n.textContent === 'Save');
@@ -992,6 +1004,10 @@ test('notes panel: hidden on 404, member sees notes and no buttons, approver see
     assert.ok(actText.includes('Source: CFactory card, read 2026-11-27T09:10:00Z'));
     assert.ok(actText.includes('CFactory#583'));
     assert.ok(actText.includes('Pull request: not checked.'));
+    handleCall(doc, { type: 'action-pending', action: { id: 'a-pr', action: 'move_card', args: { card_key: 'FCT-4', status: 'done' },
+      card_key: 'FCT-4', effects: { text: 'moves card to done' }, expires_at: new Date(Date.now() + 600000).toISOString(),
+      state: 'pending', hash: 'bhash', evidence: { verdict: 'no contradiction found', stages: [], pull_request: 'owner/repo#4: #14 merged' } } });
+    assert.ok(byId['actions-pending'].textContent.includes('Pull request: owner/repo#4: #14 merged.'));
   } finally {
     global.fetch = realFetch;
   }

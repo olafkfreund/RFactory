@@ -62,16 +62,22 @@ function headline(notes) {
   return `I noted ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}. The list is on the page.`;
 }
 
-function closeEvidence(card) {
+// linked: null/undefined (not applicable) or { ref, pulls }; pulls null means the read failed
+function closeEvidence(card, linked) {
   const reviewed = reviewCard(card || {});
   const stages = reviewed.stages.map(({ stage, status }) => ({ stage, status }));
-  const verdict = stages.some(({ status }) => FAILED.test(status) || ACTIVE.test(status))
+  const pulls = [...(linked?.pulls || [])].sort((a, b) => a.number - b.number);
+  const done = stages.length
+    ? stages.every(({ status }) => /^done$/i.test(status))
+    : pulls.some(({ state }) => state === 'merged');
+  const verdict = stages.some(({ status }) => FAILED.test(status) || ACTIVE.test(status)) || pulls.some(({ state }) => state === 'open')
     ? 'contradicted'
-    : stages.length && stages.every(({ status }) => /^done$/i.test(status))
-      ? 'no contradiction found' : 'not checked';
+    : done && (!linked || linked.pulls) ? 'no contradiction found' : 'not checked';
+  const found = !linked?.pulls ? 'not checked'
+    : pulls.map(({ number, state }) => `#${number} ${state}`).join(', ') || 'no linked pull request in this repository';
   return {
     card_key: reviewed.card_key, status: reviewed.status, stages, verdict,
-    pull_request: 'not checked', note: reviewed.provenance_note,
+    pull_request: linked ? `${linked.ref}: ${found}` : 'not checked', note: reviewed.provenance_note,
   };
 }
 

@@ -44,14 +44,15 @@ async function boundedJson(response, prefix = 'github') {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+const LINKED_PULLS = 'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:50,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}}}}}}';
+
 function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
+  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
   async function request(ctx, suffix, query = {}, under = '') {
     const { owner, repo } = ctx.project.github;
     const url = repoUrl(owner, repo, suffix, under);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
-    const response = await fetcher(url, { redirect: 'error', signal: ctx.signal, headers: {
-      Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
-    } });
+    const response = await fetcher(url, { redirect: 'error', signal: ctx.signal, headers });
     return { data: await boundedJson(response), link: response.headers.get('link') || '' };
   }
   const get = async (...args) => (await request(...args)).data;
@@ -77,6 +78,23 @@ function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
     return ctx.commitPromise;
   }
   return {
+    // no commit(ctx): this reads links, not repository content
+    async linkedPulls(ctx, number) {
+      if (!validNumber(number)) throw new Error('invalid-number');
+      const { owner, repo } = ctx.project.github;
+      const body = await boundedJson(await fetcher('https://api.github.com/graphql', {
+        method: 'POST', redirect: 'error', signal: ctx.signal, headers,
+        body: JSON.stringify({ query: LINKED_PULLS, variables: { owner, repo, number } }),
+      }));
+      const links = body.data?.repository?.issue?.closedByPullRequestsReferences;
+      if (body.errors || links?.pageInfo?.hasNextPage !== false || !Array.isArray(links.nodes)) throw new Error('github-linked-pulls');
+      const name = `${owner}/${repo}`.toLowerCase();
+      return links.nodes.filter((node) => {
+        if (typeof node?.repository?.nameWithOwner !== 'string' || !validNumber(node.number) ||
+            !['OPEN', 'MERGED', 'CLOSED'].includes(node.state)) throw new Error('github-linked-pulls');
+        return node.repository.nameWithOwner.toLowerCase() === name;
+      }).map(({ number: pull, state }) => ({ number: pull, state: state.toLowerCase() })).sort((a, b) => a.number - b.number);
+    },
     async getIssue(ctx, number) {
       if (!validNumber(number)) throw new Error('invalid-number');
       await commit(ctx);

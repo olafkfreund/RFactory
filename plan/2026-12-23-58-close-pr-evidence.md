@@ -121,9 +121,24 @@ Set the switch false and rerun bootstrap-secrets; or revert the merge. No stored
 
 ## Deviations
 
-None yet.
+- Steps 1-5 were written by the Claude manager, not Codex: the implementing agent reported Codex `quota_exhausted`. The agy diff review stays independent.
+- Step 4: after the pull request read, `approve` reads the card again and judges the fresh card; a changed `issue_ref` expires. Found in verification: a card change during the read was written.
+- Step 2: `closeEvidence` sorts the pull requests by number, so a reordered set is unchanged whatever the reader returns.
+- Step 4: the startup error without a token is named `close-pr-evidence-token`.
 
 ## Evidence
+
+- 1: `cd core && node --test test/lookups.test.js` → 21 pass, 0 fail
+- 2: `cd core && node --test test/notes.test.js` → 10 pass, 0 fail
+- 3: `cd core && node --test test/scope.test.js` → 63 pass, 0 fail
+- 4: `cd web && node --test test/actions.test.js test/server.test.js test/notes.test.js` → 344 pass, 0 fail
+- 4 red: `node --test --test-name-pattern='linked pull request change before' test/actions.test.js` (scratch copy, step sources at HEAD, loop reduced to the open-at-approval, merged-at-proposal row) → fail: 1 write, 0 expected
+- 4 red: `node --test test/actions.test.js` (without the card re-read) → 166 pass, 1 fail: "a card change during the approval pull request read expires with no write"
+- 5: `cd web && node --test test/app.test.js` → 72 pass, 0 fail
+- O1: steps 1, 2, 4 and 5 tests above pass (PR line on the note and the pending action)
+- O2: "an open linked pull request needs confirmation; ..." passes
+- O3: "a linked pull request change before approval expires with no write", the card-change test and the step 4 red runs
+- O4: "close evidence without the reader or for another repository reads nothing and is unchanged", step 2 and 3 tests pass
 
 ## Review triage
 
@@ -132,3 +147,6 @@ None yet.
 - codex r1 F2 [blocker] `parseIssueRef` gives a string number, which `validNumber` refuses => fixed (step 4 converts; test added)
 - codex r1 F3 two failed reads for different issues compared equal => fixed (step 2 binds the issue into the not-checked string; test added)
 - codex r1 F4 missing page or repository metadata was accepted => fixed (step 1 requires both)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the reordered-set test did not reorder => fixed (core/src/notes.js, web/test/actions.test.js)
+- agy-diff r1 F2 GraphQL POST has no `Content-Type: application/json` => rejected: the plan sets the same headers as `request()`, and GitHub's GraphQL examples post JSON with curl's default form content type; the post-merge probe covers it

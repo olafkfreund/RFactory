@@ -719,7 +719,7 @@ function jiraFollowups(scope, bindings, tokens, fetch, gatesOpen) {
 
 async function composeWrites({ scope, source, brain, redactor, roles, dir, rebind, record = null, grants = null, meetings = null, notesPublication = null,
   confluenceToken, confluencePermission = null,
-  jiraWriteBindings = {}, jiraTokens = {}, fetch = globalThis.fetch, approverNames,
+  jiraWriteBindings = {}, jiraTokens = {}, githubToken, fetch = globalThis.fetch, approverNames,
   jiraGatesOpen = () => process.env.RFACTORY_WRITES === 'on' && process.env.RFACTORY_NOTES === 'on',
   notesPublicationMode = process.env.RFACTORY_NOTES_PUBLICATION, callsEnabled = process.env.RFACTORY_CALLS === '1' }) {
   if (notesPublicationMode && !['off', 'on', 'drain'].includes(notesPublicationMode))
@@ -741,8 +741,15 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
     const jiraFor = jiraFollowups(scope, jiraWriteBindings, jiraTokens, fetch, jiraGatesOpen);
     const names = approverNames ?? (Object.keys(jiraWriteBindings).length
       ? JSON.parse(process.env.RFACTORY_APPROVER_DISPLAY_NAMES || '{}') : {});
+    let closePulls = null;
+    if (scope.close_pr_evidence_enabled === true) {
+      if (!githubToken) throw new Error('close-pr-evidence-token');
+      const { owner, repo } = scope.source.github_read;
+      const github = require('@rfactory/core/src/sources/github-read.js').createGithubRead({ token: githubToken, fetch });
+      closePulls = { owner, repo, linkedPulls: (number, signal) => github.linkedPulls({ project: { github: { owner, repo } }, signal }, number) };
+    }
     actions = require('./actions.js').createActionManager({ readSource: source, writer, brain, record, redactor, scope, roles, enabled: true, rebind, grants,
-      jiraFor, mayViewJira(item, email) {
+      jiraFor, closePulls, mayViewJira(item, email) {
         try {
           const meetingId = item.meeting_id ?? record.meetingForNote(item.set_id);
           return !!meetingId && !!email && meetings?.get(meetingId)?.projectId === item.project_id && mayUseMeeting(item.project_id, email);
@@ -964,6 +971,7 @@ async function main() {
   const grants = callsEnabled ? require('./grants.js').createGrantManager({ record: callRecord, roles, schedule }) : null;
   const { actions, shares, investigations, notes, record } = await composeWrites({ scope, source, brain, redactor, roles, dir, meetings,
     confluenceToken: extras.confluenceToken, jiraWriteBindings: extras.jiraWriteBindings, jiraTokens: extras.jiraTokens,
+    githubToken: extras.githubToken,
     callsEnabled, record: callRecord, grants, rebind: reads.allowed ? (id) => reads.bind(source, id) : undefined });
   if (meetings) {
     await meetings.recover((recorded, pending) => record?.meetingApproval(recorded, pending) ?? false)

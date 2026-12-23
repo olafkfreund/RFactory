@@ -553,6 +553,36 @@ test('lookups on with writes and shares off: the record is created; off builds n
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('close PR evidence reads GitHub with the lookup token, and will not start without one', async () => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-close-pulls-'));
+  const writeKey = path.join(dir, 'write-key');
+  fs.writeFileSync(writeKey, `cfk_${'A'.repeat(16)}`, { mode: 0o600 });
+  const scope = { name: 'F', writes_enabled: true, close_pr_evidence_enabled: true,
+    source: { kind: 'cfactory', repository_id: 1, mcp_url: 'https://cfactory.example/mcp', write_key_file: writeKey,
+      github_read: { owner: 'olaf', repo: 'demo' } } };
+  const card = { card_key: 'FCT-9', title: 'Card', status: 'backlog', updated_at: '2026-11-17T11:00:00Z',
+    repository_id: 1, stage_runs: {}, issue_ref: 'olaf/demo#4' };
+  const sent = [];
+  const fetch = async (url, init) => {
+    sent.push([url, init.headers.Authorization]);
+    return new Response(JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: {
+      pageInfo: { hasNextPage: false }, nodes: [{ number: 7, state: 'MERGED', repository: { nameWithOwner: 'olaf/demo' } }] } } } } }));
+  };
+  const compose = (githubToken) => composeWrites({ scope, source: { getCard: async () => ({ card, inRepository: true }) },
+    brain: fakeBrain, redactor: makeRedactor([]), roles: rolesFor(ME, ME), dir, githubToken, fetch });
+  try {
+    await assert.rejects(compose(undefined), /close-pr-evidence-token/);
+    const { actions } = await compose('synthetic-read-token');
+    await actions.startCall(1, { projectId: 'project-a' });
+    const close = await actions.submit({ action: 'move_card', args: { card_key: 'FCT-9', status: 'done' } }, ME,
+      { generation: 1, snapshotKeys: new Set(['FCT-9']), evidence: true });
+    assert.equal(close.action.evidence.pull_request, 'olaf/demo#4: #7 merged');
+    assert.deepEqual(sent, [['https://api.github.com/graphql', 'Bearer synthetic-read-token']]);
+    await actions.startCall(2, { projectId: 'project-a' }); // expires the proposal and its timer
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the GitHub binding must be the board repository, or start-up fails', async () => {
   const { composeLookups } = require('../server.js');
   const redactor = makeRedactor([]);

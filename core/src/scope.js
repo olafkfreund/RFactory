@@ -251,6 +251,10 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       (typeof scope.agreed_card_details_enabled !== 'boolean' ||
         (scope.agreed_card_details_enabled === true && scope.agreed_items_enabled !== true))) throw new Error('agreed-card-details-enabled');
   if (Object.hasOwn(scope, 'lookups_enabled') && typeof scope.lookups_enabled !== 'boolean') throw new Error('lookups-enabled');
+  if (Object.hasOwn(scope, 'close_pr_evidence_enabled') &&
+      (typeof scope.close_pr_evidence_enabled !== 'boolean' || (scope.close_pr_evidence_enabled &&
+        !(scope.notes_enabled === true && scope.writes_enabled === true && scope.lookups_enabled === true &&
+          scope.source?.kind === 'cfactory' && Object.hasOwn(scope.source, 'github_read'))))) throw new Error('close-pr-evidence-enabled');
   if (Object.hasOwn(scope, 'test_watch_enabled') && typeof scope.test_watch_enabled !== 'boolean') throw new Error('test-watch-enabled');
   if (scope.test_watch_enabled && (scope.source?.kind !== 'cfactory' || !scope.projects)) throw new Error('test-watch-enabled');
   const budget = scope.lookup_budget_usd;
