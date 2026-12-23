@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2
 intent: intent/2026-12-23-2-standalone-brain-highlights.md
 ---
