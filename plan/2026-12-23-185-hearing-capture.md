@@ -89,9 +89,25 @@ Remove `hearing_capture` from the scope file and redeploy: no event is emitted. 
 
 ## Deviations
 
-None yet.
+- Step 2 test fixture: the plan's "400-character turn" is 414 characters of words (`'the build is fine '.repeat(23)`), and the straddling secret follows 294 characters of words. A single 300+ character letter run is itself flagged by `containsSpokenCredential` (`BASE64_WINDOW`, `core/src/redact.js:33`), which is the correct, conservative behaviour, but it would hide the cut and the ordering under test. No production change.
+- Diff review input: `origin/main` moved during the task (wave 10), so `.review/diff.patch` is `git diff $(git merge-base origin/main HEAD)` of the working tree (branch point 02d403d), not `git diff origin/main`, which would show wave 10's changes reversed.
 
 ## Evidence
+
+- 1 red: `cd core && node --test --test-name-pattern='hearing_capture' test/scope.test.js` → ✖ hearing_capture is an optional boolean on a project entry (Error: invalid-projects); pass 0, fail 1
+- 1: `cd core && node --test --test-name-pattern='hearing_capture' test/scope.test.js` → pass 1, fail 0
+- 2 red: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 1, fail 2 (reports … addressed, redacts and bounds: actual `[]`, no heard event; the switch-off test passes before and after)
+- 2: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 3, fail 0
+- 2 mutation: cutting to 300 before the credential check in `web/call.js` → `--test-name-pattern='redacts and bounds'` pass 0, fail 1; restored code → pass 3, fail 0
+- 3: `cd desktop/verify && node --test --test-name-pattern='callevents' verify.test.js` → pass 11, fail 0
+- 3: `cd desktop/verify && node --test verify.test.js` → tests 91, pass 91, fail 0
+- O1: `cd web && node --test --test-name-pattern='hearing capture' test/call.test.js` → pass 3, fail 0 (reports each turn and addressed; redacts and bounds)
+- O2: `cd web && node --test test/call.test.js` → tests 180, pass 180, fail 0 (includes `hearing capture is off without the project switch, without a project, and in platform mode`)
+- O3: `cd core && node --test --test-name-pattern='hearing_capture' test/scope.test.js` → pass 1, fail 0
+- O4: `cd desktop/verify && node --test --test-name-pattern='callevents' verify.test.js` → pass 11, fail 0
+- final: `cd core && node --test` → tests 749, pass 748, fail 0, skipped 1
+- final: `cd web && node --test` → tests 940, pass 938, fail 0, skipped 2
+- graphify: `graphify update .` → Code graph updated
 
 ## Review triage
 
@@ -99,3 +115,6 @@ None yet.
 - agy-plan r1 F1 the redaction test does not pin "redact before the 300-character cut" unless a secret straddles character 300 => fixed (step 2 test adds a secret starting at character 295)
 - agy-plan r1 F2 the platform-mode off case should have `hearing_capture: true` on the bound project, to prove platform mode alone suppresses `heard` => fixed (step 2 test)
 - agy-plan r1 F3 the test start omits `view`, so the answer path logs `source failed` => fixed (step 2 test passes `view: { snapshot }`)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] the straddling-secret case used `'b'.repeat(295)`, which is flagged as a credential by itself, so a cut-before-redact mutation would still pass => fixed (fixture now uses 294 characters of words; the mutation run fails the test, see Evidence "2 mutation")
+- agy-diff r1 F2 `## Evidence` is empty => fixed (Evidence filled)

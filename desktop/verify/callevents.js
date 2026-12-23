@@ -39,6 +39,9 @@ function filter(event, { full = false, now = new Date() } = {}) {
     const hit = LOG_CLASSES.find(([prefix]) => typeof event.message === 'string' && event.message.startsWith(prefix));
     if (!hit) return null;
     out.class = hit[1];
+  } else if (event.type === 'heard') { // #185: never the text in timings mode
+    if (typeof event.id === 'string') out.id = event.id;
+    if (typeof event.addressed === 'boolean') out.addressed = event.addressed;
   } else if (event.type === 'project') return null;
   return out;
 }
