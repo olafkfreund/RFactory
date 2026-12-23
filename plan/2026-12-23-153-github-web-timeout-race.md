@@ -155,11 +155,22 @@ Revert the commit. Only two test files change, so nothing in production moves.
 
 ## Deviations
 
-None yet.
+- The check `git diff --stat origin/main -- core/src` is no longer empty, because `origin/main` moved to `0c2b79c` (#160) after the branch was cut. The check was run against the merge base `ecd3ea6` and against `HEAD` instead.
+- After the agy diff review the manager added one guard to the stage cases: the wait for the snapshot outcome in `finally` is wrapped in `within(10000, …)` (agy-diff r1 F2).
 
 ## Evidence
 
-None yet.
+- 1 red: `NODE_OPTIONS='--import=data:text/javascript,Atomics.wait(new%20Int32Array(new%20SharedArrayBuffer(4)),0,0,300)' node --test --test-reporter=tap test/github-web.test.js` → `# pass 5`, `# fail 4` on the unchanged files at `adfdac8` (tests 4, 5, 6 and 9)
+- 1: `node --test --test-reporter=tap test/github-web.test.js` → `# pass 9`, `# fail 0`
+- 1: `RF_TEST_CHILD_DELAY_MS=300 node --test --test-reporter=tap test/github-web.test.js` → `# pass 9`, `# fail 0`
+- 1: `RF_TEST_CHILD_DELAY_MS=1000 node --test --test-reporter=tap test/github-web.test.js` → `# pass 9`, `# fail 0`
+- 1: `git diff --stat ecd3ea6 -- core/src` → empty
+- 1: `node --test --test-reporter=tap core/test/*.test.js web/test/*.test.js` → `# tests 1545`, `# pass 1544`, `# fail 0`, `# skipped 1`, once, without added load (load average 21), before the F2 guard was added
+- O1: `RF_TEST_CHILD_DELAY_MS=1000 node --test --test-reporter=tap test/github-web.test.js` → `# pass 9`, `# fail 0` (and the 0 ms and 300 ms runs above)
+- O3: `RF_TEST_CHILD_DELAY_MS=300 node --test --test-reporter=tap test/github-web.test.js` → `# pass 9`, `# fail 0`; the stage cases assert the marker, the exits and `['--version', 'stdio']` at `core/test/github-web.test.js`
+- 1: `node --test --test-reporter=tap core/test/*.test.js web/test/*.test.js` → `# tests 1545`, `# pass 1544`, `# fail 0`, `# skipped 1`, once, without added load (load average 14), after the F2 guard was added
+- O2: `bash o2.sh` (the O2 loop under Tests, with a 2 h timeout on each busy loop) → `green 10/10` on p620 with 128 busy loops; the four timeout tests passed in every run; 1-minute load average per run 72, 125, 137, 144, 149, 152, 154, 157, 161, 183 (runs 1 and 2 are below 128 only because the average was still rising; the loops ran from the start)
+- O2: other failures under that load, all in `core/test/redact.test.js` and none without load: `hostile windows finish within 200 ms` (10 of 10 runs), `review round 4` (9), `review round 2` (7), `review round 5` (4)
 
 ## Review triage
 
@@ -168,3 +179,6 @@ None yet.
 - codex-plan r1 F2 [blocker] The O1 commands did not delay the stdio child, because the SDK does not pass NODE_OPTIONS to it => fixed (plan/2026-12-23-153-github-web-timeout-race.md)
 - codex-plan r1 F3 A failed marker wait left the fake running, and racing assert.rejects did not prove the marker won => fixed (plan/2026-12-23-153-github-web-timeout-race.md)
 - codex-plan r1 F4 The full-suite loop inherited n, threw away the output, and could skip the browser test => fixed (plan/2026-12-23-153-github-web-timeout-race.md)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] The plan's Evidence was empty, so the red, green and O2 runs were unverified in a review without a shell => fixed (plan/2026-12-23-153-github-web-timeout-race.md)
+- agy-diff r1 F2 In the stage cases' finally, the wait for the snapshot outcome had no guard and could hang if no deadline was captured => fixed (core/test/github-web.test.js)
