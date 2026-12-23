@@ -91,7 +91,8 @@ try:
                 not isinstance(allow, list) or not 1 <= len(allow) <= 50:
             raise ValueError('invalid projects')
         for project in allow:
-            if not isinstance(project, dict) or set(project) != {'id'} or not isinstance(project['id'], str) or \
+            if not isinstance(project, dict) or not {'id'} <= set(project) <= {'id', 'jira_read', 'jira_write', 'confluence_notes'} or \
+                    not isinstance(project['id'], str) or \
                     not re.fullmatch(r'repo:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', project['id']) or project['id'] in allowed:
                 raise ValueError('invalid projects')
             allowed.add(project['id'])
@@ -148,10 +149,101 @@ except (OSError, UnicodeError):
 sys.exit(0 if valid else 1)
 PY
 
+# #59: Atlassian bindings. The bytes checked here are staged in $tmp and are the ones published.
+python3 - "$cfg" "$tmp" "${agent_names[@]}" <<'PY' || exit 2
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+
+cfg, tmp = map(pathlib.Path, sys.argv[1:3])
+label = 'projects'
+
+
+# not assert: PYTHONOPTIMIZE would strip the checks
+def need(ok):
+    if not ok:
+        raise ValueError
+
+
+try:
+    scope = json.loads((cfg / 'scope.cluster.json').read_text())
+    allow = []
+    if 'projects' in scope:
+        allow = scope['projects']['allow']
+        need(isinstance(allow, list) and all(isinstance(p, dict) for p in allow))
+    files, values, groups = {}, {}, {}
+    readers, writers = set(), []
+    for project in allow:
+        for kind in ('jira_read', 'jira_write', 'confluence_notes'):
+            if kind not in project:
+                continue
+            label = kind
+            match = re.fullmatch(r'/run/rfactory/keys/atlassian-([a-z0-9-]{1,32})', project[kind]['token_file'])
+            name = match[1]
+            label = f'atlassian-{name}'
+            if name not in files:
+                fd = os.open(cfg / 'atlassian-keys' / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as file:
+                    mode = os.fstat(fd).st_mode
+                    need(stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o600)
+                    files[name] = file.read()
+            text = files[name].decode()
+            need('\ufeff' not in text)  # JS trim() drops it, str.strip() does not
+            if kind == 'jira_read':
+                group = ('read',)
+                secrets = {text.strip()}
+                need(re.fullmatch(r'\S{8,}', text.strip()))
+                email = project[kind].get('email')
+                if isinstance(email, str):
+                    readers.add(email.lower())
+            elif kind == 'jira_write':
+                group = ('write', project['jira_read']['cloud_id'], project[kind]['project'])
+                need(all(isinstance(part, str) for part in group))
+                pair = re.sub(r'\r?\n\Z', '', text)
+                # same shape as core/src/scope.js reads a write credential
+                email, token = re.fullmatch(r'([^\s:@\x00-\x1f\x7f]+@[^\s:@\x00-\x1f\x7f]+):([^\s:\x00-\x1f\x7f]{8,})', pair).groups()
+                secrets = {pair, token}
+                writers.append((email.lower(), group, label))
+            else:
+                group = ('confluence',)
+                token = re.sub(r'\r?\n\Z', '', text)
+                need(re.fullmatch(r'[!-~]{8,}', token) and ':' not in token)
+                secrets = {token}
+            need(groups.setdefault(name, group) == group)
+            values[name] = secrets
+    for email, group, label in writers:
+        need(email not in readers)
+        need(all(other != email or theirs == group for other, theirs, _ in writers))
+    others = [cfg / 'cfactory-read-key', cfg / 'cfactory-write-key'] + [cfg / 'agent-keys' / n for n in sys.argv[3:]]
+    others = {path.read_bytes().decode('utf-8-sig', errors='replace').strip() for path in others}
+    for name, secrets in values.items():
+        label = f'atlassian-{name}'
+        need(not secrets & others)
+        need(all(groups[other] == groups[name] or not secrets & theirs for other, theirs in values.items()))
+    (tmp / 'atlassian.d').mkdir()
+    for name, data in files.items():
+        (tmp / 'atlassian.d' / name).write_bytes(data)
+    (tmp / 'atlassian').write_text(''.join(f'{name}\n' for name in sorted(files)))
+except Exception:
+    # a fixed message: an exception's own text could quote a credential
+    print(f'invalid Atlassian binding or credential: {label}', file=sys.stderr)
+    sys.exit(2)
+PY
+mapfile -t atlassian_names <"$tmp/atlassian"
+atlassian_key_names=()
+atlassian_key_args=()
+for name in "${atlassian_names[@]}"; do
+  atlassian_key_names+=("atlassian-$name")
+  atlassian_key_args+=("--from-file=atlassian-$name=$tmp/atlassian.d/$name")
+done
+
 names=(rfactory-config rfactory-keys rfactory-stt-path oauth2-proxy-rfactory rfactory-runner-client)
 keys=(
   'scope.json allowed-emails approvers admins'
-  "cfactory-read-key cfactory-write-key${agent_key_names[*]:+ ${agent_key_names[*]}}"
+  "cfactory-read-key cfactory-write-key${agent_key_names[*]:+ ${agent_key_names[*]}}${atlassian_key_names[*]:+ ${atlassian_key_names[*]}}"
   'path'
   'client-secret cookie-secret'
   'client.crt client.key ca.crt'
@@ -187,7 +279,8 @@ write_secret rfactory-config \
 write_secret rfactory-keys \
   "--from-file=cfactory-read-key=$cfg/cfactory-read-key" \
   "--from-file=cfactory-write-key=$cfg/cfactory-write-key" \
-  "${agent_key_args[@]}"
+  "${agent_key_args[@]}" \
+  "${atlassian_key_args[@]}"
 write_secret rfactory-stt-path "--from-file=path=$cfg/stt-path"
 write_secret oauth2-proxy-rfactory \
   "--from-file=client-secret=$cfg/keycloak-client-secret" \

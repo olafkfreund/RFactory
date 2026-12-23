@@ -250,6 +250,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - To change membership, edit `roles.env` and run the bootstrap script. The deployment restarts.
 - Edit the deployment's scope in `scope.cluster.json` in the same configuration directory.
+- Atlassian bindings read `atlassian-keys/<name>` (mode `0600`, one file per account and role) from that directory, and name it as `/run/rfactory/keys/atlassian-<name>` in the scope. Dormant bindings need their file too. The cluster's `stage-keys` step must copy `atlassian-*` before the first binding. See the [operator guide](docs/operator-guide.md#cluster-deployment).
 - To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). It also probes the Keycloak JWKS endpoint used by CLI decision verification. Set `RFACTORY_JWKS_URL` to override the default URL. Use `--baseline` before a policy change.
 - To re-seed the shared Claude login, follow `docs/secrets-management.md` in the `factory-gitops` repository, then restart RFactory.
 - `deploy/pod.sh` is for development only. The old local pod's images and its `rfactory-actions` volume were gone by the 2026-12-12 cleanup day (#37), so no proof build was run. To start the local pod again, rebuild its images first, and expect an empty records volume. The local pod has not been started since the cleanup.
