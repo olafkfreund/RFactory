@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 190
 intent: intent/2026-12-23-190-captions-capture.md
 ---
