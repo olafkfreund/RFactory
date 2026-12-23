@@ -127,6 +127,8 @@ None yet.
 - 2: `node --test desktop/runner/*.test.js` → pass 138, fail 0 (step words per stage; guard reason holding a synthetic secret absent; `: 422` gives status=422)
 - 2 red: `node --test desktop/runner/k8s-lifecycle.test.js` against the pre-change lifecycle.js → the new log test fails
 - O3: `node --test desktop/runner/k8s-lifecycle.test.js` → 'a boot failure logs its step and HTTP status, never the error text' passes
+- 1: `node --test bot/test/*.test.js` → tests 102, pass 97, fail 0 (main: 99/94/0, same skips)
+- 2: `RFACTORY_REQUIRE_BROWSER=1 node --test core/test/*.test.js web/test/*.test.js` (verify worktree) → tests 1658, pass 1657, fail 0, skipped 1
 - O1: `node --test bot/test/run.test.js` → 'a short request nothing joins goes out alone after 2 s' passes
 - O2: `node --test bot/test/run.test.js` → click, echo-cut and all existing real-gate tests pass; removing the echo-cut clearing makes 2 tests fail
 
