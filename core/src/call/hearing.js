@@ -37,7 +37,7 @@ function cardTarget(text) {
 const NOTE = new RegExp(`${ASK}(?:(?:take|make|add)\\s+a\\s+note(?![-\\w])(?:\\s*[:,]|\\s+(?:that|to|of|about)\\b|\\s*$)|note(?![-\\w])|decision(?:\\s*[:,]|\\s+(?:is|was)\\b)|we(?:\\s+have|['’]ve)?\\s+decided\\b|action(?:\\s+item)?\\s+for\\s+\\w|blocker(?:\\s*[:,]|\\s+(?:is|on)\\b))`, 'i');
 // the headline request is the whole utterance
 const NOTES = new RegExp(`${ASK}(?:what\\s+did\\s+you\\s+note(?:\\s+down)?|read\\s+(?:me\\s+)?(?:back\\s+)?the\\s+notes|what\\s+are\\s+the\\s+notes)(?:\\s+(?:please|so far))?\\s*[?.!]*$`, 'i');
-const ASK_PROVIDER = /^(?:please\s+)?ask\s+(open\s*ai|claude)\b[\s,:-]*(.*)$/i;
+const ASK_PROVIDER = /^(?:please\s+)?ask\s+(open\s*ai|claude|gemini|geminy|jemini|gem\s+in\s+i)\b[\s,:-]*(.*)$/i;
 const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)?second opinion\b(?:\s+(?:on|about))?[\s,:?-]*(.*)$/i;
 
 // keep old caption labels for rollback; the bot's own speech never wakes it (#62)
@@ -119,7 +119,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             if (move) slot.moved = true;
             const ask = ASK_PROVIDER.exec(addressed);
             const second = SECOND_OPINION.exec(addressed);
-            const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : 'openai', text: ask[2] }
+            const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : /^open/i.test(ask[1]) ? 'openai' : 'google', text: ask[2] }
               : second ? { secondOpinion: true, text: second[1] } : null;
             onAddressed({
               kind, ...(watch ? { key: `FCT-${watch[1]}`, origin } : {}),
