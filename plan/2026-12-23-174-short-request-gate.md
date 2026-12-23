@@ -34,20 +34,24 @@ dependencies: []
 
 - **O1.** In audio listening, a short spoken request such as "Hey Factory, goodbye" becomes one STT segment.
 - **O2.** A short noise (a 200–300 ms click or tone) is still dropped, and the existing segmentation behaviour (joins, echo cut) is unchanged.
-- **O3.** A boot failure logs its error message in the runner's destroy line.
+- **O3.** A boot failure logs the boot step it failed in (and an HTTP status), never untrusted error text.
 - **O4.** A live audio standup's leave turn is heard and ends the call by voice.
 
 ## Design
 
-- **Speech ratio without padding.** `bot/run.js` wraps the library gate in a subclass, `CoreGate`:
-  - `push` records how many pre-roll frames the segment opened with (`_frames.length - 1` right after it opens).
-  - `_acceptable()` returns true when the library rule passes. Otherwise it judges the core: the frames minus the lead-in and minus at most 300 ms (15 frames) of trailing silence. The core passes when it is at least 600 ms and its speech ratio is at least `MIN_SPEECH_RATIO`.
-  - The library is untouched. `d.SpeechGate` stays injectable, so the tests can still pass a fake.
-  - Prototype result:
-    - `leave` and `p2-leave` now give segments of 1700 ms and 1760 ms;
-    - `followup` and `note` are unchanged;
-    - a 200 ms click is still dropped.
-- **The boot error is logged.** `start` passes `error.message` to `destroy(id, 'boot-failed', message)`, and destroy appends ` error=<message>` to its one line. The messages are Kubernetes status texts and step names, with no secrets: the k8s client builds them from the HTTP status and the path.
+- **A held short request.** The library rule decides what goes out immediately, and that includes partials, which stay unchanged. A rejected segment can still be sent later:
+  - `bot/run.js` wraps the library gate in a subclass, `CoreGate`. It overrides only `_close`. Before the library closes a segment that fails its rule, it records `lastCore`: true when the core passes. The core is the frames minus the pre-roll it opened with and minus at most 15 frames (300 ms) of trailing silence. It passes when it is at least 600 ms long with a speech ratio of at least `MIN_SPEECH_RATIO`.
+  - `pushAudio` stores that flag on `state.short` when a segment closes without a final. That is the existing short-join record (`bot/run.js:136`).
+  - If speech follows within 2 s, the existing join takes the short prefix as today, so "Hey Factory … <pause> … question" stays one segment (`run.test.js:1062`).
+  - If no speech follows within 2 s, the short record expires (`bot/run.js:126`). When its core passes, the bot sends the short stretch, taken from the 4 s chunk buffer, as its own segment.
+  - The echo cut still clears it (`bot/run.js:175`), so nothing from around the bot's own speech is sent.
+  - The send loop moves into one `sendSegment` helper, used by both paths.
+  - The library is untouched. `d.SpeechGate` stays injectable.
+- **What the earlier draft got wrong.** Codex's plan review (r1, F1) replayed `wake-pause-question.wav`. A plain core rule in `_acceptable` sends the wake word on its own and breaks the join. It also changes partials (F3).
+- **The boot error is logged without untrusted text.** The guard's readiness reason can carry an exception message (`desktop/guard/guard.js:257`), so the runner logs no error text at all:
+  - `boot` keeps `vm.bootStep`, a fixed word set as each phase starts: `create`, `pod`, `policy`, `guard`, `paused` and `unpause`.
+  - `start` passes `{ step, status }` to destroy. `status` is a 3-digit HTTP code only when the message ends in one (`/: (\d{3})$/`).
+  - The line reads `runner: destroy <id> reason=boot-failed step=<word>[ status=<nnn>]`.
 - **Rejected:**
   - Lowering `MIN_SPEECH_RATIO` globally. It would admit more noise everywhere.
   - Patching `node_modules`. It would be lost on the next npm install.
@@ -65,24 +69,37 @@ dependencies: []
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 a short request becomes one segment | `node --test bot/test/run.test.js` (the goodbye fixture through the real gate) | pre-merge |
-| O2 noise still dropped; segmentation unchanged | `node --test bot/test/run.test.js` (click case plus the existing real-gate tests) | pre-merge |
-| O3 boot failure logs its reason | `node --test desktop/runner/k8s-lifecycle.test.js` | pre-merge |
+| O2 noise still dropped; segmentation unchanged | `node --test bot/test/run.test.js` (200 ms and 300 ms clicks, wake-pause-question still one segment, plus the existing real-gate tests) | pre-merge |
+| O3 boot failure logs its step and status, never error text | `node --test desktop/runner/k8s-lifecycle.test.js` (a synthetic secret in the guard reason is absent from the log) | pre-merge |
 | O4 live audio standup leave turn heard | `VERIFY_LISTEN=audio xvfb-run -a desktop/verify/standup.sh 6` | post-merge |
 
 ## Steps
 
-1. bot/run.js around line 12 (the `SpeechGate` require) and line 34 (`d.SpeechGate`): add `CoreGate` and use it as the default. Then bot/test/run.test.js near line 1034 (`realGate`): the real-gate helper uses the bot's default gate. Add the tests:
-   - `hey-factory-goodbye.wav` (copied from the standup's synthetic TTS cache) gives one segment;
-   - a 200 ms click gives none;
-   - every existing real-gate test still passes.
+1. bot/run.js:
+   - line 12 (the require) and line 34 (`d.SpeechGate`): add `CoreGate` (it overrides only `_close`) and make it the default;
+   - lines 76-96: move the send loop into `sendSegment`;
+   - lines 126 and 136: record `core` on `state.short`, and send the held stretch on expiry when `core` is true.
+
+   bot/test/run.test.js near line 1034: the real-gate helper uses the bot's default gate. Add the tests:
+   - `hey-factory-goodbye.wav` (copied from the standup's synthetic TTS cache) gives one segment, followed by 3 s of silence;
+   - 200 ms and 300 ms clicks give none;
+   - `wake-pause-question.wav` is still one segment;
+   - an echo cut within 2 s drops the held stretch.
 
    Verify with `node --test bot/test/run.test.js`.
    Deps: none
-   Traps: `_close` calls `_acceptable()` before it resets `_silentRun`, so the trailing silence is still counted there. Keep the `short`-join logic as it is (`bot/run.js:76-90`). Export `CoreGate` from run.js only if the test needs it.
+   Traps:
+   - `_close` resets `_frames`, `_speechFrames` and `_silentRun`, so compute `lastCore` before `super._close()`.
+   - Expiry is checked only as frames arrive. Also send a held stretch on `detached`, before the gate is deleted.
+   - Do not send it when `closing`.
    Skills: none
-2. desktop/runner/lifecycle.js lines 32-38 and 355-358: destroy takes an optional message and logs ` error=<message>` (at most 200 characters, newlines replaced). Extend desktop/runner/k8s-lifecycle.test.js line 117 to check the log line. Verify with `node --test desktop/runner/k8s-lifecycle.test.js`.
+2. desktop/runner/lifecycle.js:
+   - lines 284-341 (`boot`): set `vm.bootStep` at each phase;
+   - lines 32-38 and 355-358: destroy takes optional `{ step, status }` and logs them.
+
+   Extend desktop/runner/k8s-lifecycle.test.js line 117: each stage's step appears in the log, and a guard reason holding a synthetic secret does not. Verify with `node --test desktop/runner/k8s-lifecycle.test.js`.
    Deps: none
-   Traps: the timing stage name stays `boot-failed`.
+   Traps: the timing stage name stays `boot-failed`. Never log `error.message`.
    Skills: none
 
 ## Post-merge
@@ -106,3 +123,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 3 findings
+- codex-plan r1 F1 [blocker] a core rule in _acceptable sends the short wake word alone and breaks the wake-pause join (replayed wake-pause-question.wav) => fixed (plan revised: held short stretch sent only on expiry)
+- codex-plan r1 F2 [blocker] the guard reason can carry an exception message into the runner log => fixed (plan revised: log a fixed step word and an HTTP code only)
+- codex-plan r1 F3 the core rule would also change partials => fixed (plan revised: CoreGate overrides only _close)
