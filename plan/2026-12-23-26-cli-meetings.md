@@ -124,9 +124,18 @@ Revert the merge commit. Nothing is deployed and no data changes.
 
 ## Deviations
 
-None yet.
+- Step 2: the full-suite check does not reach "0 failed" in this worktree. It has no `node_modules`, and with the `NODE_PATH` from the traps 25 tests fail (among them the `rfactory-standup` CLI tests, MCP child timeouts and the browser tests). The same 25 fail, by name, with step 1's files put back to `origin/main`, so the change adds no failure. The lead or CI runs the full suite in a checkout with `node_modules`.
+- Review: agy got the reviewer contract as `.review/reviewer-contract.md` to read first, not pasted into the prompt (agy takes its inputs from `.review/`). The patch was made from the working tree, because nothing is committed.
 
 ## Evidence
+
+- 1: `NODE_PATH=/mnt/code/Source-home/GitHub/RFactory/web/node_modules:/mnt/code/Source-home/GitHub/RFactory/core/node_modules node --test core/test/rfactory-meetings.test.js core/test/rfactory.test.js` → tests 22, pass 22, fail 0 (8 new, 14 existing; run by the manager after Codex's run 399cc11b)
+- 1: `NODE_PATH=/mnt/code/Source-home/GitHub/RFactory/web/node_modules:/mnt/code/Source-home/GitHub/RFactory/core/node_modules node --test core/test/rfactory-meetings.test.js` with the client case returning the unfiltered list → pass 6, fail 2 (the allowlist and the list tests catch it; the change was restored)
+- 2: `NODE_PATH=/mnt/code/Source-home/GitHub/RFactory/web/node_modules:/mnt/code/Source-home/GitHub/RFactory/core/node_modules node --test core/test/*.test.js web/test/*.test.js` → tests 1411, pass 1385, fail 25; with step 1's files at origin/main: tests 1403, pass 1377, fail 25, the same failing names (see Deviations)
+- 2: `graphify update .` → Code graph updated.
+- O1: `NODE_PATH=/mnt/code/Source-home/GitHub/RFactory/web/node_modules:/mnt/code/Source-home/GitHub/RFactory/core/node_modules node --test core/test/rfactory-meetings.test.js` → pass 8, fail 0 (id and slug, order, `ended_at: null`, newest 20 of 21, empty list, text and `--json`)
+- O2: `NODE_PATH=/mnt/code/Source-home/GitHub/RFactory/web/node_modules:/mnt/code/Source-home/GitHub/RFactory/core/node_modules node --test core/test/rfactory-meetings.test.js` → pass 8, fail 0 (allowlist, token, control characters, 401/403 exit 3, 404 exit 4 with `meeting-unavailable`)
+- O3: `git diff --stat origin/main -- web deploy bot` → no output; the test asserts every request of each run is a `GET` and `/api/meetings` is requested once
 
 ## Review triage
 
@@ -135,3 +144,5 @@ None yet.
 - codex r1 F2 [blocker] O2 promised more than its check proves: JSON escapes control characters, not strips them; "no output" on 404 contradicted the stderr reason; the token must sit in an allowlisted field => fixed (plan/2026-12-23-26-cli-meetings.md: O2, its Done-when row and case 6 reworded)
 - codex r1 F3 O1 and O3 need stronger checks: seed 21 records for the cap of 20; assert the whole request sequence, not only `/api/meetings` => fixed (plan/2026-12-23-26-cli-meetings.md: O3, Done-when rows, cases 2 and 3)
 - codex r1 F4 the PR #107 overlap description was partly wrong (usage lines go before `join`; the client change is the `run()` signature and decision cases, not the `leave` branch; both regenerate `graphify-out`) => fixed (plan/2026-12-23-26-cli-meetings.md: overlap paragraph)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 `## Evidence` was empty when the diff was reviewed (verdict READY; low) => fixed (plan/2026-12-23-26-cli-meetings.md)
