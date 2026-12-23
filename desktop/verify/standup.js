@@ -210,7 +210,9 @@ function reportRun(events, runLog, mode, waits) {
         check(ok && stop?.idle === true && !stop.fallback, 'leave',
           stop?.fallback ? 'fallback stop required' : ok ? 'idle not confirmed' : reason);
       } else if (turn.kind === 'note') {
-        check(ok, 'note', reason);
+        const hidden = !ok && reason === 'no new action item' && !window.some(event => event.type === 'notes') &&
+          runLog.findLast(record => record.rec === 'meetings')?.access === false;
+        check(ok, 'note', hidden ? `${reason}; the observer has no meeting access, so a meeting's notes may be hidden from it` : reason);
         if (!note) report('SKIP', 'note-owner');
         else if (/\bdev\b/i.test(note.owner ?? '')) report('PASS', 'note-owner');
         else report('NOT CHECKED', 'note-owner', 'owner did not contain Dev');
@@ -238,6 +240,15 @@ function reportRun(events, runLog, mode, waits) {
   ]) report('NOT CHECKED', name, why);
   if (mode === 'audio') report('NOT CHECKED', 'speaker', 'audio has no speaker attribution');
   return lines;
+}
+
+// #169: the observer's meeting list; a refusal means a meeting's notes may be hidden from it (web/server.js notes filter)
+function meetingAccess(status, body) {
+  let reply;
+  try { reply = JSON.parse(body); } catch { return 'unknown'; }
+  if (status === '200' && Array.isArray(reply?.meetings)) return true;
+  if (status === '404' && reply?.error === 'meeting-unavailable') return false;
+  return 'unknown';
 }
 
 function main([command, ...args]) {
@@ -272,6 +283,8 @@ function main([command, ...args]) {
       askedAt, now: Date.now(), notesBefore: notesAt(events, cursor),
     }, waits);
     console.log(state.state === 'done' ? `done ${state.pause}` : state.reason ? `failed ${state.reason}` : state.state);
+  } else if (command === 'access' && args.length === 2) {
+    console.log(meetingAccess(...args));
   } else if (command === 'judge' && args.length === 3) {
     const [file, log, mode] = args;
     const report = reportRun(read(file), read(log), mode, waits);
@@ -284,9 +297,9 @@ function main([command, ...args]) {
 if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch {
-    console.error('usage: standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | judge <events file> <run log> <mode>');
+    console.error('usage: standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | judge <events file> <run log> <mode> | access <http status> <body>');
     process.exitCode = 2;
   }
 }
 
-module.exports = { participants, turns, manifest, speechPause, turnState, judge };
+module.exports = { participants, turns, manifest, speechPause, turnState, judge, meetingAccess };

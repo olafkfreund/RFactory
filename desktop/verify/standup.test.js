@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHearing } = require('../../core/src/call/hearing.js');
-const { participants, turns, manifest, speechPause, turnState, judge } = require('./standup.js');
+const { participants, turns, manifest, speechPause, turnState, judge, meetingAccess } = require('./standup.js');
 
 for (const mode of ['platform', 'audio']) {
   test(`participant lists and manifest in ${mode}`, () => {
@@ -68,11 +68,12 @@ const stopping = { type: 'log', message: 'stopping: asked' };
 const questionName = 'p1-ask';
 
 function fixture({ mode = 'platform', changes = {}, before = [], tail = [], stop = {}, early = false,
-  noLimits = false, noDiscard = false, missing = [], only } = {}) {
+  noLimits = false, noDiscard = false, missing = [], only, access } = {}) {
   const script = turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id))
     .filter(turn => !only || only.includes(turn.id));
   const events = before.map(event => ({ ...event, received_at: stamp(0) }));
   const log = participants().map(guest => ({ rec: 'guest', id: guest.id, joined: !missing.includes(guest.id) }));
+  if (access !== undefined) log.push({ rec: 'meetings', access });
   const state = {};
   for (const [index, turn] of script.entries()) {
     const start = (index + 1) * 200;
@@ -265,6 +266,43 @@ test('a failed warm-up followed by leave cannot pass without a scored turn', () 
 test('missing limits leaves spend unavailable', () => {
   const { report } = fixture({ noLimits: true });
   includes(report, 'standup-spend unavailable');
+});
+
+// #169: the observer's meeting access only adds a hint; the verdict stays FAIL
+test('meeting access classifies the meeting list reply', () => {
+  for (const [status, body, expected] of [
+    ['200', '{"meetings":[],"active_href":null}', true], ['200', '{"meetings":{}}', 'unknown'], ['200', '{}', 'unknown'],
+    ['404', '{"error":"meeting-unavailable"}', false], ['404', '{"error":"not-found"}', 'unknown'],
+    ['500', '{"error":"meeting-unavailable"}', 'unknown'], ['', '', 'unknown'], ['000', '', 'unknown'],
+    ['404', 'not json', 'unknown'], ['200', 'null', 'unknown'],
+  ]) assert.equal(meetingAccess(status, body), expected, `${status} ${body}`);
+});
+
+const hint = "FAIL standup-note: no new action item; the observer has no meeting access, so a meeting's notes may be hidden from it";
+test('a refused meeting list with no notes event adds the access hint and still fails', () => {
+  const { report } = fixture({ access: false, noDiscard: true, changes: { note: ([q]) => [q] } });
+  includes(report, hint);
+  includes(report, 'SKIP standup-note-owner');
+  includes(report, 'PASS standup-leave');
+});
+
+test('a visible nonmatching note, a confirmed or unknown access, or an old run log fails without the hint', () => {
+  const cases = [
+    { access: false, changes: { note: ([q]) => [q, notes({ ...action, text: 'Fix the pager.' })] } },
+    { access: true, noDiscard: true, changes: { note: ([q]) => [q] } },
+    { access: 'unknown', noDiscard: true, changes: { note: ([q]) => [q] } },
+    { noDiscard: true, changes: { note: ([q]) => [q] } },
+  ];
+  for (const options of cases) {
+    const { report } = fixture(options);
+    includes(report, 'FAIL standup-note: no new action item');
+    assert.ok(!report.includes('meeting access'), JSON.stringify(options));
+  }
+});
+
+test('a refused meeting list does not change a passing note', () => {
+  const { report } = fixture({ access: false });
+  includes(report, 'PASS standup-note');
 });
 
 test('no notes skips discard', () => {

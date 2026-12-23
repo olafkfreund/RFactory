@@ -126,6 +126,7 @@ Report once per mode (`platform`, `audio`), or write `not run`.
 
 - Nothing else may use the test project's call slot: the script refuses to start while a call runs, and stops only the call it started.
 - A display (`xvfb-run -a`), Google Chrome, docker, and installed `bot/node_modules`.
+- On a project with meeting workspaces, the account behind `VERIFY_APPROVER_COOKIE` must be a meeting member (`meeting_workspaces.members` in the scope). The server hides a meeting's notes from anyone else, so the note check cannot see the note. The script asks for the project's meetings before the call. If it was refused and no notes event arrived, the note FAIL says the observer has no meeting access (#169).
 - The environment of the readiness check (`VERIFY_SERVER_URL`, `VERIFY_APPROVER_COOKIE`, `VERIFY_PROJECT_ID`, `VERIFY_MEET_LINK`, `CHROME_PATH`), plus:
 
 | Variable | Meaning |
