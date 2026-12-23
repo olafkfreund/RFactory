@@ -133,9 +133,30 @@ Each is answered by its recommendation (owner pre-approval, 2026-12-23).
 
 ## Deviations
 
-None yet.
+- Step 1 has two extra tests the lead asked for at approval, pinning behaviour that plan review r3 accepted: `agent investigation proposal may still become pending after a spoken proposal that claimed the slot was rejected`, and `agent investigation proposal lets a second agent use the second allowance while the first append is in flight` (with the variant where the first stays pending and the second gets a record-only `expired` row).
+- Step 1 refuses a whitespace-only `request` before any read (agy diff r1 F1). The plan's text rule said 1 to 2000 characters; the validator already refused blank text, but only after the context reads.
+- Red runs used a copy of the pre-step sources with the new test files, since nothing is committed between steps.
 
 ## Evidence
+
+- 1 red: `node --test --test-name-pattern='agent investigation proposal' web/test/investigations.test.js` → 19 tests, 0 pass, 19 fail on the approved-plan commit's sources (no `requestAgent`)
+- 1 red: `node --test --test-name-pattern=unsafe.or.redaction-changing web/test/investigations.test.js` → 0 pass, 1 fail with the blank-request case before the review fix
+- 1: `node --test --test-name-pattern='agent investigation proposal' web/test/investigations.test.js` → 19 pass, 0 fail
+- 1: `node --test core/test/*.test.js` → 657 pass, 0 fail
+- 2 red: `node --test --test-name-pattern='MCP investigation proposal' web/test/agents.test.js web/test/agent-tools.test.js` → 8 tests, 0 pass, 8 fail with step 1 in place and the unchanged `web/agent-tools.js`
+- 2: `node --test web/test/agent-tools.test.js web/test/agents.test.js core/test/agent-endpoint.test.js web/test/server.test.js` → 159 pass, 0 fail
+- 3 red: `node --test --test-name-pattern='investigation panel' web/test/app.test.js` → 3 tests, 1 pass, 2 fail with the unchanged `web/public/app.js`
+- 3: `node --test --test-name-pattern='investigation panel' web/test/app.test.js` → 3 pass, 0 fail
+- O1: web/test/agents.test.js
+- O2: web/test/agent-tools.test.js
+- O3: web/test/app.test.js
+- O4: web/test/investigations.test.js
+- O5: web/test/investigations.test.js
+- Full, before the review fix: `node --test core/test/*.test.js web/test/*.test.js` → 1435 tests, 1432 pass, 0 fail, 3 skipped
+- Full, after the review fix (two runs): 1431 pass, 1 fail, 3 skipped. The failure is `version probe timeout leaves no child; next snapshot succeeds` in `core/test/github-web.test.js`, a file this change does not touch; alone it gives 9 pass, 0 fail, and it also failed on the unchanged sources under load.
+- Coder reports (not rerun by the manager): each guard test red with the basic path working and only that guard missing (step 1: 42 runs; step 2: four guards).
+- Who: codex implemented steps 1, 2 and 3; the manager applied the one-line review fix; agy reviewed the diff.
+- Not checked: a live MCP client against a deployed endpoint, a real browser, and CFactory's runner confinement.
 
 ## Review triage
 
@@ -157,3 +178,5 @@ None yet.
 - codex-plan r3 F1 [blocker] Without a reservation, an agent proposal can still become pending after a spoken request claimed the slot and was then rejected or stopped => rejected: the plan now drops the rule that an agent must lose once a spoken request claimed; the slot is free again, the spoken request was not blocked (O5) and the proposal is within the limit of two
 - codex-plan r3 F2 [blocker] Without a reservation, a second agent can use an allowance while the first append is in flight, and may be promoted if the first is rejected meanwhile => rejected: both stay within the limit of two per call and each promotion is a fresh check of an empty slot; the spec no longer says the first append owns the slot
 - codex-plan r3 F3 [blocker] Detached failure and terminal publication were ambiguous; `note()` and `expire()` publish => fixed (step 1 promotion rule: a rejected append answers 500 with no further row, an unpromoted entry gets one record-only `expired` row and is never published)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 A whitespace-only `request` passes the pre-read text check and reaches the CFactory reads before the validator refuses it => fixed (web/investigations.js)

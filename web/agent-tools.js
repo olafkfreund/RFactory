@@ -15,6 +15,7 @@ const investigation = { id: scalar, kind: scalar, repo: scalar, sha: scalar, req
 const lookup = { kind: scalar, question_id: scalar, project_id: scalar, repository_ids: strings, provider: scalar, model: scalar, reads: [{ tool: scalar, ok: scalar }], failed: scalar, rounds: scalar, cost: scalar, outcome: scalar, at: scalar };
 const schemas = {
   propose_action: { id: scalar, state: scalar },
+  propose_investigation: { id: scalar, state: scalar },
   grant_status: { grant: { scope: scalar, expires_at: scalar } },
   whoami: { name: scalar, scope: scalar, projects: strings },
   status: { state: scalar, project: { id: scalar, name: scalar }, commit: scalar },
@@ -53,6 +54,7 @@ function pick(value, fields) {
 function createAgentTools({ reads, source, redactor, call, readGrant, slot, actions, shares, investigations, record, commit, clock = Date }) {
   const names = readGrant ? [...baseNames, 'grant_status'] : baseNames;
   const canPropose = agent => !!(call && actions?.submitAgent && agent?.scope === 'write');
+  const canInvestigate = agent => !!(call && investigations?.requestAgent && agent?.scope === 'write');
   const list = agent => {
     const tools = names.map((name, i) => ({ name, description: `${descriptions[i]} ${NOTE}`, inputSchema: {
       type: 'object', properties: name === 'review' ? { project: { type: 'string' }, card_key: { type: 'string' } }
@@ -64,15 +66,21 @@ function createAgentTools({ reads, source, redactor, call, readGrant, slot, acti
       type: 'object', properties: { action: { type: 'string' }, args: { type: 'object' } },
       required: ['action', 'args'], additionalProperties: false,
     } });
+    if (canInvestigate(agent)) tools.push({ name: 'propose_investigation', description: 'Propose a repository investigation for human approval.', inputSchema: {
+      type: 'object', properties: { request: { type: 'string' }, repository: { type: 'string' } },
+      required: ['request'], additionalProperties: false,
+    } });
     return tools;
   };
 
   async function invoke(agent, name, args) {
-    const tool = names.includes(name) || (name === 'propose_action' && canPropose(agent)) ? name : 'unknown';
+    const proposeAction = name === 'propose_action' && canPropose(agent);
+    const proposeInvestigation = name === 'propose_investigation' && canInvestigate(agent);
+    const tool = names.includes(name) || proposeAction || proposeInvestigation ? name : 'unknown';
     let project = '-';
     const fail = (error) => ({ tool, project, error });
     if (tool === 'unknown' || !plain(args)) return fail('bad-request');
-    const permitted = name === 'propose_action' ? ['action', 'args'] : name === 'review' ? ['project', 'card_key'] : name === 'record' ? ['project', 'day', 'after']
+    const permitted = proposeInvestigation ? ['request', 'repository'] : proposeAction ? ['action', 'args'] : name === 'review' ? ['project', 'card_key'] : name === 'record' ? ['project', 'day', 'after']
       : ['standup', 'approvals'].includes(name) ? ['project'] : [];
     if (Object.keys(args).some((key) => !permitted.includes(key))) return fail('bad-request');
     const takesProject = permitted.includes('project');
@@ -92,14 +100,18 @@ function createAgentTools({ reads, source, redactor, call, readGrant, slot, acti
     }
     try {
       let answer;
-      if (name === 'propose_action') {
-        if (typeof args.action !== 'string' || !plain(args.args)) return fail('bad-request');
+      if (proposeAction || proposeInvestigation) {
+        if (proposeInvestigation && (typeof args.request !== 'string' || (Object.hasOwn(args, 'repository') && typeof args.repository !== 'string'))) return fail('bad-request');
+        if (proposeAction && (typeof args.action !== 'string' || !plain(args.args))) return fail('bad-request');
         const id = !slot.starting && call.running && call.project?.id;
         if (!id || !agent.projects.includes(id) || !reads.allowed?.has(id)) return fail('action-unavailable');
         project = id;
-        const response = await actions.submitAgent(agent.name, id, call.generation, args, binding => reads.viewOf(source, binding));
+        const viewOf = binding => reads.viewOf(source, binding);
+        const response = proposeInvestigation
+          ? await investigations.requestAgent(agent.name, id, call.generation, args, viewOf)
+          : await actions.submitAgent(agent.name, id, call.generation, args, viewOf);
         if (response.status !== 202) return fail(({ 400: 'bad-request', 403: 'action-refused', 409: 'action-unavailable' })[response.status] || 'source-error');
-        answer = { id: response.action.id, state: 'pending' };
+        answer = { id: (proposeInvestigation ? response.investigation : response.action).id, state: 'pending' };
       } else if (name === 'whoami') answer = { name: agent.name, scope: agent.scope, projects: agent.projects };
       else if (name === 'status') {
         answer = { state: 'idle', commit };

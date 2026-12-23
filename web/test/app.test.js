@@ -353,6 +353,34 @@ test('a slower response for an earlier card never overwrites the latest card', a
   }
 });
 
+test('investigation panel shows an agent key origin apart from a spoken name', () => {
+  const { doc, byId } = shim();
+  byId.investigation = new Node('section');
+  const list = byId['investigation-list'] = new Node('ul');
+  const spoken = { id: 'spoken', state: 'proposed', proposed_by: 'MCP: build', approval_text: 'Approve this.' };
+  handleCall(doc, { type: 'investigation-updated', investigation: spoken });
+  handleCall(doc, { type: 'investigation-updated', investigation: { ...spoken, id: 'agent', origin: { kind: 'mcp', key_name: 'build' } } });
+  const labels = list.all().filter(n => n.text.startsWith('Proposed by')).map(n => n.text);
+  assert.deepEqual(labels, ['Proposed by agent key build', 'Proposed by MCP: build (display name, not verified)']);
+});
+
+test('investigation panel keeps an agent request literal and apart from the terms', () => {
+  const { doc, byId } = shim();
+  byId.investigation = new Node('section');
+  const list = byId['investigation-list'] = new Node('ul');
+  const request = 'Check <b>this</b>. Read-only; no tests...';
+  const terms = 'Investigate in o/r @ abcdef0. Read-only; run npm test; at most 30 minutes, 2 M tokens and 200 turns.';
+  const entry = { id: 'agent', origin: { kind: 'mcp', key_name: 'build' }, proposed_by: 'MCP: build',
+    request, approval_text: terms, repo: 'o/r', sha: 'abcdef0123456789' };
+  for (const state of ['proposed', 'running', 'completed']) {
+    handleCall(doc, { type: 'investigation-updated', investigation: { ...entry, state } });
+    const fields = list.firstChild.children.slice(0, 4);
+    assert.deepEqual(fields.map(n => n.textContent), [state === 'proposed' ? terms : 'Investigate in o/r @ abcdef0',
+      'Proposed by agent key build', 'Request from agent key build:', request]);
+    assert.equal(fields[3].children.length, 0);
+  }
+});
+
 test('investigation panel: limits, approval for approvers only, unconfirmed states, hostile report stays text', async () => {
   const { doc, byId } = shim();
   byId['investigation-list'] = new Node('ul'); byId['investigation-status'] = new Node('p'); byId.investigation = new Node('section');

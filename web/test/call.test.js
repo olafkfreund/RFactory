@@ -2204,12 +2204,20 @@ test('writes: every project proposes actions, shares, investigations and desktop
       assert.deepEqual([actions, shares, investigations, desktop].map((m) => m.requests.length), [1, 1, 1, 1]);
       assert.deepEqual(actions.started, [[1, { ...options, grantCtx: actions.started[0][1].grantCtx }]]);
       assert.equal(actions.started[0][1].grantCtx.projectId, options.binding.projectId);
-      assert.deepEqual(investigations.started, [[1, options]]);
+      const [[generation, target]] = investigations.started;
+      assert.equal(generation, 1);
+      assert.equal(target.binding, options.binding);
+      assert.equal(target.view, options.view);
+      f.children.at(-1).output({ type: 'state', state: 'in-call' });
+      assert.equal(target.isLive(), true);
       assert.equal(shares.started[0][1].binding, options.binding);
       assert.equal(shares.started[0][1].view, options.view);
       assert.equal(f.manager.projectCall.binding, options.binding);
       assert.doesNotMatch(said(f).join(' '), /Changes aren't available/);
-      await endCall(f);
+      const stopping = f.manager.stop();
+      assert.equal(target.isLive(), false);
+      f.children.at(-1).close();
+      await stopping;
     } finally { f.restore(); }
   }
 });
