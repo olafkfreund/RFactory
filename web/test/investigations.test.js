@@ -26,8 +26,17 @@ function setup(options = {}) {
     investigationState: async (...args) => { calls.push(['state', ...args]); return options.state ? options.state(...args) : { state: 'running', pods_gone: false, tests: [] }; },
     investigationLogs: async (...args) => { calls.push(['logs', ...args]); return { entries: [], cursor: 0 }; },
     investigationRecord: async (...args) => { calls.push(['record', ...args]); return options.recoverRecord ? options.recoverRecord(...args) : {}; } };
-  const writer = { createInvestigationCard: async (...args) => { calls.push(['card', ...args]); return options.card ? options.card(...args) : { card_key: 'FCT-1' }; },
-    investigate: async (...args) => { calls.push(['investigate', ...args]); return options.investigate ? options.investigate(...args) : { run_id: 'run-1' }; },
+  const send = (method, fallback) => async (...args) => {
+    if (options[`${method}Gate`]) await options[`${method}Gate`](clock);
+    const check = args[2];
+    try {
+      if (check !== undefined && check() !== true) return { error: 'not-sent' };
+    } catch { return { error: 'not-sent' }; }
+    calls.push([method, ...args]);
+    return options[method] ? options[method](...args) : fallback;
+  };
+  const writer = { createInvestigationCard: send('card', { card_key: 'FCT-1' }),
+    investigate: send('investigate', { run_id: 'run-1' }),
     renewLease: async (...args) => { calls.push(['lease', ...args]); return options.lease ? options.lease(...args) : {}; },
     stopInvestigation: async (...args) => { calls.push(['stop', ...args]); return options.stop ? options.stop(...args) : {}; } };
   const redactor = options.redactor || makeRedactor([]);
@@ -161,7 +170,9 @@ test('project start uses its stored repository, card id, and log share target', 
   assert.equal((await approve(f, p)).status, 200);
   await until(() => f.manager.list().running?.state === 'running');
   assert.deepEqual(reads, [2, 2]);
-  assert.deepEqual(f.calls.find((call) => call[0] === 'card'), ['card', 'investigate owner demo', 2]);
+  const card = f.calls.find((call) => call[0] === 'card');
+  assert.deepEqual(card, ['card', 'investigate owner demo', 2, card[3]]);
+  assert.equal(typeof card[3], 'function');
   await until(() => f.calls.some((call) => call[0] === 'share'));
   const share = f.calls.find((call) => call[0] === 'share')[2];
   assert.equal(share.generation, 1);
@@ -394,6 +405,145 @@ test('the proposal says to stop a running board share before the log can be show
 
 const running = (f) => until(() => f.manager.list().running?.state === 'running');
 const poll = async (f, ms = 5000) => { f.clock.advance(ms); for (let n = 0; n < 6; n++) await tick(); };
+
+const WRITER_TIMEOUT_MS = 10_000;
+function writerGate(timeout = false) {
+  const gate = { ...deferred(), waiting: false };
+  gate.wait = async (clock) => {
+    gate.waiting = true;
+    if (!timeout) return gate.promise;
+    let timer;
+    try {
+      await Promise.race([gate.promise, new Promise((_, reject) => {
+        timer = clock.setTimeout(() => reject(new Error('write-timeout')), WRITER_TIMEOUT_MS);
+      })]);
+    } finally { clock.clearTimeout(timer); }
+  };
+  return gate;
+}
+
+function assertBeforeSend(f, rows, stage, state, reason) {
+  assert.deepEqual(f.calls.map(([method]) => method), stage === 'investigate' ? ['card'] : []);
+  assert.equal(f.manager.list().running, null);
+  assert.deepEqual(rows.filter((row) => !['proposed', 'approved', 'starting', 'stopping'].includes(row.state))
+    .map((row) => [row.state, row.reason]), [[state, reason]]);
+  assert.equal(rows.at(-1).state, state);
+  assert.ok(rows.every((row) => !row.dispatched_at));
+}
+
+for (const source of ['spoken', 'agent-proposed']) {
+  for (const stage of ['card', 'investigate']) {
+    for (const ending of ['liveness', 'release', 'reject', 'timeout']) {
+      test(`call ended before sending ${stage} (${source}, ${ending})`, async () => {
+        const gate = writerGate(ending === 'timeout');
+        const f = await agentFixture({ [`${stage}Gate`]: gate.wait });
+        const proposal = source === 'spoken' ? await f.manager.request('investigate owner demo', 'Caller') : await f.propose();
+        assert.equal(proposal.status, 202);
+        assert.equal((await approve(f, proposal.investigation)).status, 200);
+        await until(() => gate.waiting);
+        const assertExpired = () => assertBeforeSend(f, f.rows, stage, 'expired', 'call ended before sending');
+        if (ending === 'liveness') {
+          f.live = false;
+          gate.resolve();
+          await tick();
+        } else {
+          await f.manager.endCall();
+          assertExpired();
+          assert.equal(f.rows.at(-2).state, 'stopping');
+          const rowCount = f.rows.length;
+          if (ending === 'reject') gate.reject(new Error('connection failed'));
+          else if (ending === 'timeout') await poll(f, WRITER_TIMEOUT_MS + 1);
+          gate.resolve();
+          await tick();
+          assert.equal(f.rows.length, rowCount);
+        }
+        await poll(f, 60_000);
+        assertExpired();
+      });
+    }
+  }
+}
+
+test('call ended before sending immediately after approval', async () => {
+  const f = setup();
+  const p = await ready(f);
+  assert.equal((await approve(f, p)).status, 200);
+  await f.manager.endCall();
+  await poll(f, 60_000);
+  assertBeforeSend(f, f.entries, 'card', 'expired', 'call ended before sending');
+});
+
+for (const [stage, reason] of [['card', 'manual'], ['investigate', 'manual'], ['investigate', 'lifetime']]) {
+  test(`stop before sending ${stage} keeps the ${reason} reason`, async () => {
+    const gate = writerGate();
+    const f = setup({ [`${stage}Gate`]: gate.wait });
+    const p = await ready(f);
+    assert.equal((await approve(f, p)).status, 200);
+    await until(() => gate.waiting);
+    if (reason === 'manual') assert.deepEqual(await stop(f, p), { status: 200, text: 'Investigation stopped.' });
+    else f.clock.advance(30 * 60_000);
+    assertBeforeSend(f, f.entries, stage, 'stopped', reason);
+    const rowCount = f.entries.length;
+    gate.reject(new Error('connection failed'));
+    await tick();
+    await poll(f, 60_000);
+    assert.equal(f.entries.length, rowCount);
+    assertBeforeSend(f, f.entries, stage, 'stopped', reason);
+  });
+}
+
+test('stop before sending: a live run request with a failed connection ends failed', async () => {
+  const gate = writerGate();
+  const f = setup({ investigateGate: gate.wait });
+  const p = await ready(f);
+  assert.equal((await approve(f, p)).status, 200);
+  await until(() => gate.waiting);
+  gate.reject(new Error('connection failed'));
+  await tick();
+  await poll(f, 60_000);
+  assertBeforeSend(f, f.entries, 'investigate', 'failed', 'start failed');
+});
+
+for (const [ending, state, reason] of [['manual', 'stopped', 'manual'], ['call end', 'expired', 'call ended before sending']]) {
+  test(`stop before sending: a ${ending} stop from a listener of the dispatch row sends no run request`, async () => {
+    let f, p, stopped = false;
+    f = setup({ append: (row) => { // the dispatch row is written inside the pre-send check, synchronously before the send
+      if (!row.dispatched_at || stopped) return;
+      stopped = true;
+      void (ending === 'manual' ? stop(f, p) : f.manager.endCall());
+    } });
+    p = await ready(f);
+    assert.equal((await approve(f, p)).status, 200);
+    await until(() => stopped);
+    await poll(f, 60_000);
+    assert.deepEqual(f.calls.map(([method]) => method), ['card']);
+    assert.equal(f.manager.list().running, null);
+    assert.deepEqual([f.entries.at(-1).state, f.entries.at(-1).reason], [state, reason]);
+    assert.ok(!f.entries.some((row) => row.state === 'uncertain'));
+  });
+}
+
+test('spoken investigation follows the live call at approval', async () => {
+  const f = setup();
+  let live = true;
+  await f.manager.recover();
+  await f.manager.startCall(1, { isLive: () => live });
+  const proposal = await f.manager.request('why tests fail', 'Caller');
+  assert.equal(proposal.status, 202);
+  live = false;
+  assert.equal((await approve(f, proposal.investigation)).status, 409);
+  assert.deepEqual(f.manager.list().pending, []);
+  assert.equal(f.entries.at(-1).state, 'expired');
+  assert.deepEqual(f.calls, []);
+});
+
+test('spoken investigation follows the live call with no target', async () => {
+  const f = setup();
+  const p = await ready(f);
+  assert.equal((await approve(f, p)).status, 200);
+  await running(f);
+  assert.deepEqual(f.calls.map(([method]) => method), ['card', 'investigate']);
+});
 
 test('rows written by the manager are found as unfinished after a restart, old kind "investigate" rows too', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-record-'));

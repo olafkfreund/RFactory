@@ -492,8 +492,16 @@ test('MCP investigation proposal reaches browser approval', async t => {
   const binding = { projectId: ALPHA, repositories: [{ id: 2, path: 'o/a' }] };
   const view = { investigationContext: async id => ({ repository_id: id, repo: 'o/a', sha: 'a'.repeat(40), test_command: 'npm test' }) };
   const writer = {
-    createInvestigationCard: async (...args) => { writes.push(['card', ...args]); return { card_key: 'AF-1' }; },
-    investigate: async (card, args) => { writes.push(['investigate', card, args.request]); return { run_id: 'run-1' }; },
+    createInvestigationCard: async (request, repository, check) => {
+      if (check() !== true) return { error: 'not-sent' };
+      writes.push(['card', request, repository]);
+      return { card_key: 'AF-1' };
+    },
+    investigate: async (card, args, check) => {
+      if (check() !== true) return { error: 'not-sent' };
+      writes.push(['investigate', card, args.request]);
+      return { run_id: 'run-1' };
+    },
   };
   const investigations = require('../investigations.js').createInvestigationManager({ enabled: true,
     scope: { ...scope, source: { ...scope.source, kind: 'cfactory' }, investigations_enabled: true }, redactor, roles, record, writer, rebind: async () => binding });

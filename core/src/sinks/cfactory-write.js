@@ -60,13 +60,24 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
 
   // The reply body is returned as is ({error} on a refusal); a timeout or transport
   // failure rejects, and the caller treats it as uncertain (the call may have been sent).
-  async function invoke(name, args) {
+  async function invoke(name, args, checkBeforeSend) {
     let timer;
     let reply;
     let expired = false; // a connection that arrives after the timeout must not send
+    const notSent = { error: 'not-sent' };
     try {
       reply = await Promise.race([
-        getClient().then((c) => { if (expired) throw new Error('write-timeout'); return c.callTool({ name, arguments: args }); }),
+        getClient().then((c) => {
+          if (expired) throw new Error('write-timeout');
+          if (checkBeforeSend !== undefined) {
+            try {
+              if (checkBeforeSend() !== true) return notSent;
+            } catch {
+              return notSent;
+            }
+          }
+          return c.callTool({ name, arguments: args });
+        }),
         new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('write-timeout')); }, timeoutMs); }),
       ]);
     } catch (error) {
@@ -75,6 +86,7 @@ function authenticatedClient({ mcpUrl, key, redactor, client, connectClient, tim
     } finally {
       clearTimeout(timer);
     }
+    if (reply === notSent) return notSent;
     const text = (reply?.content || []).map((part) => part.text || '').join('');
     if (reply?.isError) return { error: safe(text.slice(0, 200)) || 'error' };
     let result;
@@ -105,9 +117,10 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
   if (!validKey(key)) throw new Error('invalid-write-key');
   const { getClient, invoke, safe, reset } = authenticatedClient({ mcpUrl, key, redactor, client, connectClient, timeoutMs });
   return {
-    createInvestigationCard: (request, repositoryId) => invoke('cfactory_create_investigation_card', { request, repository_id: repositoryId }),
-    investigate: (cardKey, { request, sha, test_command, limits }) =>
-      invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }),
+    createInvestigationCard: (request, repositoryId, checkBeforeSend) =>
+      invoke('cfactory_create_investigation_card', { request, repository_id: repositoryId }, checkBeforeSend),
+    investigate: (cardKey, { request, sha, test_command, limits }, checkBeforeSend) =>
+      invoke('cfactory_investigate_card', { card_key: cardKey, request, sha, test_command, limits }, checkBeforeSend),
     renewLease: (cardKey, runId) => invoke('cfactory_investigation_lease', { card_key: cardKey, run_id: runId }),
     stopInvestigation: (cardKey, runId) => invoke('cfactory_investigation_stop', { card_key: cardKey, run_id: runId }),
     async apply(action, args, before, checkBeforeSend, checkBinding, creation) {
