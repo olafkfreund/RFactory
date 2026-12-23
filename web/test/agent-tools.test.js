@@ -336,3 +336,15 @@ test('MCP investigation proposal rejects selectors and identity fields', async (
   }
   assert.deepEqual(calls, []);
 });
+
+test('the agent review tool never asks for attempts, even with the switch on', async () => {
+  const asked = [];
+  const { createReads } = require('../reads.js');
+  const source = { listProjects: async () => [{ id: 'repo:1', name: 'One', slug: 'one', repository_ids: [1] }], listRepositories: async () => [{ id: 1, project: 'o/a' }],
+    forRepositories: () => ({ reviewData: async (_key, opts) => { asked.push(opts); return { found: true, card: { card_key: 'C-1' }, discussion: { available: false }, freshness: { state: 'current' } }; } }) };
+  const reads = createReads({ scope: { projects: { allow: [{ id: 'repo:1' }] }, source: { repository_id: 1 }, review_attempts_enabled: true } });
+  const { tools } = setup({ reads, source });
+  const one = await result(tools, 'review', { project: 'repo:1', card_key: 'C-1' });
+  assert.equal(one.attempts, undefined);
+  assert.deepEqual(asked, [undefined]);
+});

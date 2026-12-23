@@ -201,6 +201,9 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if ((Object.hasOwn(scope, 'stage_stop_enabled') && typeof scope.stage_stop_enabled !== 'boolean') ||
       (scope.stage_stop_enabled === true && (scope.source?.kind !== 'cfactory' || scope.writes_enabled !== true)))
     throw new Error('stage-stop-enabled');
+  if ((Object.hasOwn(scope, 'review_attempts_enabled') && typeof scope.review_attempts_enabled !== 'boolean') ||
+      (scope.review_attempts_enabled === true && scope.source?.kind !== 'cfactory'))
+    throw new Error('review-attempts-enabled');
   if (Object.hasOwn(scope, 'avatar')) {
     const validId = (id) => typeof id === 'string' && !!portraits[id]?.anchors;
     if (!(scope.avatar === 'random' || validId(scope.avatar) ||

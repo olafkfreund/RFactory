@@ -96,9 +96,19 @@ Set `review_attempts_enabled` false (or remove it) and restart; or revert the me
 
 ## Deviations
 
-None yet.
+- Steps 1-3 were implemented by the manager (Claude), not codex as `coders:` names: codex run 8e068c36-531d-41de-a8be-ef1aebb20496 failed with "You've hit your usage limit" (retry from Dec 27th, 2026).
 
 ## Evidence
+
+- 1: `cd core && node --test test/cfactory.test.js test/scope.test.js` → tests 105, pass 105, fail 0
+- 1 red: `cd core && node --test test/cfactory.test.js test/scope.test.js` with step 1 sources at HEAD (scratch copy) → tests 105, pass 101, fail 4
+- 2: `cd core && node --test test/review.test.js` → tests 7, pass 7, fail 0; `cd web && node --test test/server.test.js test/agent-tools.test.js` → tests 142, pass 142, fail 0
+- 2 red: same two commands with step 2 sources at HEAD (scratch copy) → review.test pass 4, fail 3; server + agent-tools pass 141, fail 1
+- 3: `cd web && node --test test/app.test.js` → tests 74, pass 74, fail 0; `node --test` in core → tests 747, pass 746, fail 0, skipped 1; in web → tests 941, pass 941, fail 0 (RF_TEST_CHROME set); `graphify update .` rebuilt the graph
+- O1: core, server and page tests above pass
+- O2: `core/test/cfactory.test.js` passes ("review attempts drop a reply that echoes another repository or card")
+- O3: cfactory, server and agent-tools tests pass
+- O4: `core/test/review.test.js` and `web/test/server.test.js` pass
 
 ## Review triage
 
@@ -107,3 +117,6 @@ None yet.
 - codex r1 F2 step 1 did not pass the shared review deadline => fixed (plan/2026-12-23-28-review-attempts.md)
 - codex r1 F3 attempts for a stage with no card summary would not render => fixed (plan/2026-12-23-28-review-attempts.md)
 - codex r1 F4 taking the last ten could drop the newest run => fixed (plan/2026-12-23-28-review-attempts.md)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 graphify-out was not regenerated => fixed (graphify-out/graph.json)
+- agy-diff r1 F2 arrays accepted as records; epoch-zero or numeric observed_at sorts as undated => fixed (core/src/review.js) for arrays; rejected: timestamps: CFactory sends ISO strings, so only a malformed payload is affected, and only its sort order

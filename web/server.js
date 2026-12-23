@@ -306,7 +306,8 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     if (req.method === 'GET' && url.startsWith('/api/review/')) {
       const card_key = url.slice('/api/review/'.length);
       if (!CARD_KEY.test(card_key)) return json(res, 400, { error: 'bad-request' });
-      readView(query).then((view) => reads.reviewCard(view, card_key)).then((body) => body
+      const optIn = query.get('attempts') === '1' ? { redactor } : undefined;
+      readView(query).then((view) => reads.reviewCard(view, card_key, optIn)).then((body) => body
         ? json(res, 200, body)
         : json(res, 404, { error: 'not-found' }))
         .catch(readFailed(res));
