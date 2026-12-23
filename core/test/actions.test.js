@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
+const { hasAllowedFields, validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText } = require('../src/actions/allowlist.js');
-const { deriveEffects, describe } = require('../src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const context = { scope: { source: { repository_id: 2 } }, snapshotKeys: new Set(['FCT-9']), redactor: makeRedactor([]) };
@@ -38,6 +38,31 @@ test('project create selects an allowed repository, asks when ambiguous, and nev
   assert.equal(check({ title: 'New', issue_ref: 'owner/first#1' }).ok, false);
   assert.equal(validate(proposal('move_card', { card_key: 'FCT-9', repository_id: 1, status: 'ready' }),
     { ...context, repositories }).ok, false);
+});
+
+test('stop proposals require the stage flag and accept only a known card and stage', () => {
+  const args = { card_key: 'FCT-9', stage: 'test' };
+  const stop = proposal('stop_stage', args);
+  const refusal = { ok: false, reason: "I can't do that." };
+  for (const stageStop of [undefined, false, 1]) {
+    assert.equal(hasAllowedFields(stop, undefined, stageStop), false);
+    assert.deepEqual(validate(stop, { ...context, stageStop }), refusal);
+  }
+  const enabled = { ...context, stageStop: true, repositories: [{ id: 2 }] };
+  for (const stage of ['plan', 'code', 'test']) {
+    const proposed = proposal('stop_stage', { ...args, stage });
+    assert.equal(hasAllowedFields(proposed, enabled.repositories, true), true);
+    assert.deepEqual(validate(proposed, enabled), { ok: true, payload: proposed });
+  }
+  for (const extra of [{ run_id: 'run' }, { expected_revision: 1 }, { revision: 1 }, { repository_id: 2 }]) {
+    const proposed = proposal('stop_stage', { ...args, ...extra });
+    assert.equal(hasAllowedFields(proposed, enabled.repositories, true), false);
+    assert.deepEqual(validate(proposed, enabled), refusal);
+  }
+  for (const invalid of [{ card_key: 'FCT-9' }, { stage: 'test' },
+    { ...args, stage: 'other' }, { ...args, card_key: 'FCT-10' }]) {
+    assert.deepEqual(validate(proposal('stop_stage', invalid), enabled), refusal);
+  }
 });
 
 test('each action refuses an invalid or out-of-bounds argument', () => {
@@ -88,6 +113,68 @@ test('writes derive CFactory intake effects from the resulting ready card and de
   assert.equal(deriveEffects('move_card', { card_key: 'FCT-9', status: 'ready' }, { ...card, stage_runs: { code: { status: 'dispatched' } } }).startsWork, false);
   assert.equal(deriveEffects('move_card', { card_key: 'FCT-9', status: 'ready' }, { ...card, stage_runs: { code: { status: 'done' } } }).startsWork, false);
   assert.equal(deriveEffects('update_card', { card_key: 'FCT-9', title: 'New' }, card).github, true);
+});
+
+test('hard-tier intake retries planning before queued code, and stopping code starts no work', () => {
+  const ready = { ...card, status: 'ready' };
+  const retry = deriveEffects('update_card', { title: 'Edit' }, { ...ready, tier: 'hard',
+    stage_runs: { plan: { status: 'failed' }, code: { status: 'queued' } } });
+  assert.deepEqual(retry.stages, ['plan', 'code']);
+  assert.match(retry.text, /build follows successful planning/i);
+  const stopping = deriveEffects('update_card', { title: 'Edit' }, { ...ready, stage_runs: { code: { status: 'stopping' } } });
+  assert.deepEqual(stopping.stages, []);
+  assert.equal(stopping.startsWork, false);
+});
+
+test('stop effects name the stage and service and reserve no work', () => {
+  for (const [stage, status, text] of [
+    ['plan', 'queued', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves."],
+    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; the stop holds the later stages."],
+    ['code', 'dispatched', "Stop the build on FCT-9, 'Dark theme', in AIFactory. Later stages will not start by themselves."],
+    ['test', 'dispatched', "Stop the tests on FCT-9, 'Dark theme', in TFactory. Later stages will not start by themselves."],
+  ]) {
+    const args = { card_key: card.card_key, stage };
+    const effects = deriveEffects('stop_stage', args, { ...card, stage_runs: { [stage]: { status } } });
+    assert.deepEqual(effects, { startsWork: false, stages: [], github: false, text });
+    assert.equal(cardWriteNeedsElevation('stop_stage', args, effects), false);
+  }
+});
+
+test('start actions detect stopping target stages and can start a stopped stage', () => {
+  const args = { card_key: card.card_key };
+  for (const [stage, stageAction] of [['plan', 'plan_card'], ['code', 'code_card'], ['test', 'test_card']]) {
+    const stopping = { ...card, stage_runs: { [stage]: { status: 'stopping' } } };
+    assert.equal(stopInProgress('stop_stage', stopping), false);
+    for (const action of ['plan_card', 'code_card', 'test_card', 'run_card']) {
+      assert.equal(stopInProgress(action, stopping), action === stageAction || action === 'run_card', action);
+    }
+    const stopped = { ...card, stage_runs: {
+      plan: { status: 'done' }, code: { status: 'done' }, test: { status: 'done' }, [stage]: { status: 'stopped' },
+    } };
+    for (const action of [stageAction, 'run_card']) {
+      assert.equal(stopInProgress(action, stopped), false, action);
+      const effects = deriveEffects(action, args, stopped);
+      assert.equal(effects.startsWork, true, action);
+      assert.deepEqual(effects.stages, [stage], action);
+    }
+  }
+});
+
+test('card write elevation covers creates, supplied tier or status, and inherited code effects', () => {
+  function check(action, args, before, expected) {
+    assert.equal(cardWriteNeedsElevation(action, args, deriveEffects(action, args, before)), expected, action);
+  }
+  for (const args of [{ title: 'New' }, { title: 'New', tier: 'hard' }]) check('create_card', args, null, true);
+  for (const tier of ['low', card.tier]) check('update_card', { tier }, card, true);
+  for (const status of ['blocked', card.status]) check('move_card', { status }, card, true);
+  const ready = { ...card, status: 'ready' };
+  for (const [action, args] of [['update_card', { title: 'Edit' }], ['reprioritise_card', { priority: 1 }]]) {
+    check(action, args, ready, true);
+    check(action, args, { ...ready, tier: 'hard' }, false);
+    for (const status of ['dispatched', 'done', 'stopping'])
+      check(action, args, { ...ready, stage_runs: { code: { status } } }, false);
+  }
+  for (const action of ['plan_card', 'code_card', 'test_card', 'run_card']) check(action, {}, ready, false);
 });
 
 test('stage actions start unless already done; run resumes the first unfinished stage', () => {
@@ -173,4 +260,123 @@ test('investigation payload accepts only the approved shape and scope', () => {
   assert.match(investigationApprovalText(payload), /owner\/notes-api @ aaaaaaa: Why do tests fail\?/);
   assert.match(investigationApprovalText({ ...payload, request: 'Find out why the tests fail.' }), /tests fail\. Read-only;/);
   assert.match(investigationApprovalText({ ...payload, test_command: null, show_log: false }), /no tests: none configured/);
+});
+
+test('create and update accept exact bounded description text only', () => {
+  for (const [action, target] of [['create_card', { title: 'New' }], ['update_card', { card_key: 'FCT-9' }]]) {
+    for (const description of ['  line\n\tline  ', '🦉'.repeat(2048)])
+      assert.equal(ok(action, { ...target, description }).args.description, description);
+    for (const description of [null, false, 1, {}, '', ' \t\n', '🦉'.repeat(2048) + 'x', 'bad\ud800',
+      'a\rb', 'a\0b', 'a\u0085b', 'copied [redacted]', 'password=example'])
+      refused(action, { ...target, description });
+  }
+  refused('move_card', { card_key: 'FCT-9', status: 'ready', description: 'extra' });
+});
+
+test('descriptions name the conditional destination and retain the work warning', () => {
+  const effects = (action, args, before) => deriveEffects(action, { description: 'private words', ...args }, before).text;
+  assert.match(effects('create_card', {}, null), /card only/);
+  assert.match(effects('update_card', {}, { ...card, issue_create_attempt: null }), /card only/);
+  assert.match(effects('update_card', {}, { ...card, issue_ref: 'org/repo#1' }), /update the linked issue if GitHub or GitLab sync is enabled/);
+  assert.match(effects('update_card', {}, { ...card, issue_create_attempt: 'pending' }), /open an issue.*if GitHub or GitLab sync is enabled/);
+  assert.match(effects('update_card', {}, card), /pending issue-create attempt/);
+  assert.match(effects('create_card', { status: 'ready', tier: 'low' }, null), /starts a build.*open an issue.*GitHub or GitLab/);
+});
+
+test('re-review: newline inside a configured passphrase preserves the following space', () => {
+  assert.equal(previewableText('demo only\n phrase', makeRedactor(['demo only phrase'])), false);
+});
+
+for (const [scenario, text, expected] of [
+  ['mid-word wrap', 'demo on\nly phrase', false],
+  ['word-boundary wrap', 'demo only\nphrase', false],
+  ['indented wrap', 'demo only\n\t  phrase', false],
+  ['CRLF wrap', 'demo only\r\nphrase', false],
+  ['three-line wrap', 'demo\nonl\ny phrase', false],
+  ['ordinary multiline text', 'demo only\nan ordinary phrase', true],
+]) {
+  test('normalised description: ' + scenario, () => {
+    assert.equal(previewableText(text, makeRedactor(['demo only phrase'])), expected);
+  });
+}
+
+test('normalised description: both text and configured secret are normalised, including on one line', () => {
+  const redactor = makeRedactor(['irrelevant secret', 'demo\t only   phrase']);
+  for (const text of ['prefix demo only phrase suffix', 'prefix demoonlyphrase suffix', 'demo only\u00a0phrase'])
+    assert.equal(previewableText(text, redactor), false);
+});
+
+test('description preview still refuses recognisable tokens split across short lines without a configured secret', () => {
+  assert.equal(previewableText('Bearer abcdefgh\nijklmnop', makeRedactor([])), false);
+});
+
+test('preview regression: recognisable credentials across a blank line are refused', () => {
+  const redactor = makeRedactor([]);
+  for (const text of ['Bearer abcdefgh\n\nijklmnop', 'cfk_abcdefgh\n\n  ijklmnop',
+    'ghp_' + 'x'.repeat(18) + '\n\n' + 'y'.repeat(18)])
+    assert.equal(previewableText(text, redactor), false);
+});
+
+test('preview regression: ordinary headings on short lines are accepted', () => {
+  assert.equal(previewableText('Subsystems\nAuthentication\nConfiguration\nMonitoring', makeRedactor([])), true);
+});
+
+test('preview regression: short compact secrets match only exact and word-separated forms', () => {
+  const redactor = makeRedactor(['a      b']);
+  for (const text of ['a      b', 'a b', 'a\nb']) assert.equal(previewableText(text, redactor), false);
+  assert.equal(previewableText('Implement database caching', redactor), true);
+  assert.equal(previewableText('abcdefgh', makeRedactor(['abcd efgh'])), false);
+});
+
+test('credential views: a bearer separator and a wrapped body are both recognised', () => {
+  assert.equal(previewableText('Bearer\nabcdefgh\nijklmnop', makeRedactor([])), false);
+});
+
+test('credential views: a split temporary AWS key prefix is refused', () => {
+  assert.equal(previewableText('AS\nIA1234567890123456', makeRedactor([])), false);
+});
+
+const namedCredentials = [
+  ...['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_'].map(prefix => [prefix, 'G'.repeat(36)]),
+  ['github_pat_', 'g'.repeat(22)], ['glpat-', 'y'.repeat(20)],
+  ...['sk-', 'sk-proj-', 'sk-ant-'].map(prefix => [prefix, 'k'.repeat(20)]),
+  ...['xoxa-', 'xoxb-', 'xoxp-', 'xoxr-', 'xoxs-'].map(prefix => [prefix, 's'.repeat(10)]),
+  ...['AKIA', 'ASIA'].map(prefix => [prefix, '1234567890123456']),
+  ...['acw_', 'cfk_', 'rfk_'].map(prefix => [prefix, 'x'.repeat(16)]),
+  ['Bearer ', 'abcdefghijklmnop'],
+  ...['authorization:', 'x-api-key:', 'apikey:', 'api_key:', 'api-key:', 'token=', 'password=']
+    .map(prefix => [prefix, 'fixture']),
+  ['?pwd=', 'fixture'], ['%3fpwd%3d', 'fixture'],
+  ['-----BEGIN ', 'CERTIFICATE-----'], ['-----END ', 'PRIVATE KEY-----'],
+  ['jwtHeader.', 'partTwoFixtureLongEnough.partThreeFixture'],
+  ['0123456789abcdef', '0123456789abcdef01234567'],
+  ['configured~', 'fixture'],
+];
+
+for (const [prefix, body] of namedCredentials) {
+  test('credential views: ' + prefix + ' at each wrap position', () => {
+    const redactor = makeRedactor(['configured~fixture']);
+    const sample = prefix + body;
+    for (const at of [1, prefix.length, prefix.length + Math.floor(body.length / 2)]) {
+      const wrapped = sample.slice(0, at) + '\n' + sample.slice(at);
+      assert.equal(previewableText(wrapped, redactor), false, 'wrap at offset ' + at);
+    }
+  });
+}
+
+test('credential views: generic Base64 is checked only on the original text', () => {
+  const redactor = makeRedactor(['a      b']);
+  assert.equal(previewableText('Q'.repeat(40), redactor), false);
+  for (const text of ['Subsystems\nAuthentication\nConfiguration\nMonitoring', 'Implement database caching',
+    'long context before the list: ' + 'Q'.repeat(24) + '\n' + 'R'.repeat(20)])
+    assert.equal(previewableText(text, redactor), true);
+});
+
+test('indented PEM continuations are refused in card previews', () => {
+  const redactor = makeRedactor(['a      b']);
+  for (const marker of ['BEGIN', 'END']) {
+    assert.equal(previewableText('-----' + marker + ' RSA PRIV\n  \tATE KEY-----', redactor), false, marker);
+  }
+  assert.equal(previewableText('Subsystems\nAuthentication\nConfiguration\nMonitoring', redactor), true);
+  assert.equal(previewableText('Implement database caching', redactor), true);
 });

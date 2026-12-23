@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mapGithub, mapJira, summarise } = require('../src/items.js');
+const { mapGithub, mapJira, mapGitlab, summarise } = require('../src/items.js');
 
 const jiraScope = { source: { flagged_field: 'customfield_10021' },
   mapping: { status: { Waiting: 'blocked', Parked: 'left', 42: 'done', Invalid: 'closed' } } };
@@ -128,4 +128,127 @@ test('closed unmerged PR is not done', () => {
 test('summarise counts per state', () => {
   const s = summarise(run([iss(1), iss(2, { state: 'closed' })]));
   assert.deepEqual(s, { done: 1, in_progress: 0, blocked: 0, left: 1, unknown: 0 });
+});
+
+const gitlabProject = 'group/sub-group/project';
+const gitlabScope = {
+  source: { status_label_prefix: 'status::' },
+  mapping: { labels: { 'status::waiting': 'blocked', 'status::parked': 'left', Parked: 'left', Invalid: 'closed' } },
+};
+const gitlabRow = (iid, extra = {}) => ({ iid, title: `Item ${iid}`, state: 'opened', ...extra });
+const gitlab = (issues, mergeRequests = [], scope = gitlabScope) =>
+  mapGitlab({ project: gitlabProject, issues, mergeRequests }, scope);
+
+test('GitLab status labels take precedence and only own valid mappings count', () => {
+  const rows = [
+    [{ state: 'closed', labels: ['status::waiting', 'status::parked', 'status::new'] }, 'unknown', '1-unmapped', 'status::new'],
+    [{ state: 'closed', labels: ['status::waiting', 'status::parked'] }, 'unknown', '1-conflict', 'status::waiting, status::parked'],
+    [{ state: 'closed', labels: ['status::parked', 'Parked', 'blocked'] }, 'left', '1', 'status::parked, Parked'],
+    [{ labels: ['constructor', 'toString', 'Invalid'] }, 'left', '5', 'opened'],
+  ];
+  const items = gitlab(rows.map(([fields], i) => gitlabRow(i + 1, fields)));
+  for (const [i, [, state, rule, sourceState]] of rows.entries()) {
+    expectRule(items[i], state, rule, 'observed');
+    assert.equal(items[i].source_state, sourceState);
+  }
+  const [own, inherited] = gitlab([
+    gitlabRow(1, { labels: ['constructor'] }),
+    gitlabRow(2, { labels: ['toString'] }),
+  ], [], { source: { status_label_prefix: 'to' }, mapping: { labels: { constructor: 'done' } } });
+  expectRule(own, 'done', '1', 'observed');
+  expectRule(inherited, 'unknown', '1-unmapped', 'observed');
+  assert.equal(inherited.source_state, 'toString');
+});
+
+test('GitLab links MRs by description and records pipeline evidence independently of state', () => {
+  const issues = [
+    gitlabRow(1), gitlabRow(2, { state: 'closed' }), gitlabRow(3, { labels: ['blocked'] }),
+    gitlabRow(4), gitlabRow(5, { assignees: [{ username: 'reader' }], labels: ['Blocked'] }), gitlabRow(6),
+  ];
+  const mergeRequests = [
+    gitlabRow(1, { description: 'Fixes #1; closes #4', head_pipeline: { status: 'success' } }),
+    gitlabRow(2, { description: 'Resolves: #1 and fixes #2 and closes #3', head_pipeline: { status: 'failed' } }),
+    gitlabRow(3, { state: 'closed', labels: ['blocked'], description: 'Fixes #6', head_pipeline: { status: 'canceled' } }),
+    gitlabRow(4, { state: 'merged', labels: ['blocked'] }),
+    gitlabRow(5, { head_pipeline: { status: 'canceled' } }),
+    gitlabRow(6, { head_pipeline: { status: 'cancelled' } }),
+    gitlabRow(7, { labels: ['blocked'], head_pipeline: { status: 'failed' } }),
+  ];
+  const raw = { project: gitlabProject, issues, mergeRequests };
+  const before = structuredClone(raw);
+  const items = mapGitlab(raw, gitlabScope);
+  const item = (suffix) => items.find(({ id }) => id === gitlabProject + suffix);
+  const expected = [
+    ['#1', 'blocked', '3b', 'inferred'], ['#2', 'done', '2', 'observed'], ['#3', 'blocked', '3a', 'observed'],
+    ['#4', 'in_progress', '4', 'inferred'], ['#5', 'left', '5', 'observed'], ['#6', 'left', '5', 'observed'],
+    ['!1', 'in_progress', '4', 'inferred'], ['!2', 'blocked', '3b', 'inferred'], ['!3', 'unknown', 'closed-unmerged', 'observed'],
+    ['!4', 'done', '2', 'observed'], ['!5', 'blocked', '3b', 'inferred'], ['!6', 'in_progress', '4', 'inferred'],
+    ['!7', 'blocked', '3a', 'observed'],
+  ];
+  for (const [suffix, state, rule, basis] of expected) expectRule(item(suffix), state, rule, basis);
+  assert.equal(item('#1').kind, 'issue');
+  assert.equal(item('!1').kind, 'merge_request');
+  assert.deepEqual(item('#1').evidence, [
+    'linked MR !1 via description "Fixes #1"', 'linked MR !2 via description "Resolves: #1"', 'pipeline failed on !2',
+  ]);
+  assert.deepEqual(item('#2').evidence, ['linked MR !2 via description "fixes #2"', 'pipeline failed on !2']);
+  assert.deepEqual(item('#6').evidence, ['linked MR !3 via description "Fixes #6"', 'pipeline canceled on !3']);
+  assert.deepEqual(item('!2').evidence, ['pipeline failed on !2']);
+  assert.deepEqual(item('!5').evidence, ['pipeline canceled on !5']);
+  assert.deepEqual(item('!6').evidence, []);
+  assert.deepEqual(summarise(items), { done: 2, in_progress: 3, blocked: 5, left: 2, unknown: 1 });
+  assert.deepEqual(raw, before);
+});
+
+test('GitLab keeps unknown states and normalises assignees and update times', () => {
+  const [locked, missing, malformed, mr] = gitlab([
+    gitlabRow(1, { state: 'locked', updated_at: '2026-11-20T10:00:00.000+0100', assignees: [
+      { username: 'reader', email: 'private@example.com', avatar_url: 'https://example.com/avatar' },
+      { email: 'another@example.com' }, { username: 123 }, null, 'display-name',
+    ] }),
+    gitlabRow(2, { state: undefined, updated_at: 'soon' }),
+    gitlabRow(3, { state: null, updated_at: { toString: null } }),
+  ], [gitlabRow(1, { state: 'locked', description: 42 })], {});
+  assert.deepEqual(locked, {
+    id: `${gitlabProject}#1`, kind: 'issue', title: 'Item 1', url: '', state: 'unknown',
+    source_state: 'locked', rule: 'unknown-state', basis: 'observed', assignees: ['reader'],
+    updated_at: '2026-11-20T09:00:00.000Z', evidence: [],
+  });
+  for (const item of [missing, malformed, mr]) {
+    expectRule(item, 'unknown', 'unknown-state', 'observed');
+    assert.equal(item.updated_at, null);
+    assert.deepEqual(item.assignees, []);
+  }
+  assert.equal(missing.source_state, '');
+  assert.equal(malformed.source_state, '');
+  assert.equal(mr.source_state, 'locked');
+});
+
+test('GitLab URLs require the exact host, project and item path format', () => {
+  const base = `https://gitlab.com/${gitlabProject}`;
+  const validIssue = 'https://gitlab.com/Group/Sub-Group/Project/-/issues/1';
+  const validMr = `${base}/-/merge_requests/1`;
+  const invalid = [
+    'javascript:alert(1)', 'http://gitlab.com/group/sub-group/project/-/issues/1',
+    'https://gitlab.com.evil.test/group/sub-group/project/-/issues/1',
+    'https://gitlab.com@evil.test/group/sub-group/project/-/issues/1',
+    'https://gitlab.com/other/sub-group/project/-/issues/1', `${base}-other/-/issues/1`,
+    `${base}/../project/-/issues/1`, `${base}/-/issues/1?q=2`, `${base}/-/issues/1#note`,
+    `${base}/-/issues/1\n`, `${base}/-/issues/1/`, `${base}/-/issues/%31`, `${base}/-/pipelines/1`, null,
+  ];
+  const items = gitlab(
+    [validIssue, ...invalid].map((web_url, i) => gitlabRow(i + 1, { web_url })),
+    [gitlabRow(1, { web_url: validMr })],
+  );
+  assert.deepEqual(items.map(({ url }) => url), [validIssue, ...invalid.map(() => ''), validMr]);
+});
+
+test('closing references use unambiguous whitespace and scan large descriptions promptly', () => {
+  const description = 'Closes : reference pending\nFixes issues elsewhere\n'.repeat(12000) + 'Resolves  :  #1';
+  const start = performance.now();
+  const [issue] = gitlab([gitlabRow(1)], [gitlabRow(2, { description })]);
+  assert.ok(performance.now() - start < 500);
+  assert.equal(issue.state, 'in_progress');
+  const source = require('node:fs').readFileSync(require.resolve('../src/items.js'), 'utf8');
+  assert.ok(!source.includes(String.raw`\s*:?\s+`), 'closing reference has overlapping whitespace quantifiers');
 });

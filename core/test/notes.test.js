@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makeRedactor } = require('../src/redact.js');
 const { hashPayload } = require('../src/actions/allowlist.js');
-const { checkNote, sentence, headline, closeEvidence, toMarkdown, notesHash } = require('../src/notes.js');
+const { checkNote, sentence, headline, closeEvidence, toMarkdown, notesHash, agreedCardDescription } = require('../src/notes.js');
 
 const redactor = makeRedactor(['secret-value']);
 const context = { snapshotKeys: new Set(['FCT-1']), redactor };
@@ -122,4 +122,40 @@ test('notesHash includes text, set, project and page destination', () => {
     { text: 'other' }, { setId: 'set-2' }, { projectId: 'project-2' },
   ]) assert.notEqual(notesHash({ ...input, ...changed }), notesHash(input));
   assert.notEqual(notesHash(input), hashPayload({ text: 'safe', set_id: 'set-1', project_id: 'project-1', destination: 'other' }));
+});
+
+test('toMarkdown exports Jira follow-ups with safe issue keys while keeping card-only exports unchanged', () => {
+  const base = {
+    started_at: '2026-12-12T12:00:00Z',
+    project: { name: 'Alpha' },
+    notes: [{ kind: 'action', text: 'Write a guide.', cards: [], unknown_cards: [] }],
+    proposals: [{ action: 'create_card', card_key: 'FCT-1', state: 'done' }],
+  };
+  const cardOnly = toMarkdown(base, { approver: 'olivia@example.test', redactor });
+  assert.match(cardOnly, /## Cards created or closed from the notes\n- create\\_card FCT\\-1: done/);
+  assert.doesNotMatch(cardOnly, /## Jira follow-ups/);
+
+  const withJira = toMarkdown({
+    ...base,
+    notes: [],
+    proposals: [
+      ...base.proposals,
+      { what: 'jira', action: 'jira_create', issue_key: 'RFT-9', state: 'done', detail: 'secret-value raw body', url: 'https://evil.example/RFT-9' },
+      { what: 'jira', action: 'jira_transition', issue_key: 'RFT-10', state: 'done' },
+      { what: 'jira', action: 'jira_create', issue_key: 'https://evil.example/bad', state: 'uncertain' },
+      { what: 'jira', action: 'jira_create', state: '[x](http://e) secret-value' },
+    ],
+  }, { approver: 'olivia@example.test', redactor });
+  assert.match(withJira, /## Cards created or closed from the notes\n- create\\_card FCT\\-1: done/);
+  assert.match(withJira, /## Jira follow-ups from the notes\n- jira\\_create RFT\\-9: done\n- jira\\_transition RFT\\-10: done\n- jira\\_create: uncertain\n- jira\\_create: \\\[x\\\]\\\(http\\:\\\/\\\/e\\\) \\\[redacted\\\]/);
+  assert.doesNotMatch(withJira, /secret-value|raw body|https:\/\/evil\.example/);
+});
+
+test('agreed card description preserves the owner and UTC start date and omits due', () => {
+  const startedAt = '2026-12-23T23:59:00.000Z';
+  const source = 'From the standup notes of 2026-12-23.';
+  const note = Object.freeze({ owner: 'Ada  Lovelace', due: 'Friday' });
+  assert.equal(agreedCardDescription(note, startedAt), 'Owner: Ada  Lovelace\n' + source);
+  for (const owner of [undefined, '  ', null, 5]) assert.equal(agreedCardDescription({ owner }, startedAt), source);
+  for (const bad of [null, undefined, 'bad-date', '2026-1-23']) assert.equal(agreedCardDescription(note, bad), null);
 });

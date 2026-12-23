@@ -4,7 +4,7 @@ const { stripVTControlCharacters } = require('node:util');
 const DEFAULT_URL = 'https://rfactory.freundcloud.org.uk';
 const failure = (exitCode, message) => Object.assign(new Error(message), { exitCode });
 const relogin = () => failure(3, 'Sign-in required. Run rfactory login.');
-const TERMINAL = new Set(['idle', 'busy', 'ended']);
+const TERMINAL = new Set(['idle', 'busy', 'starting', 'ended']);
 
 function targetUrl(value) {
   let url;
@@ -44,7 +44,6 @@ function fields(names, nested = {}) {
   };
 }
 
-const project = fields('id name');
 const item = fields('id title url state source_state', { evidence: list(string) });
 const action = fields('id action card_key description proposed_by state expires_at detail', {
   args: fields('card_key title tier status assignee milestone priority repository_id', { acceptance_criteria: list(string) }),
@@ -56,11 +55,13 @@ const investigation = fields('id state reason stale repo sha request approval_te
   test_sentences: list(string),
   report: fields('', { findings: string, refs: list(fields('file line')) }),
 });
+const meeting = fields('id state started_at ended_at');
 
 const events = {
   state: fields('state code'),
   idle: fields(''),
-  busy: fields('', { project }),
+  busy: fields(''),
+  starting: fields(''),
   ended: fields(''),
   mic: fields('muted'),
   hearing: fields('state notConfigured'),
@@ -121,7 +122,7 @@ async function stream(response, emit, checkExpiry) {
   throw failure(1, 'Call event stream closed unexpectedly.');
 }
 
-const refusalReasons = new Set(['bad-link', 'bad-request', 'busy', 'invalid-listen', 'not-found',
+const refusalReasons = new Set(['bad-link', 'bad-request', 'busy', 'invalid-listen', 'meeting-unavailable', 'not-found',
   'project-unknown', 'stale-generation', 'starting', 'stt-not-configured']);
 
 function createClient(target, session) {
@@ -137,7 +138,7 @@ function createClient(target, session) {
     if (!Number.isFinite(session.expires_at) || session.expires_at <= Date.now()) throw relogin();
   }
 
-  async function request(path, { method = 'GET', query, body, decision, accept404, signal, expected, onResponse } = {}) {
+  async function request(path, { method = 'GET', query, body, decision, accept404, acceptInvalidProject, signal, expected, onResponse } = {}) {
     const url = new URL(path, base);
     if (url.origin !== origin) throw relogin();
     if (query) url.search = new URLSearchParams(query);
@@ -156,6 +157,10 @@ function createClient(target, session) {
       if (accept404 && status === 404) {
         await response.body?.cancel();
         return null;
+      }
+      if (acceptInvalidProject && status === 403) {
+        if ((await response.json().catch(() => null))?.error === 'project-not-allowed') return null;
+        throw failure(3, 'Access forbidden (HTTP 403).');
       }
       if ([302, 401, 403].includes(status)) {
         await response.body?.cancel();
@@ -227,16 +232,23 @@ function createClient(target, session) {
     if (config.projects !== true) throw failure(1, 'Invalid server project configuration.');
     if (command === 'status') {
       const call = await request('api/call/status', { accept404: true });
-      return { ...fields('commit projects listen sttConfigured')(config), call };
+      return { ...fields('commit projects listen sttConfigured')(config), call: call && fields('running starting')(call) };
     }
     if (command === 'projects') return { projects: await listProjects() };
     if (command === 'leave') {
-      const status = await request('api/call/status');
-      const runningId = status.project?.id;
-      if (status.running !== true || !runningId || (runningId !== name && runningId !== await projectId(name))) {
+      let id = name;
+      let status = await request('api/call/status', { query: { project: id }, acceptInvalidProject: true });
+      if (!status) {
+        id = await projectId(name);
+        status = await request('api/call/status', { query: { project: id } });
+      }
+      const matchingScope = Object.hasOwn(status, 'project')
+        ? status.project?.id === id && (!Object.hasOwn(status, 'busy') || status.busy === false)
+        : status.busy === false;
+      if (status.running !== true || status.starting !== false || !matchingScope) {
         throw failure(4, 'There is no running call for this project.');
       }
-      if (!Number.isInteger(status.generation)) throw failure(1, 'Invalid call generation.');
+      if (!Number.isSafeInteger(status.generation) || status.generation < 1) throw failure(1, 'Invalid call generation.');
       return request('api/call', { method: 'DELETE', body: { generation: status.generation } });
     }
     const id = await projectId(name);
@@ -263,6 +275,11 @@ function createClient(target, session) {
       case 'shares':
       case 'investigations':
         return request('api/' + command, { query });
+      case 'meetings': {
+        const { meetings } = await request('api/meetings', { query });
+        if (!Array.isArray(meetings)) throw failure(1, 'Invalid server response.');
+        return { meetings: list(meeting)(meetings) };
+      }
       case 'join':
         if ((await request('api/call', { method: 'POST', expected: 202, body: { link: arg, listen, project_id: id } })).ok !== true) {
           throw failure(1, 'Invalid call acceptance response.');

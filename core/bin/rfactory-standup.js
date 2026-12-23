@@ -32,7 +32,9 @@ async function setup(scopeFile, env, { needSource = true, spawn, sourceFactory =
   const loaded = [];
   try { scope = loadScope(scopeFile, env, loaded); } catch (e) { throw fail(4, `scope: ${e.message}`); }
   if (!((scope.source.kind === 'cfactory' && scope.brain.kind === 'claude-cli') ||
-        (scope.source.kind === 'github' && ['openai-compat', 'ollama'].includes(scope.brain.kind)))) {
+        (scope.source.kind === 'github' && ['openai-compat', 'ollama'].includes(scope.brain.kind)) ||
+        (!needSource && scope.brain.kind === 'ollama' &&
+         ['gitlab', 'jira', 'linear', 'local-git'].includes(scope.source.kind)))) {
     throw fail(4, 'unsupported-scope');
   }
   const secretOf = (name) => (name ? env[name] : undefined);

@@ -13,8 +13,8 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Feature | What it does | Status | Live / known faults | Issue |
 |---|---|---|---|---|
 | Standup (text and voice) | Builds a standup from the board on the web page (`POST /api/standup`). Factory speaks the headline in a call. | shipped | — | #5, #8 |
-| Review and board-backed standup | Provides `GET /api/review` and `GET /api/review/<card_key>`, plus board-only standup without AI. | partly shipped (slice 1) | Stage results can match another card with the same correlation key until olafkfreund/CFactory#583 is fixed. | #28 |
-| In-call read-only lookups | Looks up information in CFactory and configured GitHub repositories. A project can approve Claude and OpenAI answer models and offer a choice when a call starts. Write actions are a later slice. | partly shipped (read-only lookups and provider choice) | CFactory reads were verified live (#51). GitHub reads and provider choice still need live verification. | #51 |
+| Review and board-backed standup | Provides `GET /api/review` and `GET /api/review/<card_key>`, plus board-only standup without AI. In a call, “Factory, what's next?” speaks up to three ready cards from the project standup without an AI call. | partly shipped (slice 1) | Stage results can match another card with the same correlation key until olafkfreund/CFactory#583 is fixed. | #28 |
+| In-call read-only lookups | Looks up information in CFactory and configured GitHub repositories. A project can approve Claude, OpenAI and Gemini answer models and offer a choice when a call starts. Write actions are a later slice. | partly shipped (read-only lookups and provider choice) | CFactory reads were verified live (#51). GitHub reads and provider choice still need live verification. Gemini is not yet verified live. | #51 |
 | Project-aware calls | Binds the call and page (`/p/<slug>` or the project picker) to an allowed CFactory project. GitHub reads use the individual repositories in that project. Shares, actions, and investigations stay within the project. | partly shipped (slices A and B) | Slice B GitHub reads are still unverified live because no GitHub token was deployed. | #52 |
 | Approved actions | Factory proposes board changes in a call. RFactory applies them only after an approver approves them on the page. | shipped | — | #10 |
 | Per-call desktop | Gives Factory an isolated KubeVirt desktop VM to drive for each call. | shipped | — | #3 |
@@ -22,12 +22,12 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub web standup without Factory. | partly shipped (standalone S1, roles, and web-github) | `web-github` has yet to be checked with a live repository or token. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab, Linear and local Git web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
-| MCP server | Gives outside agents read-only access through MCP. | partly shipped (read-only MCP server) | Released with the switch off (`sha-040a0e0`). | #27 |
+| MCP server | Gives agents scoped reads and human-approved card proposals. | read tools and action proposals | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
 | Standup notes | Captures notes in a call for review and editing on the page. Approvers can propose tasks only during a writable call. After the call ends, approvers can approve the notes and members can download the approved notes as Markdown. | partly shipped (reviewed notes, Markdown download, and task proposals) | Released with the switch off (`sha-040a0e0`). | #58 |
-| Jira and Confluence | Shows a read-only standalone Jira Cloud standup (`source.kind: "jira"`) and looks up issues during calls with an approved Jira project binding. Jira writes and Confluence publication are later slices. | partly shipped (standalone and in-call Jira reads) | The standalone view was verified against Jira Cloud from a local RFactory server using an admin token (#59). The dedicated read-only account setup is still unverified. In-call lookups have passed offline tests. | #59 |
+| Jira and Confluence | Shows a read-only standalone Jira Cloud standup (`source.kind: "jira"`), looks up issues during calls with an approved `jira_read` binding, and lets approvers propose and approve Jira issue creation or Done transitions from call notes when opted in with `jira_write`. Confluence child-page publication has offline coverage. Activation is blocked pending owner verification of the named approver’s scoped token and tenant permissions. | partly shipped (standalone reads, in-call lookups, and opt-in approved note follow-ups) | The standalone view was verified against Jira Cloud from a local RFactory server using an admin token (#59). The dedicated read-only account setup is still unverified. In-call lookups and approved Jira follow-ups are off by default; offline tests pass and live verification is pending. | #59 |
 | Guest joining on an additional meeting platform | Accepts ordinary guest invites when a desktop runner is configured and `RFACTORY_ZOOM_CALLS=1`. | partly shipped (guest calls, slice A) | Released with the switch off. Live guest admission, hearing, speaking, and leaving still need verification. | [#1](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130) |
 | Elevated calls | With calls enabled and a working bot camera tile, an approver can schedule a meeting and obtain a time-limited grant through portal-verified pairing. Commands, terminals, in-call agents, and branch writes are later slices. | partly shipped (scheduling, pairing, and grants) | The live pairing check is pending. | [#22](https://github.com/olafkfreund/RFactory/issues/22#issuecomment-7237993352) |
 | CLI | `rfactory` signs members in, reads project data, starts and ends calls, and follows what Factory heard. It requires a Keycloak device-flow client and a proxy that accepts its bearer tokens. | partly shipped (sign-in, reads, and call control) | Live sign-in and smoke checks are pending. | [#26](https://github.com/olafkfreund/RFactory/issues/26#issuecomment-7237993756) |
@@ -46,6 +46,7 @@ RFactory reads the configured project's cards from CFactory, read-only. A card c
 - **unknown**: any other status, shown as it is.
 
 In a call Factory speaks a two- or three-sentence headline built from the counts. The page shows the full lists.
+Say “Factory, what's next?” to hear up to three ready cards from the project standup, in board order, without an AI call.
 
 **Freshness.** Issue data is `current`, `stale` or `unavailable`, from CFactory's sync state for the configured repository. A stale or failed read is reported as such, never as a gap.
 
@@ -60,7 +61,7 @@ See the [standalone core S1 results](core/RESULTS.md).
 
 ## Without the Factories
 
-RFactory can show a read-only standup of one GitHub repository with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+RFactory can show a read-only standup of one GitHub repository with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -84,9 +85,24 @@ The token is a fine-grained, read-only token for that one repository. It sits in
 
 In this mode calls, the desktop, shares, lookups, changes and the review panel are off. The server refuses to start if calls, the desktop, shares, lookups or changes are switched on; the review panel has no switch and answers 404.
 
+### Brain highlights
+
+The standup page of any standalone source can ask an Ollama model to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
+
+```json
+{
+  "brain": { "kind": "ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b", "approved_hash": "fd98d72546e3290866cc187d4f441ae018b6bd9b95acfe78919520d82e93c4da", "destination": "rfactory-host" },
+  "summary_brain_enabled": true
+}
+```
+
+Set `RFACTORY_SUMMARY_BRAIN=on` in the server environment as well. To approve a destination, first set the scope switch to `false` and `RFACTORY_SUMMARY_BRAIN=off`. From the repository root run `node core/bin/rfactory-standup.js approve-destination --scope <file>`. Paste the printed hash into `brain.approved_hash`, then switch the scope and environment on.
+
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+
 ### Jira
 
-RFactory can also show a read-only standup of one Jira Cloud project with no Factory running. Put this in a scope file (the `brain` block is required but unused here):
+RFactory can also show a read-only standup of one Jira Cloud project with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -127,6 +143,91 @@ Status rules (first match wins):
 
 In this mode calls, the desktop, shares, lookups, changes, the review panel and links to Jira are off.
 
+#### Approved Jira follow-ups from call notes
+
+In a Factory (`source.kind: "cfactory"`) deployment, a project with `jira_read` can also opt into approved Jira follow-ups from call notes by adding a sibling `jira_write` binding alongside `writes_enabled: true` (`RFACTORY_WRITES=on`) and `notes_enabled: true` (`RFACTORY_NOTES=on`). Writes stay off by default and standalone Jira remains read-only.
+
+- **Credential provisioning:** Use a dedicated Jira write account granted only *Browse Projects*, *Create Issues*, and *Transition Issues* on the single configured Jira project. Mount its `write-account-email:api-token` pair in a separate regular mode-`0600` file (no reuse or aliasing of read or CFactory credentials, and never in environment variables or inline in the scope). Configure `RFACTORY_APPROVER_DISPLAY_NAMES` as a JSON map of lowercase approver emails to display names so Jira payloads carry only the email-free attribution line `Approved in RFactory by <display name>`.
+- **Safe renewal:** Create a new API token on the write account, replace the mode-`0600` credential file, restart the server, and then revoke the old token.
+- **Uncertain results:** RFactory never retries a dispatched Jira POST automatically. If a decision ends as `uncertain`, compare the redacted action journal (`/var/lib/rfactory/actions`) against Jira issue history before making any manual change.
+
+See [Jira follow-ups](docs/operator-guide.md#jira-follow-ups) in the operator guide for exact fields, failure behaviour, and rollback.
+
+### Linear
+
+Opt in to a read-only standup for one Linear team with this scope file.
+
+```json
+{
+  "name": "my-linear-team",
+  "source": {
+    "kind": "linear",
+    "team_id": "11111111-2222-3333-4444-555555555555",
+    "token_file": "/run/rfactory/linear-key"
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Use your team's lowercase UUID. To follow a project, replace `team_id` with `project_id` and the project's lowercase UUID. Give the personal API key **Read** permission only, with access to the chosen team or all participating project teams. Put the key in a regular mode-`0600` file at the absolute path in `token_file`. Credentials are file-only. Start `node web/server.js` behind the identity proxy with `RFACTORY_SCOPE_FILE`, `RFACTORY_ALLOWED_EMAILS` and `PORT`. Each member sees the issues visible to that key.
+
+Each standup reads fresh, non-archived issues. Completed issues count as done, started issues as in progress, and triage, backlog and unstarted issues as left. Canceled, duplicate, missing and unfamiliar workflow types count as unknown. Blocked stays zero. The page shows the newest retained issue update. An empty result shows zero counts. When five pages or 500 raw rows leave issues unread, the summary flags the partial count. Live verification is pending.
+
+### GitLab
+
+RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
+
+```json
+{
+  "name": "my-gitlab-project",
+  "source": {
+    "kind": "gitlab",
+    "project": "group/project",
+    "token_file": "/run/rfactory/gitlab-token",
+    "status_label_prefix": "status::"
+  },
+  "mapping": {
+    "labels": {
+      "status::in-progress": "in_progress",
+      "status::blocked": "blocked",
+      "status::done": "done"
+    }
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Start `node web/server.js` with `RFACTORY_SCOPE_FILE` (that file), `RFACTORY_ALLOWED_EMAILS` and `PORT`. The server listens on `127.0.0.1` and trusts the `X-Forwarded-Email` header, so it must sit behind the identity proxy (`deploy/oauth2-proxy.yaml`).
+
+Use a project-scoped `read_api` token (or a dedicated read-only account token) in a file with mode `0600` and never in the environment; renewing it means replacing the file and restarting the server.
+
+State rules (first match wins): mapped labels under `mapping.labels` (unmapped labels starting with `status_label_prefix` or conflicting mapped labels become `unknown`), closed-unmerged merge requests (`unknown`), closed issues or merged merge requests (`done`), exact `blocked` label (`blocked`), failing `head_pipeline` (`failed` or `canceled`) on an open merge request or linked open merge request (`blocked`), open merge request or linked open merge request via `Closes` (`in_progress`), open issue (`left`), and anything else (`unknown`).
+
+In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
+
+### Local Git
+
+To infer a standup from one offline clone, select this scope on the web host. The service needs Git 2.45.0 or newer on its trusted `PATH`. Use the canonical absolute path to a full clone owned by the service user.
+
+```json
+{
+  "name": "local-repository",
+  "source": {
+    "kind": "local-git",
+    "repo_path": "/var/lib/rfactory/repos/local-repository",
+    "active_days": 7
+  },
+  "brain": { "destination": "rfactory-host" },
+  "writes_enabled": false
+}
+```
+
+Run `node web/server.js` with `RFACTORY_SCOPE_FILE`, `RFACTORY_ALLOWED_EMAILS` and `PORT` behind the identity proxy. Members can load the page and run a read-only standup. The scope fixes the clone for every request. The server reads it offline without clone credentials. Refresh it separately, keep other writers away, and pause refresh during snapshots. See the [clone requirements in the operator guide](docs/operator-guide.md#local-git-clone).
+
+The page excludes the cached default branch and symbolic aliases. A tip reachable from the default is **done**. Other tips updated within `active_days` (1–365, default 7) are **in progress**, including the exact cutoff. Older tips are **left**, and unusable or future dates are **unknown**. Squashing or cherry-picking alone does not establish ancestry. The summary uses branch activity as inference and has no tracker data.
+
 ## How the bot hears
 
 During a call, Factory hears either through the meeting platform's live captions (`platform`) or through RFactory's own speech-to-text service (`audio`), selected by `listen` (`auto`, `platform`, or `audio`) and `language`. See [`docs/hearing.md`](docs/hearing.md) for the `auto` rule, fallback when own transcription is not configured, privacy guarantees, environment and scope settings, and rollback.
@@ -149,19 +250,27 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - To change membership, edit `roles.env` and run the bootstrap script. The deployment restarts.
 - Edit the deployment's scope in `scope.cluster.json` in the same configuration directory.
-- To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). Use `--baseline` before a policy change.
+- To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). It also probes the Keycloak JWKS endpoint used by CLI decision verification. Set `RFACTORY_JWKS_URL` to override the default URL. Use `--baseline` before a policy change.
 - To re-seed the shared Claude login, follow `docs/secrets-management.md` in the `factory-gitops` repository, then restart RFactory.
-- `deploy/pod.sh` is for development only.
+- `deploy/pod.sh` is for development only. The old local pod's images and its `rfactory-actions` volume were gone by the 2026-12-12 cleanup day (#37), so no proof build was run. To start the local pod again, rebuild its images first, and expect an empty records volume. The local pod has not been started since the cleanup.
 
 ## Agents (MCP)
 
-- Agents get read-only access through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
+- Both key scopes can read through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
 - To create a key, run `umask 077; printf 'rfk_%s' "$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)" > ~/.config/rfactory/agent-keys/<name>`.
 - Add the agent to `agents` in `scope.cluster.json` (`{ "name": "<name>", "scope": "read", "key_file": "/run/rfactory/keys/agent-<name>", "projects": ["repo:<id>"] }`). Set `RFACTORY_AGENTS=on` for RFactory and run [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
+- To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write.
+- With calls and investigations enabled, a write key can use `propose_investigation` in an authorized live call. Pass the investigation text as `request`. For a project with multiple repositories, also pass `repository` as an exact path or a unique last path segment. A signed-in approver reviews the request and terms on the page before the investigation runs. A spoken request replaces a pending agent proposal. All agent keys together may propose at most two investigations per call.
 - Forward local port `8090` to port `8090` on the RFactory deployment.
 - For Claude Code, point the HTTP MCP client at `http://127.0.0.1:8090/mcp` with the key in an `Authorization: Bearer` header. Keep the key out of command lines, shell history, the environment, and Git.
 - To revoke a key, remove the `agents` entry and `~/.config/rfactory/agent-keys/<name>`. Set `RFACTORY_AGENTS=off` if it was the last key. Run the bootstrap script and wait for the deployment rollout to finish.
 - The agent's model provider receives the data returned by its tools.
+
+## Elevated builds
+
+- By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
+- When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card` and `run_card` require an active `branch-write` grant (amending slice 1 decision 6 for those two actions). `plan_card`, `test_card`, and card edits (`create_card`, `update_card`, `move_card`, `reprioritise_card`) remain unchanged.
+- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`, but cannot stop a build already accepted by CFactory.
 
 ## Updating the feature list
 

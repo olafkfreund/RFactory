@@ -30,15 +30,15 @@ function setup(options = {}) {
     investigate: async (...args) => { calls.push(['investigate', ...args]); return options.investigate ? options.investigate(...args) : { run_id: 'run-1' }; },
     renewLease: async (...args) => { calls.push(['lease', ...args]); return options.lease ? options.lease(...args) : {}; },
     stopInvestigation: async (...args) => { calls.push(['stop', ...args]); return options.stop ? options.stop(...args) : {}; } };
-  const redactor = makeRedactor([]);
+  const redactor = options.redactor || makeRedactor([]);
   const record = options.record || { append: async (entry) => { if (options.append) await options.append(entry); entries.push(entry); }, unfinishedInvestigations: () => options.unfinished || [] };
   const shares = { list: () => ({ running: options.running || null }), openFor: async (...args) => { calls.push(['share', ...args]); if (options.openFor) return options.openFor(...args); return { status: 200, share: { id: 'share-1' } }; },
     close: async (...args) => { calls.push(['close-share', ...args]); } };
   const brain = { summarize: async (...args) => { calls.push(['brain', ...args]); return options.brain ? options.brain(...args) : { text: 'A summary.' }; } };
   const manager = createInvestigationManager({ readSource, writer, brain, shares, record, redactor, clock, log: options.log || (() => {}),
-    scope: { investigations_enabled: true, source: { kind: 'cfactory', repository_id: 7 } },
+    scope: { investigations_enabled: options.scopeEnabled ?? true, source: { kind: 'cfactory', repository_id: 7 } },
     roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,member@example.com', RFACTORY_APPROVERS: 'owner@example.com' }),
-    enabled: true, rebind: options.rebind });
+    enabled: options.enabled ?? true, rebind: options.rebind });
   manager.subscribe((event) => events.push(event));
   return { manager, clock, context, calls, entries, events, readSource };
 }
@@ -752,4 +752,367 @@ test('investigation recovery keeps the project outside its payload', async () =>
   await f.manager.recover();
   assert.equal(f.manager.list().running.project_id, 'repo:2');
   assert.equal(f.entries.at(-1).project_id, 'repo:2');
+});
+
+async function agentFixture(options = {}) {
+  const rows = [], reads = [], pageReads = [];
+  const record = { unfinishedInvestigations: () => [], append: async row => {
+    rows.push(row);
+    await options.append?.(row);
+  } };
+  const f = setup({ rebind: async () => binding, ...options, record });
+  const target = { binding: options.binding || binding, view: projectView(f, pageReads), isLive: () => f.live };
+  const bounded = {
+    investigateAvailable: async () => { reads.push('available'); return options.available ? options.available() : true; },
+    investigationContext: async id => {
+      reads.push(id);
+      return options.context ? options.context(id) : { ...f.context, repository_id: id, repo: target.binding.repositories.find(r => r.id === id).path };
+    },
+  };
+  const propose = (name = 'build', args = { request: 'why...', repository: 'demo' }, generation = 1, project = binding.projectId) =>
+    f.manager.requestAgent(name, project, generation, args, b => {
+      assert.equal(b, target.binding);
+      reads.push('view');
+      return bounded;
+    });
+  f.live = true;
+  await f.manager.recover();
+  await f.manager.startCall(1, target);
+  return Object.assign(f, { rows, reads, pageReads, target, propose });
+}
+
+const rejectProposal = (f, p) => f.manager.reject(p.id, 'owner@example.com', p.hash);
+function unpublished(f, p) {
+  assert.ok(!f.manager.list().pending.some(item => item.id === p.id));
+  assert.ok(!f.manager.list().history.some(item => item.id === p.id));
+  assert.ok(!f.events.some(event => event.investigation.id === p.id));
+}
+function holdAgentRows() {
+  const gates = [];
+  return { gates, append(row) {
+    if (row.origin && row.state === 'proposed') {
+      const gate = deferred();
+      gates.push(gate);
+      return gate.promise;
+    }
+  } };
+}
+
+test('agent investigation proposal is recorded with its origin', async () => {
+  const f = await agentFixture();
+  const { status, investigation: p } = await f.propose();
+  assert.equal(status, 202);
+  const terms = 'Investigate in owner/demo @ aaaaaaa. Read-only; runs `npm test`; at most 30 minutes, 2 M tokens and 200 turns.';
+  for (const item of [p, f.rows[0], f.events[0].investigation, f.manager.list().pending[0]]) {
+    assert.deepEqual(item.origin, { kind: 'mcp', key_name: 'build' });
+    assert.equal(item.approval_text, terms);
+    assert.equal(item.request, 'why...');
+    assert.equal(item.proposed_by, 'MCP: build');
+    assert.equal(item.show_log, false);
+  }
+  assert.equal(f.events.length, 1);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.pageReads, []);
+  assert.equal((await approve(f, p)).status, 200);
+  await until(() => f.manager.list().running?.state === 'running');
+  assert.deepEqual(f.pageReads, [2]);
+  assert.deepEqual(f.reads, ['view', 'available', 2]);
+  assert.ok(f.rows.every(row => row.origin.key_name === 'build'));
+});
+
+test('agent investigation proposal follows the live call before reading', async () => {
+  for (const options of [{ enabled: false }, { scopeEnabled: false }]) {
+    const f = await agentFixture(options);
+    assert.equal((await f.propose()).status, 403);
+    assert.deepEqual(f.reads, []);
+  }
+  const f = await agentFixture();
+  assert.equal((await f.propose('build', undefined, 2)).status, 409);
+  assert.deepEqual(f.reads, []);
+  assert.equal((await f.propose('build', undefined, 1, 'other')).status, 409);
+  assert.deepEqual(f.reads, []);
+  f.live = false;
+  assert.equal((await f.propose()).status, 409);
+  await f.manager.startCall(1);
+  assert.equal((await f.propose()).status, 409);
+  assert.deepEqual(f.reads, []);
+});
+
+for (const stage of ['available', 'context']) {
+  test('agent investigation proposal follows the live call during ' + stage, async () => {
+    for (const ending of ['offline', 'replaced', 'offline with source error']) {
+      const gate = deferred();
+      const f = await agentFixture({ [stage]: () => gate.promise });
+      const result = f.propose();
+      await until(() => f.reads.includes(stage === 'available' ? 'available' : 2));
+      if (ending === 'replaced') await f.manager.startCall(2, f.target);
+      else f.live = false;
+      if (ending === 'offline with source error') gate.reject(Error('source offline'));
+      else gate.resolve(stage === 'available' ? true : { ...f.context, repository_id: 2 });
+      assert.equal((await result).status, 409);
+      if (stage === 'available') assert.deepEqual(f.reads, ['view', 'available']);
+      assert.deepEqual(f.rows, []);
+      assert.deepEqual(f.calls, []);
+      assert.deepEqual(f.manager.list().pending, []);
+    }
+  });
+}
+
+test('agent investigation proposal follows the live call at approval', async () => {
+  const f = await agentFixture();
+  const p = (await f.propose()).investigation;
+  f.live = false;
+  assert.equal((await approve(f, p)).status, 409);
+  assert.equal(f.rows.at(-1).state, 'expired');
+  assert.deepEqual(f.calls, []);
+});
+
+test('agent investigation proposal refuses unsafe or redaction-changing text', async () => {
+  const f = await agentFixture();
+  for (const request of ['', '   ', false, null, 'a'.repeat(2001), 'a\u202eb', 'a\nb', 'a\u2028b', 'a\u2029b', 'password=synthetic']) {
+    assert.equal((await f.propose('build', { request, repository: 'demo' })).status, 400);
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.rows, []);
+  }
+  for (const method of ['logSafe', 'toModel']) {
+    const redactor = { ...makeRedactor([]), [method]: value => value === 'marker' ? '[redacted]' : value };
+    const f = await agentFixture({ redactor });
+    assert.equal((await f.propose('build', { request: 'marker', repository: 'demo' })).status, 400);
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.rows, []);
+  }
+});
+
+test('agent investigation proposal checks the bounded source and context', async () => {
+  for (const [options, status] of [
+    [{ available: () => false }, 403], [{ available: () => { throw Error(); } }, 503],
+    [{ context: () => { throw Error(); } }, 503], [{ context: () => ({ error: true, repository_id: 2 }) }, 503],
+    [{ context: () => ({ repository_id: 1 }) }, 503],
+    ...['repo', 'test_command'].map(field => [{ context: id => ({ repository_id: id, repo: 'owner/demo', sha: SHA,
+      test_command: null, [field]: 'unsafe\u2028here' }) }, 400]),
+    [{ context: id => ({ repository_id: id, repo: {}, sha: SHA, test_command: null }) }, 400],
+    [{ context: id => ({ repository_id: id, repo: 'owner/demo', sha: 'invalid', test_command: null }) }, 400],
+  ]) {
+    const f = await agentFixture(options);
+    assert.equal((await f.propose()).status, status);
+    if (options.available) assert.deepEqual(f.reads, ['view', 'available']);
+    assert.deepEqual(f.rows, []);
+  }
+});
+
+test('agent investigation proposal names one repository of the binding', async () => {
+  for (const repository of [undefined, 'Demo', 'owner', 'demo', 'owner/demo', 'aifactory-demo']) {
+    const f = await agentFixture({ binding: { ...binding, repositories: [...binding.repositories, { id: 3, path: 'other/demo' }] } });
+    const { status, investigation } = await f.propose('build', { request: 'why', repository });
+    const id = { 'owner/demo': 2, 'aifactory-demo': 1 }[repository];
+    assert.equal(status, id ? 202 : 400);
+    if (id) assert.equal(investigation.repository_id, id);
+    else assert.deepEqual(f.reads, []);
+  }
+  const f = await agentFixture({ binding: { ...binding, repositories: binding.repositories.slice(0, 1) } });
+  assert.equal((await f.propose('build', { request: 'why' })).investigation.repository_id, 1);
+});
+
+test('agent investigation proposal yields to a spoken request at its claim point', async () => {
+  const f = await agentFixture();
+  const p = (await f.propose()).investigation;
+  assert.equal((await f.manager.request('why', 'Caller')).status, 400);
+  const context = f.target.view.investigationContext;
+  f.target.view.investigationContext = () => ({ error: true });
+  assert.equal((await f.manager.request('why demo', 'Caller')).status, 503);
+  assert.equal(f.manager.list().pending[0].id, p.id);
+  f.target.view.investigationContext = context;
+  assert.equal((await f.manager.request('why demo', 'Caller')).status, 202);
+  for (const item of [f.rows[1], f.events[1].investigation]) {
+    assert.equal(item.id, p.id);
+    assert.equal(item.state, 'expired');
+    assert.equal(item.reason, 'replaced by a spoken request');
+  }
+  assert.equal((await approve(f, p)).status, 409);
+});
+
+test('agent investigation proposal keeps the slot when approval wins a spoken race', async () => {
+  const f = await agentFixture();
+  const p = (await f.propose()).investigation;
+  const gate = deferred();
+  f.target.view.investigationContext = () => gate.promise;
+  const spoken = f.manager.request('why demo', 'Caller');
+  await tick();
+  assert.equal((await approve(f, p)).status, 200);
+  gate.resolve({ ...f.context, repository_id: 2, repo: 'owner/demo' });
+  assert.equal((await spoken).status, 409);
+  const before = f.reads.length;
+  assert.equal((await f.propose()).status, 409);
+  assert.equal(f.reads.length, before);
+});
+
+test('agent investigation proposal is capped per call', async () => {
+  const f = await agentFixture();
+  for (const key of ['build', 'other']) {
+    const p = (await f.propose(key)).investigation;
+    const before = f.reads.length;
+    assert.equal((await f.propose()).status, 409);
+    assert.equal(f.reads.length, before);
+    assert.equal((await rejectProposal(f, p)).status, 200);
+  }
+  const before = f.reads.length;
+  assert.equal((await f.propose()).status, 409);
+  assert.equal(f.reads.length, before);
+  await f.manager.startCall(2, f.target);
+  assert.equal((await f.propose('build', undefined, 2)).status, 202);
+});
+
+test('agent investigation proposal rechecks capacity after the context read', async () => {
+  for (const blocker of ['pending', 'running', 'allowances']) {
+    const gate = deferred();
+    let first = true;
+    const f = await agentFixture({ context: async id => {
+      if (first) { first = false; await gate.promise; }
+      return { ...f.context, repository_id: id, repo: 'owner/demo' };
+    } });
+    const delayed = f.propose();
+    await until(() => !first);
+    const p = (await f.propose('second')).investigation;
+    if (blocker === 'running') await approve(f, p);
+    if (blocker === 'allowances') {
+      await rejectProposal(f, p);
+      await rejectProposal(f, (await f.propose('third')).investigation);
+    }
+    gate.resolve();
+    assert.equal((await delayed).status, 409);
+    assert.equal(f.rows.filter(r => r.state === 'proposed').length, blocker === 'allowances' ? 2 : 1);
+  }
+});
+
+test('agent investigation proposal keeps its origin after a restart', async () => {
+  const f = await agentFixture();
+  await f.propose();
+  const restarted = setup({ unfinished: f.rows });
+  await restarted.manager.recover();
+  assert.deepEqual(restarted.entries[0].origin, { kind: 'mcp', key_name: 'build' });
+  assert.deepEqual(restarted.events[0].investigation.origin, restarted.entries[0].origin);
+});
+
+test('agent investigation proposal stays private during a held or failed append', async () => {
+  const held = holdAgentRows(), f = await agentFixture(held);
+  for (let i = 0; i < 2; i++) {
+    const result = f.propose();
+    await until(() => held.gates.length > i);
+    const row = f.rows[i];
+    unpublished(f, row);
+    assert.equal((await approve(f, row)).status, 409);
+    assert.equal((await rejectProposal(f, row)).status, 409);
+    assert.equal((await stop(f, row)).status, 409);
+    held.gates[i].reject(Error('record unavailable'));
+    assert.equal((await result).status, 500);
+    unpublished(f, row);
+  }
+  assert.equal((await f.propose()).status, 409);
+  assert.deepEqual(f.rows.map(r => r.state), ['proposed', 'proposed']);
+});
+
+test('agent investigation proposal follows the live call during append', async () => {
+  for (const ending of ['offline', 'replaced', 'failed after replacement']) {
+    const held = holdAgentRows(), f = await agentFixture(held);
+    const result = f.propose();
+    await until(() => held.gates.length === 1);
+    const old = f.rows[0];
+    let next;
+    if (ending === 'offline') f.live = false;
+    else {
+      await f.manager.startCall(2, f.target);
+      const proposed = f.propose('next', undefined, 2);
+      await until(() => held.gates.length === 2);
+      held.gates[1].resolve();
+      next = (await proposed).investigation;
+    }
+    const failed = ending === 'failed after replacement';
+    if (failed) held.gates[0].reject(Error('record unavailable'));
+    else held.gates[0].resolve();
+    assert.equal((await result).status, failed ? 500 : 409);
+    unpublished(f, old);
+    assert.equal((await approve(f, old)).status, 409);
+    assert.deepEqual(f.rows.filter(r => r.id === old.id).map(r => r.state), failed ? ['proposed'] : ['proposed', 'expired']);
+    if (next) {
+      assert.equal(f.manager.list().pending[0].id, next.id);
+      await rejectProposal(f, next);
+      const second = f.propose('next', undefined, 2);
+      await until(() => held.gates.length === 3);
+      held.gates[2].resolve();
+      assert.equal((await second).status, 202);
+    }
+  }
+});
+
+test('agent investigation proposal yields when spoken work owns the slot after append', async () => {
+  for (const approved of [false, true]) {
+    const held = holdAgentRows(), f = await agentFixture(held);
+    const result = f.propose();
+    await until(() => held.gates.length === 1);
+    const spoken = await f.manager.request('why demo', 'Caller');
+    assert.equal(spoken.status, 202);
+    if (approved) await approve(f, spoken.investigation);
+    held.gates[0].resolve();
+    assert.equal((await result).status, 409);
+    unpublished(f, f.rows[0]);
+    assert.deepEqual(f.rows.filter(r => r.origin).map(r => r.state), ['proposed', 'expired']);
+  }
+});
+
+test('agent investigation proposal may still become pending after a spoken proposal that claimed the slot was rejected', async () => {
+  const held = holdAgentRows(), f = await agentFixture(held);
+  const result = f.propose();
+  await until(() => held.gates.length === 1);
+  const spoken = await f.manager.request('why demo', 'Caller');
+  assert.equal((await rejectProposal(f, spoken.investigation)).status, 200);
+  held.gates[0].resolve();
+  const { status, investigation: p } = await result;
+  assert.equal(status, 202);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.manager.approve(p.id, 'member@example.com', p.hash)).status, 403);
+  assert.equal((await approve(f, p)).status, 200);
+});
+
+test('agent investigation proposal lets a second agent use the second allowance while the first append is in flight', async () => {
+  for (const rejectFirst of [true, false]) {
+    const held = holdAgentRows(), f = await agentFixture(held);
+    const a = f.propose('a');
+    await until(() => held.gates.length === 1);
+    const b = f.propose('b');
+    await until(() => held.gates.length === 2);
+    assert.equal((await f.propose('c')).status, 409);
+    held.gates[0].resolve();
+    const first = await a;
+    assert.equal(first.status, 202);
+    if (rejectFirst) await rejectProposal(f, first.investigation);
+    held.gates[1].resolve();
+    const second = await b;
+    assert.equal(second.status, rejectFirst ? 202 : 409);
+    if (rejectFirst) await rejectProposal(f, second.investigation);
+    else {
+      unpublished(f, f.rows[1]);
+      assert.deepEqual(f.rows.filter(r => r.origin.key_name === 'b').map(r => r.state), ['proposed', 'expired']);
+      await rejectProposal(f, first.investigation);
+    }
+    assert.equal((await f.propose('c')).status, 409);
+    assert.equal(f.rows.filter(r => r.state === 'proposed').length, 2);
+  }
+});
+
+test('agent investigation proposal checks expiry after append and uses the remaining time', async () => {
+  for (const remaining of [0, 1]) {
+    const held = holdAgentRows(), f = await agentFixture(held);
+    const result = f.propose();
+    await until(() => held.gates.length === 1);
+    const row = f.rows[0];
+    f.clock.advance(Date.parse(row.expires_at) - f.clock.now() - remaining);
+    held.gates[0].resolve();
+    assert.equal((await result).status, remaining ? 202 : 409);
+    if (remaining) {
+      assert.equal(f.manager.list().pending[0].id, row.id);
+      f.clock.advance(1);
+      assert.deepEqual(f.manager.list().pending, []);
+    } else unpublished(f, row);
+    assert.deepEqual(f.rows.map(r => r.state), ['proposed', 'expired']);
+  }
 });

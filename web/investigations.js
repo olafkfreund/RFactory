@@ -1,7 +1,9 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { hashPayload, revalidate, investigationApprovalText, INVESTIGATION_LIMITS } = require('@rfactory/core/src/actions/allowlist.js');
+const { hashPayload, revalidate, investigationApprovalText, investigationTermsText, INVESTIGATION_LIMITS } = require('@rfactory/core/src/actions/allowlist.js');
+
+const { UNSAFE_DISPLAY } = require('./actions.js');
 
 const PROPOSAL_MS = 10 * 60 * 1000;
 const RUN_MS = 30 * 60 * 1000;
@@ -84,12 +86,15 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   const slots = new Set(); // what blocks a new investigation: the approved one, or every unresolved one after a restart
   let generation;
   let callTarget;
+  let agentProposals = 0;
   let recovered = false;
 
   function publicEntry(entry) {
     return safe({ ...entry.payload, hash: entry.hash, state: entry.state,
+      ...(entry.origin ? { origin: entry.origin } : {}),
       ...(entry.project_id ? { project_id: entry.project_id } : {}),
-      ...(entry.state === 'proposed' ? { approval_text: investigationApprovalText(entry.payload) } : {}),
+      ...(entry.state === 'proposed' ? { approval_text: entry.origin?.kind === 'mcp'
+        ? investigationTermsText(entry.payload) : investigationApprovalText(entry.payload) } : {}),
       ...(entry.approved_by ? { approved_by: entry.approved_by } : {}),
       ...(entry.card_key ? { card_key: entry.card_key } : {}),
       ...(entry.run_id ? { run_id: entry.run_id } : {}),
@@ -125,6 +130,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   function row(entry, state, extra) {
     entry.state = state;
     return safe({ ...entry.payload, kind: 'investigation', hash: entry.hash, state,
+      ...(entry.origin ? { origin: entry.origin } : {}),
       ...(entry.project_id ? { project_id: entry.project_id } : {}),
       ...(entry.approved_by ? { approved_by: entry.approved_by } : {}),
       ...(entry.card_key ? { card_key: entry.card_key } : {}),
@@ -289,19 +295,29 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     })();
     return entry.stopPromise;
   }
-  function expire(entry, decision) {
+  // reason: why it lapsed (#151); decision: a manual stop's attribution (#26). Returns whether the row was recorded.
+  function expire(entry, reason, decision) {
     if (entry.state !== 'proposed') return;
     clear(entry.proposalTimer);
     if (pending === entry) pending = undefined;
     entry.finished = true;
-    return note(entry, 'expired', decision);
+    if (reason) entry.reason = reason;
+    return note(entry, 'expired', { ...(reason ? { reason } : {}), ...decision });
   }
+  function proposalPayload(context, repository, project, text, speaker, show_log) {
+    return Object.freeze({ id: randomUUID(), kind: 'investigate', repo: context.repo, sha: context.sha,
+      ...(repository ? { project_id: project, repository_id: repository.id } : {}),
+      request: safe(String(text)), test_command: context.test_command, limits: { ...INVESTIGATION_LIMITS },
+      show_log, proposed_by: safe(String(speaker || 'Unknown')),
+      proposed_at: new Date(now()).toISOString(), expires_at: new Date(now() + PROPOSAL_MS).toISOString() });
+  }
+  const spokenPending = () => pending && pending.origin?.kind !== 'mcp';
   async function request(text, speaker, show_log = false, { captionsMode = false } = {}) {
     if (!enabled || !scope.investigations_enabled) return reply(403, OFF);
     if (typeof show_log !== 'boolean') return reply(400, "I can't do that.");
     if (generation === undefined) return reply(409, 'There is no call right now.');
     if (slots.size) return reply(409, 'An investigation is already in progress.');
-    if (pending) return reply(409, 'An investigation is waiting for approval.');
+    if (spokenPending()) return reply(409, 'An investigation is waiting for approval.');
     const call = generation;
     const target = callTarget;
     const source = target?.view || readSource;
@@ -316,13 +332,10 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     } catch { return reply(503, 'The investigation context is unavailable.'); }
     if (call !== generation) return reply(409, 'The call has ended.');
     if (context?.error || context?.repository_id !== (repository?.id ?? scope.source?.repository_id)) return reply(503, 'The investigation context is unavailable.');
-    const payload = Object.freeze({ id: randomUUID(), kind: 'investigate', repo: context.repo, sha: context.sha,
-      ...(repository ? { project_id: target.binding.projectId, repository_id: repository.id } : {}),
-      request: safe(String(text)), test_command: context.test_command, limits: { ...INVESTIGATION_LIMITS },
-      show_log, proposed_by: safe(String(speaker || 'Unknown')),
-      proposed_at: new Date(now()).toISOString(), expires_at: new Date(now() + PROPOSAL_MS).toISOString() });
+    const payload = proposalPayload(context, repository, target?.binding?.projectId, text, speaker, show_log);
     if (!revalidate(payload, now(), { scope, repo: context.repo, redactor })) return reply(400, "I can't do that.");
-    if (pending || slots.size) return reply(409, 'An investigation is already in progress.');
+    if (spokenPending() || slots.size) return reply(409, 'An investigation is already in progress.');
+    if (pending) expire(pending, 'replaced by a spoken request');
     const entry = { payload, hash: hashPayload(payload), generation: call,
       ...(!repository && target?.projectId ? { project_id: target.projectId } : {}), state: 'proposed', token: 0, view: source };
     pending = entry;
@@ -335,6 +348,56 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     const boardRunning = show_log && shares?.list?.().running?.view === 'board';
     return reply(202, `Approve the investigation on the RFactory page.${boardRunning ? ' To show the log, stop the board share first.' : ''}`,
       publicEntry(entry));
+  }
+  async function requestAgent(name, project, callGeneration, { request, repository }, viewOf) {
+    if (!enabled || !scope.investigations_enabled) return reply(403, OFF);
+    const target = callTarget;
+    const live = () => generation === callGeneration && !!target?.binding &&
+      target.binding.projectId === project && target.isLive?.() === true;
+    const unavailable = () => reply(409, 'The call or investigation slot is unavailable.');
+    const badRequest = () => reply(400, "I can't do that.");
+    const sourceError = () => reply(503, 'The investigation context is unavailable.');
+    if (!live()) return unavailable();
+    if (typeof request !== 'string' || !request.trim() || request.length > 2000 || UNSAFE_DISPLAY.test(request) ||
+        safe(request) !== request || redactor.toModel(request) !== request) return badRequest();
+    const matches = repository === undefined ? target.binding.repositories : target.binding.repositories.filter(
+      repo => repo.path === repository || repo.path.split('/').at(-1) === repository);
+    if (matches.length !== 1) return badRequest();
+    const [selected] = matches;
+    const atCapacity = () => pending || slots.size || agentProposals >= 2;
+    if (atCapacity()) return unavailable();
+    let context;
+    try {
+      const view = viewOf(target.binding);
+      const available = await view.investigateAvailable();
+      if (!live()) return unavailable();
+      if (!available) return reply(403, OFF);
+      context = await view.investigationContext(selected.id);
+    } catch { return live() ? sourceError() : unavailable(); }
+    if (!live()) return unavailable();
+    if (context?.error || context?.repository_id !== selected.id) return sourceError();
+    if (typeof context.repo !== 'string' || UNSAFE_DISPLAY.test(context.repo) ||
+        (context.test_command !== null && UNSAFE_DISPLAY.test(context.test_command))) return badRequest();
+    const payload = proposalPayload(context, selected, project, request, 'MCP: ' + name, false);
+    if (!revalidate(payload, now(), { scope, repo: context.repo, redactor })) return badRequest();
+    if (atCapacity()) return unavailable();
+    agentProposals++;
+    const entry = { payload, hash: hashPayload(payload), generation: callGeneration, isLive: live,
+      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), view: target.view, token: 0 };
+    const item = row(entry, 'proposed', { approval_text: investigationTermsText(payload) });
+    try { await record.append(item); }
+    catch { return reply(500, 'The investigation could not be recorded.'); }
+    const remaining = Date.parse(payload.expires_at) - now();
+    if (!live() || remaining <= 0 || pending || slots.size) {
+      try { await record.append(row(entry, 'expired')); }
+      catch (error) { log(`investigation record failed (${payload.id} expired): ${safe(String(error?.message))}`); }
+      return unavailable();
+    }
+    pending = entry;
+    entry.proposalTimer = timer(() => expire(entry), remaining);
+    entry.proposalTimer.unref?.();
+    show(entry, item);
+    return reply(202, 'Approve the investigation on the RFactory page.', publicEntry(entry));
   }
   async function start(entry, token) {
     try {
@@ -424,7 +487,8 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     const entry = pending;
     if (!entry || entry.payload.id !== id || entry.hash !== hash || entry.state !== 'proposed') return reply(409, 'This investigation is no longer pending.');
     if (slots.size) return reply(409, 'An investigation is already in progress.');
-    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation) { expire(entry); return reply(409, 'This investigation has expired.'); }
+    if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation ||
+        (entry.isLive && !entry.isLive())) { expire(entry); return reply(409, 'This investigation has expired.'); }
     pending = undefined;
     slots.add(entry); // the slot is claimed before the first await.
     clear(entry.proposalTimer);
@@ -458,7 +522,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (!roles.has(email, 'member') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
     const decision = { decision: 'stop', source, stopped_by: email.trim().toLowerCase() };
     if (pending && pending.payload.id === id) {
-      if (!await expire(pending, decision)) return reply(500, 'Investigation stopped. The stop could not be recorded.');
+      if (!await expire(pending, undefined, decision)) return reply(500, 'Investigation stopped. The stop could not be recorded.');
       return reply(200, 'Investigation stopped.');
     }
     const entry = [...slots].find((item) => item.payload.id === id);
@@ -474,6 +538,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   function list() { const active = [...slots].map(publicEntry); return { pending: pending ? [publicEntry(pending)] : [],
     running: active[0] || null, active, history: history.map(safe) }; }
   async function endCall() {
+    agentProposals = 0;
     generation = undefined;
     callTarget = undefined;
     const ending = [...slots]; // taken now: a new call's investigation is not ours to stop
@@ -492,6 +557,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
         ...(Object.hasOwn(item, 'repository_id') ? { project_id: item.project_id, repository_id: item.repository_id } : {}),
         request: item.request, test_command: item.test_command, limits: item.limits, show_log: item.show_log,
         proposed_by: item.proposed_by, proposed_at: item.proposed_at, expires_at: item.expires_at },
+      ...(item.origin ? { origin: item.origin } : {}),
       hash: item.hash, approved_by: item.approved_by, card_key: item.card_key, run_id: item.run_id,
       generation, ...(!Object.hasOwn(item, 'repository_id') && item.project_id ? { project_id: item.project_id } : {}),
       state: 'uncertain', token: 0, stopping: true, stopReason: 'restart', stopAt: now() };
@@ -509,7 +575,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     }
     recovered = true;
   }
-  return { request, approve, reject, stop, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  return { request, requestAgent, approve, reject, stop, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover, summarize };
 }
 

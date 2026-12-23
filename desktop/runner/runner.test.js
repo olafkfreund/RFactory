@@ -835,3 +835,131 @@ test('Meet startup diagnostics join guest observations to the reserved desktop a
     }
   }
 });
+
+const cardFrame = (key = 'FCT-12', title = 'Fix build') => ({
+  project: 'factory', repository_id: 2, at: '2026-11-19T00:00:00.000Z',
+  card: { key, title, column: 'in_progress', priority: 2, tier: 'hard', stages: { plan: 'done', code: 'running', test: 'none' } },
+});
+
+test('card view round-trips tagged view-open and view-data across client, runner and guest wire; untagged card update is refused', async (t) => {
+  const ctx = await withWorker({ onWrite: (conn, message) => {
+    if (message.type === 'view-close') conn.reply({ type: 'view-closed', share_id: message.share_id, action_id: message.action_id });
+    else if (message.action_id) conn.reply({ type: 'action-result', action_id: message.action_id, ok: true });
+  } });
+  const server = http.createServer(createHandler(ctx.lc, { tls: false }));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  const cert = path.join(dir, 'dummy'); fs.writeFileSync(cert, 'x');
+  t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const client = createRunnerClient({ url: `https://127.0.0.1:${server.address().port}`, key: cert, cert, ca: cert, request: http.request });
+  const first = cardFrame('FCT-12', 'Initial');
+  const second = cardFrame('FCT-12', 'Updated');
+  assert.equal((await client.viewOpen({ desktop_id: ctx.id, share_id: 'c1', nonce: 'n', view: 'card', data: first })).status, 200);
+  assert.equal(ctx.conns[0].out.at(-1).type, 'view-open');
+  assert.equal(ctx.conns[0].out.at(-1).view, 'card');
+  assert.deepEqual(ctx.conns[0].out.at(-1).data, first);
+  assert.equal((await client.viewData({ desktop_id: ctx.id, share_id: 'c1', view: 'card', data: second })).status, 200);
+  assert.equal(ctx.conns[0].out.at(-1).type, 'view-data');
+  assert.equal(ctx.conns[0].out.at(-1).view, 'card');
+  assert.deepEqual(ctx.conns[0].out.at(-1).data, second);
+  // Untagged card update is refused by runner and never sent to guest.
+  const before = ctx.conns[0].out.length;
+  const untagged = await client.viewData({ desktop_id: ctx.id, share_id: 'c1', data: second });
+  assert.equal(untagged.status, 400);
+  assert.equal(untagged.body.error, 'bad-message');
+  assert.equal(ctx.conns[0].out.length, before);
+  // Legacy untagged board and tagged log updates remain valid.
+  const board = { project: 'factory', at: '2026-11-19T00:00:00.000Z',
+    columns: Object.fromEntries(['backlog', 'ready', 'in_progress', 'blocked', 'done'].map((k) => [k, { total: 0, shown: 0, omitted: 0 }])), cards: [] };
+  const log = { repo: 'notes-api', sha: 'a'.repeat(40), at: '2026-11-19T00:00:00.000Z', lines: ['ok'] };
+  assert.equal((await client.viewData({ desktop_id: ctx.id, share_id: 'b1', data: board })).status, 200);
+  assert.equal('view' in ctx.conns[0].out.at(-1), false);
+  assert.equal((await client.viewData({ desktop_id: ctx.id, share_id: 'l1', view: 'log', data: log })).status, 200);
+  assert.equal(ctx.conns[0].out.at(-1).view, 'log');
+});
+
+test('mixed-version card view-open rejects at old runner or old guest without share-start, board retry or running state', async (t) => {
+  const { createShareDesktop } = require('../../web/share-desktop.js');
+  // Board/log-only validator representing the pre-card protocol copy packaged in runner and desktop/guest/agent.nix:26.
+  const preCardValid = (m) => !['view-open', 'view-data'].includes(m?.type)
+    || ((m.view === undefined ? m.type === 'view-data' : ['board', 'log'].includes(m.view)) && !('card' in (m.data || {})));
+
+  async function runScenario(mode) {
+    const guestDrops = [];
+    const guestHandled = [];
+    const routes = [];
+    const events = [];
+    let runningAck = false;
+    const ctx = await withWorker({ onWrite: (conn, message) => {
+      if (mode === 'old-guest-refuse' && !preCardValid(message)) {
+        guestDrops.push('guest-refused');
+        return conn.reply({ type: 'action-result', action_id: message.action_id, ok: false });
+      }
+      guestHandled.push(message);
+      if (message.action_id) conn.reply({ type: 'action-result', action_id: message.action_id, ok: true });
+    } });
+    if (mode === 'old-guest-drop') {
+      // Simulate the pre-card guest image decoder that drops tagged card frames before agent.handle.
+      ctx.conns[0].decoder = dec((m) => {
+        if (!preCardValid(m)) { guestDrops.push('wrong-schema-or-unknown-type'); return; }
+        ctx.conns[0].out.push(m);
+      }, (r) => guestDrops.push(r));
+    }
+    const lc = mode === 'old-runner'
+      ? { ...ctx.lc, viewOpen: async (_id, b) => (preCardValid({ type: 'view-open', ...b }) ? ctx.lc.viewOpen(_id, b) : { error: 'bad-message' }) }
+      : { ...ctx.lc, viewOpen: (id, b) => ctx.lc.viewOpen(id, b, 60) };
+    const handler = createHandler(lc, { tls: false });
+    const server = http.createServer(handler);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-mixed-'));
+    const cert = path.join(dir, 'dummy'); fs.writeFileSync(cert, 'x');
+    t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    const client = createRunnerClient({ url: `https://127.0.0.1:${server.address().port}`, key: cert, cert, ca: cert, request: http.request });
+    const runner = { ...client, call(route, body) {
+      routes.push([route, body]);
+      return client.call(route, body);
+    } };
+    const desktop = createShareDesktop({ runner, desktopId: ctx.id });
+    desktop.onEvent((e) => events.push(e));
+    let error = null;
+    try {
+      await desktop.openView('c1', 'manager-nonce', cardFrame('FCT-12'), 'card');
+      await desktop.startShare('c1');
+      runningAck = true;
+      await desktop.updateView('c1', cardFrame('FCT-12', 'Updated'));
+    } catch (e) {
+      error = e;
+    }
+    return { error, routes, guestDrops, guestHandled, sharing: ctx.lc.list()[0].sharing, guestOut: ctx.conns[0].out, runningAck, events };
+  }
+
+  // 1. New server + old runner + new guest: rejected at old runner, never reaches guest.
+  const oldRunner = await runScenario('old-runner');
+  assert.match(oldRunner.error?.message || '', /runner-refused: view-open/);
+  assert.equal(oldRunner.guestOut.some((m) => m.type === 'view-open'), false);
+  assert.deepEqual(oldRunner.guestHandled.filter((m) => m.type !== 'call-config'), []);
+  assert.deepEqual(oldRunner.routes.map(([route, body]) => [route, body.view]), [['view-open', 'card']]);
+  assert.equal(oldRunner.sharing, false);
+  assert.equal(oldRunner.runningAck, false);
+  assert.equal(oldRunner.events.some((e) => e.type === 'running'), false);
+
+  // 2. New server + new runner + old guest: passes runner, rejected at guest, propagated to server.
+  for (const mode of ['old-guest-drop', 'old-guest-refuse']) {
+    const oldGuest = await runScenario(mode);
+    assert.match(oldGuest.error?.message || '', /runner-refused: view-open/, mode);
+    assert.deepEqual(oldGuest.guestDrops, [mode === 'old-guest-drop' ? 'wrong-schema-or-unknown-type' : 'guest-refused'], mode);
+    assert.equal(oldGuest.guestHandled.some((m) => m.type === 'view-open'), false, mode);
+    assert.deepEqual(oldGuest.routes.map(([route, body]) => [route, body.view]), [['view-open', 'card']]);
+    assert.equal(oldGuest.sharing, false, mode);
+    assert.equal(oldGuest.runningAck, false, mode);
+    assert.equal(oldGuest.events.some((e) => e.type === 'running'), false, mode);
+  }
+
+  // 3. Current runner + current guest positive control.
+  const current = await runScenario('current');
+  assert.equal(current.error, null);
+  assert.equal(current.runningAck, true);
+  assert.equal(current.sharing, true);
+  assert.deepEqual(current.guestHandled.filter((m) => m.type !== 'call-config').map((m) => [m.type, m.view]),
+    [['view-open', 'card'], ['share-start', undefined], ['view-data', 'card']]);
+});

@@ -43,6 +43,69 @@ test('loads CFactory and Claude CLI scope, collecting the key for redaction', ()
   } finally { f.cleanup(); }
 });
 
+test('stage stop requires a boolean and a writable CFactory source', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const env = { RFACTORY_WRITES: 'on' };
+  f.scope.stage_stop_enabled = 'true';
+  assert.throws(() => f.load(), /^Error: stage-stop-enabled$/);
+  f.scope.stage_stop_enabled = true;
+  assert.throws(() => f.load(), /^Error: stage-stop-enabled$/);
+  f.scope.writes_enabled = true;
+  f.scope.source.write_key_file = f.keyFile;
+  assert.equal(f.load([], env).stage_stop_enabled, true);
+  f.scope.source.kind = 'github';
+  assert.throws(() => f.load([], env), /^Error: stage-stop-enabled$/);
+  f.scope.source.kind = 'linear';
+  assert.throws(() => f.load([], env), /^Error: invalid-scope$/);
+});
+
+test('summary brain: switch mismatch, unsupported pair, key, URL credentials and hash mismatch are refused', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const on = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const fails = (env, message) => assert.throws(() => f.load([], env), { message });
+  fails(on, 'summary-brain-enabled-env');
+  f.scope.summary_brain_enabled = false;
+  fails({ RFACTORY_SUMMARY_BRAIN: '' }, 'summary-brain-enabled-env');
+  assert.deepEqual(f.load([], { RFACTORY_SUMMARY_BRAIN: 'off' }), f.scope);
+  f.scope.summary_brain_enabled = 'true';
+  fails(on, 'summary-brain-enabled');
+  f.scope.summary_brain_enabled = true;
+  fails({}, 'summary-brain-enabled');
+
+  const brain = { kind: 'ollama', base_url: 'http://localhost:11434/v1', model: 'demo/model:1', destination: 'rfactory-host' };
+  brain.approved_hash = destinationHash(brain);
+  f.scope.brain = brain;
+  fails(on, 'invalid-summary-brain'); // CFactory source
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  for (const source of [
+    { kind: 'github', owner: 'demo', repo: 'repo' },
+    { kind: 'gitlab', project: 'demo/repo', token_file: f.keyFile },
+    { kind: 'jira', project: 'DEMO', cloud_id: id, email: 'user@example.test', token_file: f.keyFile },
+    { kind: 'linear', team_id: id, token_file: f.keyFile },
+    { kind: 'local-git', repo_path: '/demo/repo' },
+  ]) {
+    f.scope.source = source;
+    assert.deepEqual(f.load([], on), f.scope);
+  }
+  for (const override of [
+    { kind: 'openai-compat' }, { api_key_env: '' }, { key_file: null }, { destination: 'third-party' },
+    { model: 'invalid model' }, { model: 123 }, { model: 'a'.repeat(81) },
+    ...['invalid', 'ftp://example.test', 'http://demo@example.test', 'https://:demo@example.test',
+      'https://example.test/?x=1', 'https://example.test/#part', 'https://example.test/?', 'https://example.test/#']
+      .map(base_url => ({ base_url })),
+  ]) {
+    f.scope.brain = { ...brain, ...override };
+    f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+    fails(on, 'invalid-summary-brain');
+  }
+  f.scope.brain = { ...brain, base_url: 'https://example.test/v1', destination: 'other-machine' };
+  fails(on, 'invalid-summary-brain');
+  f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+  assert.deepEqual(f.load([], on), f.scope);
+});
+
 test('provider choices are project-specific, destination approved and backed by a private key file', (t) => {
   const f = fixture(); t.after(f.cleanup);
   const keyFile = path.join(path.dirname(f.keyFile), 'broker-openai');
@@ -83,6 +146,85 @@ test('provider choices are project-specific, destination approved and backed by 
   assert.deepEqual(f.load([], { NODE_EXTRA_CA_CERTS: '/etc/ssl/local.pem', NODE_TLS_REJECT_UNAUTHORIZED: '1' }), f.scope);
   fs.chmodSync(keyFile, 0o644);
   assert.throws(() => f.load(), /openai-key-file-mode/);
+});
+
+test('a project approves a Gemini destination with a broker key and refuses changed or overridden ones', (t) => {
+  const f = fixture(); t.after(f.cleanup);
+  const keyFile = f.keyFile + '-google';
+  const credential = 'g'.repeat(32);
+  fs.writeFileSync(keyFile, credential, { mode: 0o600 });
+  const approve = (config) => ({ ...config, approved_hash: destinationHash({ ...config, kind: config.provider }) });
+  const gemini = approve({ provider: 'google', model: 'gemini-2.5-flash',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', key_file: keyFile,
+    input_usd_per_million: 1, output_usd_per_million: 5 });
+  const primary = { id: 'repo:2', providers: [gemini] };
+  const secondary = { id: 'repo:3', providers: [gemini] };
+  f.scope.lookups_enabled = true;
+  f.scope.projects = { allow: [primary] };
+
+  const secrets = [], extras = {};
+  assert.deepEqual(projectProviders(f.load(secrets, { OPENAI_API_KEY: '' }, extras), primary.id), [gemini]);
+  assert.equal(extras.googleKeys.get(keyFile), credential);
+  assert.equal(makeRedactor(secrets).toModel(`credential ${credential}`), 'credential [redacted]');
+
+  for (const [providers, message] of [
+    [[gemini, gemini], 'invalid-providers'],
+    [[{ ...gemini, key_file: 'relative' }], 'invalid-providers'],
+    [[{ ...gemini, output_usd_per_million: 0 }], 'invalid-providers'],
+    [[{ ...gemini, model: 'gemini-2.5-pro' }], 'destination-changed'],
+    [[approve({ ...gemini, base_url: 'https://wrong.example/v1beta' })], 'destination-changed'],
+    ...['gemini-a..b', 'gemini-a/b', 'gpt-5-mini', 'gemini-' + 'a'.repeat(74)].map((model) =>
+      [[approve({ ...gemini, model })], 'destination-changed']),
+  ]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message });
+  }
+  primary.providers = [gemini];
+  for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GEMINI_BASE_URL',
+    'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY']) {
+    assert.throws(() => f.load([], { [name]: '' }), { message: 'destination-override' });
+  }
+  assert.throws(() => f.load([], { NODE_TLS_REJECT_UNAUTHORIZED: '0' }), { message: 'destination-override' });
+
+  fs.chmodSync(keyFile, 0o644);
+  assert.throws(() => f.load(), { message: 'google-key-file-mode' });
+  fs.chmodSync(keyFile, 0o600);
+  fs.writeFileSync(keyFile, 'g'.repeat(5));
+  assert.throws(() => f.load(), { message: 'invalid-google-key' });
+
+  const shared = 'sk-' + 's'.repeat(32);
+  fs.writeFileSync(keyFile, shared);
+  const openAi = approve({ ...gemini, provider: 'openai', model: 'gpt-5-mini', base_url: 'https://api.openai.com/v1' });
+  for (const providers of [[openAi, gemini], [gemini, openAi]]) {
+    primary.providers = providers;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  const linkedFile = keyFile + '-link';
+  fs.symlinkSync(keyFile, linkedFile);
+  primary.providers = [openAi];
+  secondary.providers = [{ ...gemini, key_file: linkedFile }];
+  for (const allow of [[primary, secondary], [secondary, primary]]) {
+    f.scope.projects.allow = allow;
+    assert.throws(() => f.load(), { message: 'invalid-providers' });
+  }
+  f.scope.projects.allow = [primary, secondary];
+  primary.providers = secondary.providers = [gemini];
+  const sharedExtras = {};
+  assert.deepEqual(f.load([], {}, sharedExtras), f.scope);
+  assert.equal(sharedExtras.googleKeys.get(keyFile), shared);
+
+  f.scope.projects.allow = [primary];
+  const sourceLink = f.keyFile + '-link';
+  fs.symlinkSync(f.keyFile, sourceLink);
+  for (const key_file of [f.keyFile, sourceLink]) {
+    primary.providers = [{ ...gemini, key_file }];
+    assert.throws(() => f.load(), { message: 'provider-credential-reuse' });
+  }
+
+  primary.providers = [{ provider: 'anthropic', model: 'default' }, openAi];
+  const openAiExtras = {};
+  assert.deepEqual(f.load([], { GEMINI_API_KEY: '' }, openAiExtras), f.scope);
+  assert.equal(Object.hasOwn(openAiExtras, 'googleKeys'), false);
 });
 
 test('avatar accepts anchored ids, non-empty choices and random, and rejects invalid values', () => {
@@ -239,6 +381,27 @@ test('investigations_enabled needs both switches and writes; the env alone canno
   } finally { f.cleanup(); }
 });
 
+test('elevated_builds_enabled needs both switches and writes; the env alone cannot turn elevated-builds on', () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), f.scope); // absent means off
+    assert.deepEqual(f.load([], { RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => f.load(), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'off' }), /elevated-builds-enabled/);
+    assert.throws(() => f.load([], { RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-need-writes/);
+    f.scope.writes_enabled = true;
+    f.scope.source.write_key_file = f.keyFile;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), f.scope);
+    f.scope.elevated_builds_enabled = false;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: '' }), f.scope);
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on', RFACTORY_ELEVATED_BUILDS: 'on' }), /elevated-builds-enabled-env/);
+    f.scope.elevated_builds_enabled = 'yes';
+    assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /elevated-builds-enabled/);
+  } finally { f.cleanup(); }
+});
+
 test('notes_enabled needs the env and a Claude brain; the env alone cannot turn notes on', () => {
   const f = fixture();
   try {
@@ -380,6 +543,9 @@ test('GitHub token_file loads into secrets and extras after checking the file', 
     const absentSecrets = [], absentExtras = {};
     assert.deepEqual(load(absentSecrets, absentExtras), f.scope);
     assert.deepEqual([absentSecrets, absentExtras], [[], {}]);
+    f.scope.elevated_builds_enabled = true;
+    assert.throws(() => load(), /invalid-scope/);
+    delete f.scope.elevated_builds_enabled;
     f.scope.writes_enabled = true;
     fs.writeFileSync(file, JSON.stringify(f.scope));
     assert.throws(() => loadScope(file, { RFACTORY_WRITES: 'on' }), /invalid-scope/);
@@ -427,7 +593,7 @@ test('Jira scope validates fields, reads a 0600 token and redacts both credentia
     }
 
     const off = { ...scope };
-    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'notes']) {
+    for (const flag of ['writes', 'lookups', 'shares', 'investigations', 'elevated_builds', 'notes']) {
       const field = flag + '_enabled';
       const enabled = { ...scope, [field]: true };
       fails('invalid-scope', enabled);
@@ -505,6 +671,24 @@ test('projects.allow: 1 to 50 unique project ids, nothing else', () => {
   } finally { f.cleanup(); }
 });
 
+test('MCP write key scope is accepted', () => {
+  const f = fixture();
+  try {
+    const dir = path.dirname(f.keyFile);
+    const agentKey = 'rfk_' + 'w'.repeat(32);
+    const keyFile = path.join(dir, 'writer');
+    fs.writeFileSync(keyFile, agentKey, { mode: 0o600 });
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.agents = [{ name: 'writer', scope: 'write', key_file: keyFile, projects: ['repo:2'] }];
+    const file = path.join(dir, 'scope.json');
+    fs.writeFileSync(file, JSON.stringify(f.scope));
+    const secrets = [], extras = {};
+    loadScope(file, { RFACTORY_AGENTS: 'on' }, secrets, extras);
+    assert.deepEqual(extras.agents, [{ name: 'writer', scope: 'write', projects: ['repo:2'], key: agentKey }]);
+    assert.ok(secrets.includes(agentKey));
+  } finally { f.cleanup(); }
+});
+
 test('agents: C1 rules, switch and output', () => {
   const f = fixture();
   try {
@@ -540,7 +724,7 @@ test('agents: C1 rules, switch and output', () => {
     fails([{ name: 'x', scope: 'read', key_file: keyPath('x'), projects: ['repo:2'], extra: 1 }].map(({ extra, ...o }) => { delete o.projects; return o; }), 'invalid-agents');
     for (const name of ['', 'A', 'a_b', 'a'.repeat(33), 5]) fails([entry({ name })], 'invalid-agents');
     fails([entry(), entry()], 'invalid-agents');
-    fails([entry({ scope: 'write' })], 'invalid-agents');
+    fails([entry({ scope: 'admin' })], 'invalid-agents');
     for (const projects of [[], 'repo:2', ['repo:9'], ['repo:2', 'repo:2']]) fails([entry({ projects })], 'invalid-agents');
     fails([entry({ key_file: 'relative' })], 'invalid-agents');
     fails([entry({ key_file: keyPath('loose', agentKey, 0o644) })], 'agent-key-file-mode');
@@ -652,6 +836,24 @@ test('the README Jira scope file loads', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+for (const kind of ['gitlab', 'linear']) test('the README ' + kind + ' scope file loads', () => {
+  const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
+  const blocks = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => JSON.parse(m[1]));
+  const scope = blocks.find((b) => b.source?.kind === kind);
+  assert.ok(scope, 'expected a ' + kind + ' JSON block in README.md');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-scope-'));
+  try {
+    const tokenFile = path.join(dir, 'token');
+    fs.writeFileSync(tokenFile, 'synthetic-readme-token\n', { mode: 0o600 });
+    scope.source.token_file = tokenFile;
+    const file = path.join(dir, 'scope.json');
+    fs.writeFileSync(file, JSON.stringify(scope));
+    const extras = {};
+    assert.deepEqual(loadScope(file, {}, [], extras), scope);
+    assert.equal(extras[kind + 'Token'], 'synthetic-readme-token');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('Factory projects validate their Jira binding and keep credentials out of project data', () => {
   const f = fixture();
   const file = path.join(path.dirname(f.keyFile), 'scope.json');
@@ -699,4 +901,478 @@ test('workspace grants are project-specific and require a canonical HTTPS origin
     f.scope.meeting_workspaces = bad;
     assert.throws(() => f.load(), /invalid-meeting-workspaces/);
   }
+});
+
+test('card_shares_enabled is optional, boolean and requires both board switches', () => {
+  const f = fixture();
+  try {
+    f.scope.card_shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    f.scope.shares_enabled = true;
+    assert.throws(() => f.load(), /shares/);
+    const env = { RFACTORY_SHARES: 'on' };
+    for (const flag of [false, true]) {
+      f.scope.card_shares_enabled = flag;
+      assert.equal(f.load([], env).card_shares_enabled, flag);
+    }
+    f.scope.card_shares_enabled = 'on';
+    assert.throws(() => f.load([], env), /card-shares/);
+  } finally { f.cleanup(); }
+});
+
+function jiraWriteFixture(t) {
+  const f = fixture(); t.after(f.cleanup);
+  const dir = path.dirname(f.keyFile);
+  const privateFile = (name, contents) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, contents + '\n', { mode: 0o600 });
+    return file;
+  };
+  const token = 'synthetic-write-token';
+  const email = 'writer@example.com';
+  const pair = email + ':' + token;
+  const read = { cloud_id: '11111111-2222-3333-4444-555555555555', projects: ['ABC', 'XYZ'],
+    email: 'reader@example.com', token_file: privateFile('reader', 'synthetic-read-token') };
+  const write = { project: 'ABC', issue_type_id: '10001', transition_id: '21', destination_status_id: '10002',
+    token_file: privateFile('writer', pair) };
+  const project = { id: 'repo:2', jira_read: read, jira_write: write };
+  f.scope.projects = { allow: [project] };
+  f.scope.source.write_key_file = privateFile('cf-writer', 'cfk_' + 'B'.repeat(24));
+  f.scope.notes_enabled = f.scope.writes_enabled = true;
+  const env = { RFACTORY_WRITES: 'on', RFACTORY_NOTES: 'on' };
+  return { f, read, write, project, env, pair, token, email };
+}
+
+test('an enabled Jira write binding inherits its site and privately loads its own account', (t) => {
+  const { f, read, write, env, pair, token, email } = jiraWriteFixture(t);
+  const secrets = [], extras = {};
+  const scope = f.load(secrets, env, extras);
+  const { token_file, ...target } = write;
+  assert.deepEqual(extras.jiraWriteBindings, { 'repo:2': { ...target, cloud_id: read.cloud_id, email, token } });
+  assert.deepEqual(scope, f.scope);
+  assert.equal(extras.jiraTokens, undefined);
+  for (const value of [pair, token, Buffer.from(pair).toString('base64')]) {
+    assert.equal(makeRedactor(secrets).toModel(value), '[redacted]');
+    assert.ok(!JSON.stringify(scope).includes(value));
+  }
+});
+
+test('Jira write scope checks its exact binding, gates and file-only credential source', (t) => {
+  const { f, write, project, env } = jiraWriteFixture(t);
+  for (const patch of [
+    { project: 'FOREIGN' }, { issue_type_id: 0 }, { transition_id: '2.1' }, { destination_status_id: null },
+    { cloud_id: 'elsewhere' }, { token: 'inline' }, { email: 'writer@example.com' }, { token_file: 'relative' },
+  ]) {
+    project.jira_write = { ...write, ...patch };
+    assert.throws(() => f.load([], env), /invalid-projects|scope-credential/);
+  }
+  project.jira_write = write;
+  const read = project.jira_read;
+  delete project.jira_read;
+  assert.throws(() => f.load([], env), /invalid-projects/);
+  project.jira_read = read;
+  assert.throws(() => f.load([], { ...env, ATLASSIAN_API_TOKEN: 'synthetic' }), /key-in-environment/);
+  f.scope.notes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), /jira-write-needs-notes/);
+  assert.throws(() => f.load([], {}), { message: 'writes-enabled' });
+  f.scope.writes_enabled = false;
+  assert.throws(() => f.load([], { RFACTORY_WRITES: 'on' }), { message: 'writes-enabled-env' });
+  fs.unlinkSync(write.token_file);
+  fs.unlinkSync(read.token_file);
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual([secrets, extras], [[key], {}]);
+});
+
+test('Jira write credentials reject aliases, copied tokens, malformed pairs and unsafe files', (t) => {
+  const { f, read, write, env, pair, email, token } = jiraWriteFixture(t);
+  const writerFile = write.token_file;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    const alias = writerFile + '-alias';
+    fs.linkSync(other, alias);
+    write.token_file = alias;
+    assert.throws(() => f.load([], env), { message: 'jira-token-file' });
+    fs.unlinkSync(alias);
+  }
+  write.token_file = writerFile;
+  for (const other of [read.token_file, f.keyFile, f.scope.source.write_key_file]) {
+    fs.writeFileSync(writerFile, email + ':' + fs.readFileSync(other, 'utf8').trim());
+    assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  }
+  fs.writeFileSync(writerFile, read.email.toUpperCase() + ':' + token);
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  for (const contents of [token, email + ':', 'user:' + token, pair + ':extra', pair + '\n' + pair, pair + ' ']) {
+    fs.writeFileSync(writerFile, contents);
+    assert.throws(() => f.load([], env), { message: 'invalid-jira-write-credential' });
+  }
+  fs.chmodSync(writerFile, 0o640);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+  write.token_file = path.dirname(writerFile);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file-mode' });
+});
+
+for (const reuse of ['alias', 'token']) test('legacy GitHub credential reuse via ' + reuse, t => {
+  const { f, write, token, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-github';
+  if (reuse === 'alias') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, token, { mode: 0o600 });
+  f.scope.lookups_enabled = reuse === 'token';
+  f.scope.source.github_read = { owner: 'org', repo: 'repo', token_file: file };
+  assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+});
+
+for (const reuse of ['account', 'file', 'token']) test('two Jira projects cannot share a write ' + reuse, t => {
+  const { f, read, write, token, email, env } = jiraWriteFixture(t);
+  const file = write.token_file + '-second';
+  if (reuse === 'file') fs.linkSync(write.token_file, file);
+  else fs.writeFileSync(file, (reuse === 'account' ? email.toUpperCase() : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: read, jira_write: { ...write, project: 'XYZ', token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});
+
+for (const form of ['source', 'project']) {
+  for (const reuse of ['alias', 'copied token']) test('dormant ' + form + ' GitHub credential rejects ' + reuse, t => {
+    const { f, project, write, token, env } = jiraWriteFixture(t);
+    const file = write.token_file + '-github';
+    const read = { owner: 'org', repo: 'repo', token_file: file };
+    if (form === 'source') f.scope.source.github_read = read;
+    else project.github_read = [{ ...read, repository_id: 2 }];
+    f.scope.lookups_enabled = false;
+    assert.doesNotThrow(() => f.load([], env)); // absent dormant mount
+    if (reuse === 'alias') fs.linkSync(write.token_file, file);
+    else fs.writeFileSync(file, token, { mode: 0o600 });
+    assert.throws(() => f.load([], env), /jira-token-file|jira-write-credential-reuse/);
+  });
+}
+
+for (const reuse of ['account', 'file', 'token']) test('different Jira sites with the same key reject shared ' + reuse, t => {
+  const { f, read, write, email, token, env } = jiraWriteFixture(t);
+  const file = reuse === 'file' ? write.token_file : write.token_file + '-second';
+  if (reuse !== 'file') fs.writeFileSync(file, (reuse === 'account' ? email : 'other@example.test') + ':' +
+    (reuse === 'token' ? token : 'other-synthetic'), { mode: 0o600 });
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, cloud_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+    jira_write: { ...write, token_file: file } });
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse|jira-token-file/);
+});
+
+test('Jira writes start with the notes publication mount absent when publication is off', t => {
+  const { f, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-publication';
+  f.scope.source.notes_publication_key_file = file;
+  const off = { ...env, RFACTORY_NOTES_PUBLICATION: 'off' };
+  assert.doesNotThrow(() => f.load([], off));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.throws(() => f.load([], off), { message: 'jira-write-credential-reuse' });
+  for (const mode of ['on', 'drain']) {
+    assert.throws(() => f.load([], { ...env, RFACTORY_NOTES_PUBLICATION: mode }), /jira-write-credential-reuse/);
+  }
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], off), { message: 'jira-token-file' });
+});
+
+test('Jira writes start with a sibling read-only mount absent when lookups are off', t => {
+  const { f, read, env, token, write } = jiraWriteFixture(t);
+  const file = write.token_file + '-sibling';
+  f.scope.projects.allow.push({ id: 'repo:3', jira_read: { ...read, token_file: file } });
+  f.scope.lookups_enabled = false;
+  assert.doesNotThrow(() => f.load([], env));
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  assert.throws(() => f.load([], env), { message: 'jira-write-credential-reuse' });
+  f.scope.lookups_enabled = true;
+  assert.throws(() => f.load([], env), /jira-write-credential-reuse/);
+  f.scope.lookups_enabled = false;
+  fs.unlinkSync(file);
+  fs.linkSync(write.token_file, file);
+  assert.throws(() => f.load([], env), { message: 'jira-token-file' });
+});
+
+test('GitLab scope binds a project and registers its token only in secrets and extras', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'gitlab', project: 'group/project', token_file: f.keyFile };
+  const token = 'synthetic-gitlab-token';
+  fs.writeFileSync(f.keyFile, token + '\n');
+  f.scope.source = source;
+  const secrets = [], extras = {};
+  assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+  assert.deepEqual(secrets, [token]);
+  assert.deepEqual(extras, { gitlabToken: token });
+  source.project = 'group/sub.group/project_2';
+  source.status_label_prefix = 'status::';
+  f.scope.mapping = { labels: { 'status::review': 'in_progress' } };
+  assert.deepEqual(f.load(), f.scope);
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const project of ['group', '.', '../repo', 'group/..', 'a.git/b', 'a/b.atom', 'a//b', 'a/b%2fc',
+    Array(21).fill('a').join('/'), 'a/' + 'b'.repeat(254), null]) {
+    f.scope.source = { ...source, project };
+    fails('invalid-scope');
+  }
+  for (const override of [{ base_url: 'https://example.org' }, { token: 'inline' }, { token_file: 'relative' },
+    ...['', null, 'a'.repeat(41), 'status\n'].map((status_label_prefix) => ({ status_label_prefix }))]) {
+    f.scope.source = { ...source, ...override };
+    fails('invalid-scope');
+  }
+  f.scope.source = { ...source, token: 'glpat-' + 'a'.repeat(20) };
+  fails('scope-credential');
+  f.scope.source = source;
+  for (const mapping of [null, [], { extra: {} }, { labels: null }, { labels: [] }, { labels: { foo: 'invalid' } }]) {
+    f.scope.mapping = mapping;
+    fails('invalid-scope');
+  }
+  delete f.scope.mapping;
+  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'notes_enabled', 'investigations_enabled']) {
+    f.scope[field] = true;
+    fails('invalid-scope');
+    f.scope[field] = false;
+    assert.deepEqual(f.load(), f.scope);
+  }
+  for (const [field, value, message] of [
+    ['projects', { allow: [{ id: 'repo:1' }] }, 'invalid-projects'],
+    ['agents', [], 'invalid-agents'],
+    ['meeting_workspaces', { origin: 'https://factory.example', members: {} }, 'invalid-meeting-workspaces'],
+  ]) {
+    f.scope[field] = value;
+    fails(message);
+    delete f.scope[field];
+  }
+});
+
+for (const kind of ['gitlab', 'linear']) test(kind + ' rejects missing, nonregular, incorrectly permissioned or malformed token files', (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = f.scope.source = { kind, ...(kind === 'gitlab' ? { project: 'group/project' } : { team_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }), token_file: f.keyFile };
+  const fails = (message) => assert.throws(() => f.load(), { message });
+  for (const mode of [0o640, 0o644, 0o4600]) {
+    fs.chmodSync(f.keyFile, mode);
+    fails(kind + '-token-file-mode');
+  }
+  fs.chmodSync(f.keyFile, 0o600);
+  for (const content of ['1234567', 'whitespace inside']) {
+    fs.writeFileSync(f.keyFile, content);
+    fails('invalid-' + kind + '-token');
+  }
+  source.token_file = path.dirname(f.keyFile);
+  fails(kind + '-token-file-mode');
+  source.token_file = f.keyFile + '-fifo';
+  fails(kind + '-token-file');
+  require('node:child_process').execFileSync('mkfifo', ['-m', '600', source.token_file]);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === source.token_file && !(flags & fs.constants.O_NONBLOCK)) throw new Error('blocking FIFO open');
+    return open(file, flags, ...args);
+  });
+  fails(kind + '-token-file-mode');
+});
+
+test('test watches require an enabled CFactory project scope', () => {
+  const f = fixture();
+  try {
+    assert.equal(f.load().test_watch_enabled, undefined);
+    f.scope.test_watch_enabled = false;
+    assert.equal(f.load().test_watch_enabled, false);
+    for (const value of [null, 1, 'true', true]) {
+      f.scope.test_watch_enabled = value;
+      assert.throws(() => f.load(), /test-watch-enabled/);
+    }
+    f.scope.projects = { allow: [{ id: 'repo:2' }] };
+    f.scope.lookups_enabled = false;
+    assert.deepEqual(f.load(), f.scope);
+    f.scope.source.kind = 'github';
+    assert.throws(() => f.load(), /test-watch-enabled/);
+  } finally { f.cleanup(); }
+});
+
+test('Linear loads one UUID binding and registers only the private key', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const token = 'synthetic-linear-credential';
+  const id = 'abcd1234-1111-2222-3333-444444444444';
+  fs.writeFileSync(f.keyFile, token + '\n');
+  for (const binding of [{ team_id: id }, { project_id: id }]) {
+    f.scope.source = { kind: 'linear', token_file: f.keyFile, ...binding };
+    const secrets = [], extras = {};
+    assert.deepEqual(f.load(secrets, {}, extras), f.scope);
+    assert.deepEqual(secrets, [token]);
+    assert.deepEqual(extras, { linearToken: token });
+    assert.equal(makeRedactor(secrets).toModel(token), '[redacted]');
+  }
+  for (const binding of [{}, { team_id: id, project_id: id }, { project_id: id.toUpperCase() },
+    { team_id: id, project_id: null }, { team_id: id, token: token }, { project_id: id, token_file: 'relative' }]) {
+    f.scope.source = { kind: 'linear', token_file: f.keyFile, ...binding };
+    assert.throws(() => f.load(), /invalid-scope/);
+  }
+  f.scope.source = { kind: 'linear', team_id: id, token_file: f.keyFile };
+  f.scope.source.token = 'lin_api_' + 'x'.repeat(32);
+  assert.throws(() => f.load(), { message: 'scope-credential' });
+  delete f.scope.source.token;
+  for (const [field, value] of Object.entries({ mapping: null, projects: {}, agents: [], meeting_workspaces: {},
+    writes_enabled: true, lookups_enabled: true, notes_enabled: true, investigations_enabled: true,
+    shares_enabled: true, elevated_builds_enabled: true, test_watch_enabled: true })) {
+    assert.throws(() => { f.scope[field] = value; f.load(); });
+    delete f.scope[field];
+    f.scope.writes_enabled = false;
+  }
+});
+
+test('Confluence loads one isolated token, independently of repository publication', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const token_file = path.join(path.dirname(f.keyFile), 'notes-token');
+  const token = 'synthetic-notes-token';
+  fs.writeFileSync(token_file, token, {mode: 0o600});
+  const binding = {cloud_id: '00000000-0000-4000-8000-000000000001', site: 'https://example.atlassian.net',
+    space_id: '21', parent_page_id: '34', approver_email: 'owner@example.org', token_file};
+  f.scope.notes_enabled = true;
+  f.scope.projects = {allow: [{id:'repo:2', confluence_notes: binding}]};
+  const env = {RFACTORY_NOTES:'on', RFACTORY_CONFLUENCE_NOTES:'on'};
+  const secrets = [], extras = {};
+  f.load(secrets, env, extras);
+  assert.equal(extras.confluenceToken, token);
+  const pair = binding.approver_email + ':' + token;
+  for (const value of [token, pair, Buffer.from(pair).toString('base64')]) assert.ok(secrets.includes(value));
+  f.scope.projects.allow.push({id:'repo:3', confluence_notes: binding});
+  assert.throws(() => f.load([], env));
+  f.scope.projects.allow.pop();
+  for (const [field, invalid] of [['cloud_id','../other'],['site','https://example.atlassian.net/path'],
+    ['site','https://example.atlassian.net.evil.org'],['space_id',21],['parent_page_id','0'],
+    ['parent_page_id','1'.repeat(21)],['approver_email','OWNER@example.org'],['approver_email','owner@example.org\n'],
+    ['token_file','relative']]) {
+    const original = binding[field];
+    binding[field] = invalid;
+    assert.throws(() => f.load([], env));
+    binding[field] = original;
+  }
+  fs.chmodSync(token_file, 0o644);
+  assert.throws(() => f.load([], env));
+  fs.chmodSync(token_file, 0o600);
+  const peer = token_file + '-peer';
+  f.scope.source.notes_publication_key_file = peer;
+  fs.linkSync(token_file, peer);
+  assert.throws(() => f.load([], env));
+  fs.unlinkSync(peer); fs.copyFileSync(token_file, peer);
+  assert.throws(() => f.load([], env));
+  for (const method of ['statSync','realpathSync','openSync','readFileSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, function(file, ...args) {
+      assert.notEqual(file, token_file);
+      return original.call(this, file, ...args);
+    });
+  }
+  f.load([], {RFACTORY_NOTES:'on'});
+  binding.token = token;
+  assert.throws(() => f.load([], {RFACTORY_NOTES:'on'}));
+});
+
+for (const scenario of ['rotated GitHub value','source key hard link']) {
+  test('Confluence token isolation rejects ' + scenario, t => {
+    const f = fixture(); t.after(f.cleanup);
+    const file = f.keyFile + '-confluence';
+    f.scope.notes_enabled = true;
+    f.scope.projects = {allow:[{id:'repo:2', confluence_notes:{
+      ...require('./fixtures/confluence-notes-rest.json').binding, token_file:file}}]};
+    const read = fs.readFileSync;
+    if (scenario === 'rotated GitHub value') {
+      const github = f.keyFile + '-github';
+      fs.writeFileSync(github,'synthetic-old-token',{mode:0o600});
+      fs.writeFileSync(file,'synthetic-old-token',{mode:0o600});
+      f.scope.lookups_enabled = true;
+      f.scope.source.github_read = {owner:'org',repo:'repo',token_file:github};
+      t.mock.method(fs,'readFileSync',(...args) => {
+        const value = read(...args);
+        if (args[0] === github) fs.writeFileSync(github,'synthetic-new-token');
+        return value;
+      });
+    } else {
+      // The source reader trims whitespace; file identity must reject the alias before token parsing.
+      fs.writeFileSync(f.keyFile, ' ' + key + '\r\n');
+      fs.linkSync(f.keyFile,file);
+    }
+    assert.throws(() => f.load([], {RFACTORY_NOTES:'on',RFACTORY_CONFLUENCE_NOTES:'on'}), /credential-reuse|jira-token-file/);
+  });
+}
+
+test('agreed items require paired opt-in, projects, notes and writes', t => {
+  const { f, env } = jiraWriteFixture(t);
+  const on = { ...env, RFACTORY_AGREED_ITEMS: 'on' };
+  assert.throws(() => f.load([], on), /agreed-items-enabled-env/);
+  f.scope.agreed_items_enabled = 'yes';
+  assert.throws(() => f.load([], on), /agreed-items-enabled/);
+  f.scope.agreed_items_enabled = true;
+  assert.throws(() => f.load([], env), /agreed-items-enabled/);
+  assert.deepEqual(f.load([], on), f.scope);
+  for (const key of ['projects', 'notes_enabled', 'writes_enabled']) {
+    const orig = f.scope[key];
+    if (key === 'projects') delete f.scope[key];
+    else f.scope[key] = false;
+    assert.throws(() => f.load([], { ...on, ...(key === 'notes_enabled' ? { RFACTORY_NOTES: 'off' } :
+      key === 'writes_enabled' ? { RFACTORY_WRITES: 'off' } : {}) }), /agreed-items-enabled/);
+    f.scope[key] = orig;
+  }
+});
+
+test('agreed card details are optional and require agreed items when enabled', t => {
+  const { f, env } = jiraWriteFixture(t);
+  f.scope.agreed_items_enabled = true;
+  const on = { ...env, RFACTORY_AGREED_ITEMS: 'on' };
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = false;
+  assert.deepEqual(f.load([], on), f.scope);
+  f.scope.agreed_card_details_enabled = true;
+  assert.deepEqual(f.load([], on), f.scope);
+
+  const error = { message: 'agreed-card-details-enabled' };
+  f.scope.agreed_card_details_enabled = 'yes';
+  assert.throws(() => f.load([], on), error);
+  f.scope.agreed_card_details_enabled = true;
+  f.scope.agreed_items_enabled = false;
+  assert.throws(() => f.load([], env), error);
+  delete f.scope.agreed_items_enabled;
+  assert.throws(() => f.load([], env), error);
+});
+
+test('local Git binds one absolute clone path without opening it', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const source = { kind: 'local-git', repo_path: '/missing/clone' };
+  f.scope.source = source;
+  assert.deepEqual(f.load(), f.scope);
+  for (const overrides of [
+    ...['relative', '/', '/a/../b', '/a/', '/a:b', '/a\nb'].map(repo_path => ({ repo_path })),
+    ...[0, -1, 366, null, 1.5, '7'].map(active_days => ({ active_days })),
+    { token_file: f.keyFile }, { extra: false },
+  ]) {
+    f.scope.source = { ...source, ...overrides };
+    assert.throws(() => f.load(), /invalid-scope/);
+  }
+  f.scope.source = source;
+  for (const [field, value] of Object.entries({
+    writes_enabled: true, lookups_enabled: true, shares_enabled: true, investigations_enabled: true,
+    elevated_builds_enabled: true, notes_enabled: true, projects: {}, agents: [], meeting_workspaces: {},
+    test_watch_enabled: true, mapping: {},
+  })) {
+    f.scope[field] = value;
+    assert.throws(() => f.load());
+    delete f.scope[field];
+    f.scope.writes_enabled = false;
+  }
+});
+
+test('the README local Git example loads without credentials and refuses a clone token', t => {
+  const readme = fs.readFileSync(path.join(__dirname, '../../README.md'), 'utf8');
+  const scope = [...readme.matchAll(/```json\n([\s\S]*?)\n```/g)]
+    .map(m => JSON.parse(m[1])).find(b => b.source?.kind === 'local-git');
+  assert.ok(scope, 'expected a local Git scope in README.md');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-git-example-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  scope.source.repo_path = dir;
+  const file = path.join(dir, 'scope.json');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  const secrets = [], extras = {};
+  assert.deepEqual(loadScope(file, {}, secrets, extras), scope);
+  assert.deepEqual(secrets, []);
+  assert.deepEqual(extras, {});
+  scope.source.token_file = path.join(dir, 'absent');
+  fs.writeFileSync(file, JSON.stringify(scope));
+  assert.throws(() => loadScope(file, {}), { message: 'invalid-scope' });
 });

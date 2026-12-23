@@ -450,3 +450,504 @@ test('an rfk_ agent key that is not in secrets is redacted, also wrapped over tw
   const out = r.logSafeWindow(['context '.repeat(5) + k.slice(0, 20), k.slice(20) + ' tail'.repeat(10)]).join('\n');
   assert.ok(!out.includes(k.slice(5, 20)) && !out.includes(k.slice(20)), out);
 });
+
+test('GitLab tokens are redacted in model text, logs and wrapped log windows', () => {
+  const r = makeRedactor([]);
+  const token = 'glpat-' + 'a.B_-'.repeat(4);
+  for (const redact of [r.toModel, r.logSafe]) assert.equal(redact(token), '[redacted]');
+  const lead = 'context '.repeat(5);
+  assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 15), token.slice(15) + ' end']),
+    [lead + '[redacted]', '[redacted] end']);
+});
+
+test('credential views: every redaction output masks a temporary AWS key id', () => {
+  const redactor = makeRedactor([]);
+  for (const redact of [redactor.toModel, redactor.logSafe, redactor.logSafeWindow])
+    assert.equal(redact('example ASIA1234567890123456 here'), 'example [redacted] here');
+});
+
+test('log windows redact PEM markers wrapped mid-label with indentation', () => {
+  const r = makeRedactor([]);
+  const begin = ['-----BEGIN RSA PRIV', '\t  ATE KEY-----'];
+  const end = ['-----END RSA PRIV', '  ATE KEY-----'];
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]']);
+  assert.deepEqual(r.logSafeWindow(['payload', ...end, 'after']),
+    ['[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', '-----BEGIN RSA PRIVATE KEY-----', 'payload', ...end, 'after']),
+    ['before', '[redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  assert.deepEqual(r.logSafeWindow(['before', ...begin, 'payload', ...end, 'after']),
+    ['before', '[redacted]', '\t  [redacted]', '[redacted]', '[redacted]', '  [redacted]', 'after']);
+  const { openLabel } = r.pemSpans(begin.join('\r\n'));
+  assert.equal(openLabel, 'RSA PRIVATE KEY');
+  assert.equal(r.logSafeWindow(['payload', ...end, 'after'].join('\r\n'), { pemOpen: openLabel }),
+    '[redacted]\r\n[redacted]\r\n  [redacted]\r\nafter');
+});
+
+test('PEM wrap positions keep only surrounding log text visible', () => {
+  const r = makeRedactor([]);
+  for (const [left, right] of [['', 'PRIVATE KEY'], [' PRIVA', 'TE KEY'], [' PRIVATE', 'KEY'], [' PRIVATE KEY', '']]) {
+    for (const indent of ['', ' \t']) {
+      const open = ['-----BEGIN' + left, indent + right + '-----'];
+      const close = ['-----END' + left, indent + right + '-----'];
+      assert.deepEqual(r.logSafeWindow(['before', ...open, 'short payload', ...close, 'after']),
+        ['before', '[redacted]', indent + '[redacted]', '[redacted]', '[redacted]', indent + '[redacted]', 'after']);
+    }
+  }
+  assert.deepEqual(r.logSafeWindow(['-----BEGIN PRIVATE KEY-----', 'payload', '-----END PRIVATE', 'KEY-----', 'visible']),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]', 'visible']);
+});
+
+// web/shares.js: the lines beyond the last `keep` are evicted, carrying only the PEM state into the retained window
+function evicted(r, lines, keep) {
+  const state = r.pemSpans(lines.slice(0, -keep).join('\n'), null, '', true);
+  return r.logSafeWindow(lines.slice(-keep), { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: state.exact });
+}
+
+test('PEM markers split at any column across the eviction boundary, LF or CRLF', () => {
+  const r = makeRedactor([]);
+  for (const eol of ['', '\r']) {
+    for (const marker of ['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----']) {
+      for (let i = 1; i < marker.length; i++) {
+        const name = JSON.stringify([marker.slice(0, i), marker.slice(i), eol]);
+        const split = [marker.slice(0, i) + eol, marker.slice(i) + eol];
+        if (marker.includes('BEGIN')) {
+          const out = evicted(r, [...split, 'short payload' + eol, 'short payload' + eol], 3);
+          assert.ok(out.every((line) => line.trim() === '[redacted]'), name + ' ' + JSON.stringify(out));
+        } else {
+          const out = evicted(r, ['-----BEGIN PRIVATE KEY-----' + eol, 'payload' + eol, ...split, 'visible' + eol], 2);
+          assert.deepEqual([out[0].trim(), out[1]], ['[redacted]', 'visible' + eol], name);
+        }
+      }
+    }
+  }
+});
+
+test('an unfinished PEM BEGIN carries bounded state and stops being a marker past the limit', () => {
+  const r = makeRedactor([]);
+  let state = r.pemSpans('before\n-----BEGIN', null, '', true);
+  for (let refresh = 0; refresh < 50; refresh++) {
+    state = r.pemSpans(Array(10).fill('ABC 123').join('\n'), state.openLabel, state.partialMarker, true);
+    assert.ok(state.partialMarker.length <= 100, 'carry grew to ' + state.partialMarker.length);
+  }
+  const options = { pemOpen: state.openLabel, partialMarker: state.partialMarker };
+  assert.deepEqual(options, { pemOpen: null, partialMarker: '' });
+  assert.deepEqual(r.logSafeWindow(['ABC 123', '-----', 'short payload'], options), ['ABC 123', '-----', 'short payload']);
+  assert.deepEqual(r.logSafeWindow(['short payload', '-----END PRIVATE KEY-----', 'visible'], options), ['[redacted]', '[redacted]', 'visible']);
+  // blank, whitespace-only, CRLF and indented continuation lines cannot grow the carry past the marker plus the label limit
+  for (const filler of ['', '   ', '\t', '\r', '  \r', 'RSA   ', '  RSA']) {
+    let carry = r.pemSpans('x\n-----BEGIN', null, '', true);
+    for (let refresh = 0; refresh < 50; refresh++) {
+      carry = r.pemSpans(Array(7).fill(filler).join('\n'), carry.openLabel, carry.partialMarker, true);
+      assert.ok(carry.partialMarker.length <= '-----BEGIN'.length + 64, JSON.stringify(filler) + ' carry ' + carry.partialMarker.length);
+    }
+  }
+  // within the limit an unfinished label still carries
+  const short = r.pemSpans('-----BEGIN RSA\nPRIVATE', null, '', true);
+  assert.deepEqual(r.logSafeWindow([' KEY-----', 'short payload'], { pemOpen: short.openLabel, partialMarker: short.partialMarker }), [' [redacted]', '[redacted]']);
+});
+
+test('a PEM label within the limit carries across eviction like a whole window', () => {
+  const r = makeRedactor([]);
+  const label = 'A'.repeat(60);
+  // an opener completed by the first retained line accepts only its own END
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4),
+    ['[redacted]', '[redacted]', '[redacted]', '[redacted]']);
+  // a matching END completed by the first retained line closes the block
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + label + '-----', 'short payload', '-----END ' + label, '-----', 'visible'], 2),
+    ['[redacted]', 'visible']);
+  // ordinary text after an unfinished candidate stays visible
+  assert.deepEqual(evicted(r, ['-----BEGIN', 'ALPHA BRAVO', 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+// Beyond the label limit a candidate is no PEM marker, so the evicted view must match the whole window.
+function agreesWithWindow(r, lines, keep) {
+  const out = evicted(r, lines, keep);
+  assert.deepEqual(out, r.logSafeWindow(lines).slice(-keep), JSON.stringify(lines));
+  return out;
+}
+const longLabel = 'A'.repeat(70);
+
+test('a long PEM BEGIN completed after eviction does not accept another END', () => {
+  const r = makeRedactor([]);
+  agreesWithWindow(r, ['-----BEGIN ' + longLabel, '-----', 'dummy', '-----END OTHER-----', 'short payload'], 4);
+});
+
+test('a long PEM BEGIN candidate does not hide ordinary text after eviction', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN', 'ALPHA BRAVO '.repeat(6), 'ordinary note', 'visible'], 2), ['ordinary note', 'visible']);
+});
+
+test('a long PEM END split at eviction does not hide the lines after it', () => {
+  const r = makeRedactor([]);
+  assert.deepEqual(evicted(r, ['-----BEGIN ' + longLabel + '-----', 'short payload', '-----END ' + longLabel, '-----', 'visible'], 2),
+    ['-----', 'visible']);
+  // spaced, so the generic base64 wrap rule (which joins a run of 40+ with the next line) does not hide the window side
+  const spaced = 'KEY '.repeat(18);
+  assert.deepEqual(agreesWithWindow(r, ['-----BEGIN ' + spaced + '-----', 'short payload', '-----END ' + spaced, '-----', 'visible'], 2),
+    ['-----', 'visible']);
+});
+
+test('Linear PATs are redacted inline and wrapped', () => {
+  const r = makeRedactor([]);
+  const token = 'lin_api_' + 'a1B2'.repeat(8);
+  const lead = 'context '.repeat(6);
+  assert.equal(r.toModel(token.slice(0, 4) + '\n' + token.slice(4)), '[redacted]');
+  assert.equal(r.logSafe(token), '[redacted]');
+  assert.deepEqual(r.logSafeWindow([lead + token.slice(0, 16), token.slice(16) + ' end']),
+    [lead + '[redacted]', '[redacted] end']);
+});
+
+for (const split of [4, 8, 23]) test('registered Linear PAT split across short lines at ' + split, () => {
+  const key = 'lin_api_' + 'a1B2'.repeat(8);
+  const r = makeRedactor([key]);
+  const lines = ['key ' + key.slice(0, split), '  ' + key.slice(split) + ' end'];
+  assert.deepEqual(r.logSafeWindow(lines), ['key [redacted]', '  [redacted] end']);
+});
+
+for (const registered of [true, false]) {
+  test('adjacent wrapped Linear keys are both redacted, registered=' + registered, () => {
+    const first = 'lin_api_' + 'a1B2'.repeat(8);
+    const next = 'lin_api_' + 'z9Y8'.repeat(10);
+    const r = makeRedactor(registered ? [first, next] : []);
+    const lines = [first, 'lin_', next.slice(4)];
+    assert.deepEqual(r.logSafeWindow(lines), lines.map(() => '[redacted]'));
+    assert.match(r.logSafe(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+  });
+
+  test('a wrapped Linear key is masked on both lines, registered=' + registered, () => {
+    const diagnostics = ['ERROR', 'retrying', 'connected'];
+    for (const size of registered ? [25, 40, 55] : [40]) {
+      const key = 'lin_api_' + 'a'.repeat(size);
+      const r = makeRedactor(registered ? [key] : []);
+      for (const split of [4, 18]) {
+        const lines = [key.slice(0, split), key.slice(split), ...diagnostics];
+        const out = r.logSafeWindow(lines); // the line after may be masked too, as on main
+        assert.deepEqual(out.slice(0, 2), ['[redacted]', '[redacted]']);
+        assert.ok(!out.join('\n').includes('a'.repeat(4)) && !r.logSafe(lines.join('\n')).includes('a'.repeat(4)));
+      }
+    }
+  });
+}
+
+for (const [name, credential] of Object.entries({
+  github: 'ghp_' + 'G'.repeat(36),
+  aws: 'AKIA' + 'A'.repeat(16),
+  bearer: 'Bearer ' + 'b'.repeat(24),
+  jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJmaXh0dXJlIn0', 'SyntheticSignature'].join('.'),
+})) test('model and log redact the full ' + name + ' credential after a Linear PAT', () => {
+  const r = makeRedactor([]);
+  const lines = ['lin_api_' + 'L'.repeat(32), credential];
+  for (const redact of [r.toModel, r.logSafe]) assert.match(redact(lines.join('\n')), /^(?:\[redacted\]\n?)+$/);
+});
+
+for (const [lead, diagnostic] of [['', 'api.linear.app timed out'], ['context '.repeat(5) + 'Authorization: ', 'ERROR']]) {
+  test('joined log scans mask a wrapped Linear key and later credentials: ' + diagnostic, () => {
+    const lines = [lead + 'lin_', 'api_' + 'a'.repeat(40), diagnostic, 'password=fixture'];
+    const out = makeRedactor([]).logSafeWindow(lines);
+    assert.deepEqual([out[0], out[1], out[3]], [lead + '[redacted]', '[redacted]', 'password=[redacted]']);
+    assert.ok(!out.join('\n').includes('a'.repeat(12))); // the line after may be masked too, as on main
+  });
+}
+
+test('joined credential scans resume after a completed Linear key', () => {
+  const r = makeRedactor([]);
+  const context = 'context '.repeat(6);
+  const next = ['g'.repeat(16), 'h'.repeat(16), 'j'.repeat(16)].join('.');
+  const lines = ['lin_', 'api_' + 'L'.repeat(40), context + next.slice(0, 18), next.slice(18),
+    context + 'Authoriza', 'tion: fixture-value'];
+  const out = r.logSafeWindow(lines);
+  assert.deepEqual([out[0], out[1], out[3], out[5]], ['[redacted]', '[redacted]', '[redacted]', 'tion: [redacted]']);
+  assert.ok(!out.join('\n').includes('g'.repeat(8)) && !out.join('\n').includes('L'.repeat(8)));
+});
+
+test('a wrapped Bearer Linear key masks the next token run, as on main', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'syntheticTail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['context '.repeat(5) + 'Authorization: Bearer ' + key, 'ERROR: failed'])[0].includes('lin_api_'), false);
+});
+
+test('model text keeps dotted diagnostics that do not overlap a Linear key', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const diagnostic = 'Connection to customer-integration-gateway.production.example timed out';
+  assert.equal(makeRedactor([]).toModel(key + '\n' + diagnostic), '[redacted]\n' + diagnostic);
+});
+
+test('short log lines survive a complete GitLab token', () => {
+  const lines = ['glpat-' + 'g'.repeat(20), 'ERROR', 'request failed'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', 'ERROR', 'request failed']);
+});
+
+test('a GitLab token split across short log lines stays masked', () => {
+  assert.deepEqual(makeRedactor([]).logSafeWindow(['glpat-abcdefghij', 'klmnopqrst']), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer value with a Linear-shaped substring stays masked', () => {
+  const lines = ['Bearer prefix-lin_api_' + 'a'.repeat(40), '.synthetic-tail'];
+  assert.deepEqual(makeRedactor([]).logSafeWindow(lines), ['[redacted]', '[redacted]']);
+});
+
+test('a wrapped Bearer suffix after a Linear-shaped prefix stays masked', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, '.synthetic-tail']), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer', key, '.synthetic-tail']).slice(1), ['[redacted]', '[redacted]']);
+  assert.deepEqual(logSafeWindow(['Bearer ' + key, 'xyz.synthetic-tail']), ['[redacted]', '[redacted]']);
+});
+
+test('joined credential scans cross a complete Linear key, as on main', () => {
+  const key = 'lin_api_' + 'a'.repeat(40);
+  const { logSafeWindow } = makeRedactor([]);
+  assert.deepEqual(logSafeWindow(['password=prefix' + key, 'SecretTail'])[1], '[redacted]');
+  assert.deepEqual(logSafeWindow([key, '.part.signature'])[1], '[redacted]');
+});
+
+test('a Linear key never weakens other log-window masking, as on main', () => {
+  assert.equal(makeRedactor([]).logSafeWindow(['lin_api_' + 'g'.repeat(32), '+secretTail'])[1], '[redacted]');
+  const secret = 'prefix-lin_api_' + 'g'.repeat(24);
+  assert.equal(makeRedactor([secret]).logSafeWindow([' ' + secret, '.secretTail'])[1], '[redacted]');
+});
+
+test('model and log text keep main order: no credential suffix escapes (Codex b252c45e)', () => {
+  assert.equal(makeRedactor([]).toModel('authorization: Bearer abcdefghijklmnop:private-tail'), 'authorization: [redacted]');
+  assert.equal(makeRedactor(['abcdefghijklmnoX']).logSafe('Bearer abcdefghijklmnoXBearer secondCredentialValue'),
+    'Bearer [redacted][redacted]');
+  const end = '-----END PRIVATE KEY-----';
+  const out = makeRedactor([end + 'abcdefgh']).toModel(`-----BEGIN PRIVATE KEY-----\n${end}abcdefgh\nsensitive\n${end}`);
+  assert.ok(!out.includes('sensitive'), out);
+});
+
+test('error windows scan the text main scans, then find Linear keys (Codex 7ab7a3a8)', () => {
+  const out = makeRedactor([]).logSafeWindow(new Error('lin_api_' + 'A'.repeat(40) + '+privateTail'));
+  assert.ok(!JSON.stringify(out).includes('privateTail') && !JSON.stringify(out).includes('A'.repeat(8)), JSON.stringify(out));
+  const pem = '-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----';
+  assert.equal(makeRedactor([]).toModel(pem + pem), '[redacted][redacted]');
+});
+
+test('#132: a spoken request with a credential, also split by line breaks or spaces, is found; ordinary speech is not', () => {
+  const { containsSpokenCredential } = require('../src/redact.js');
+  const registered = 'synthetic-Registered-0042';
+  const redactor = makeRedactor([registered]);
+  const found = text => containsSpokenCredential(text, redactor);
+  const body = 'Ab1'.repeat(12);
+  const pieces = `${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)}`;
+  for (const request of [
+    // registered secret: line breaks, spaces, and half of it behind a rule that masks the other half
+    'what is synthetic-Regis\ntered-0042 for', 'what is synthetic- Registered- 0042 for', 'the password: synthetic-Regis\ntered-0042',
+    // named credentials wrapped across lines: token prefix, key and value, bearer
+    `use ghp_${body.slice(0, 18)}\n${body.slice(18)} please`, `use sk-${body.slice(0, 9)}\n  ${body.slice(9)} please`,
+    'the password\n: synthetic-pass', `send bearer\n${body}`,
+    // named credentials split by spaces: after punctuation, behind a key, with speech after them, far apart
+    `use ghp_${pieces} please`, `use (ghp_${pieces}) please`, `use "ghp_${pieces}"`, `token:ghp_${pieces}`,
+    `token: glpat-${body.slice(0, 8)} ${body.slice(8, 30)}`, `use glpat-${body.slice(0, 21)} ${body.slice(21)} please`,
+    `use lin_api_${pieces} please`, `send bearer ${pieces} please`, `send Bearer ${body.slice(0, 9)} ${body.slice(9, 18)}`,
+    'use AKIA ABCD EFGH IJKL MNOP now', 'use ASIA ABCD EFGH IJKL MNOP please', 'the password: synthetic remainder',
+    `use ghp_${body.slice(0, 18)}${' '.repeat(600)}${body.slice(18)} please`,
+    // read out one character at a time, and a JWT broken after a dot
+    `use ghp_${body.split('').join(' ')} please`, `use eyJ${body.slice(0, 15)}. ${body.slice(0, 15)}.${body.slice(0, 15)} please`,
+    `use eyJ${'Ab12 '.repeat(22).trim()}.abc.def please`, 'the api key: xy123 is old', 'my API key = xy123',
+    `use gh\np_${pieces} please`, 'the api ke\ny: xy123 is old', 'is https://zoom.us/j/123456789?pwd= Ab12 Cd34 still valid?',
+    'is https://zoom.us/j/123456789? pwd=Ab12Cd34 still valid?', 'is https://zoom.us/j/123456789?pwd = Ab12Cd34 still valid?', `what about myghp_${pieces}?`, `what about myglpat-${body.slice(0, 10)} ${body.slice(10, 24)}?`,
+    // what toModel finds on one line is refused too: the words after it may belong to it
+    `what is ghp_${body} for`, 'the password: synthetic-pass is old']) {
+    assert.equal(found(request), true, request);
+  }
+  for (const speech of ['what is blocked today?', 'what is blocked today?\nAnd who owns FCT-12?',
+    'a risk-based plan for the ask-me-anything desk - please skip the task', 'ask Asia about the sk- prefix and ghp_ tokens please',
+    'please check the sk- prefix in the documentation today', 'what does the sk- prefix mean in our redaction rules?',
+    'we need to support xoxb- tokens in Slack', 'what is the cfk_ prefix used for in this project',
+    'who is the bearer of the message about the release', 'who is the bearer of the message about FCT-12?',
+    'is the bearer token in PR 42 expired?', 'which api key do we use for staging?', 'is https://zoom.us/j/123456789 still the right room?', 'task-1 is done and task-2 is waiting for the risk-based review of 3 cards', 'did FCT-12 and FCT-340 move to done on the 4th?']) {
+    assert.equal(found(speech), false, speech);
+  }
+  // a 64 KiB line stays linear: 16 KiB takes a quarter of the time, not a sixteenth
+  for (const unit of ['sk- ab ', 'sk-!', 'sk- ']) {
+    const time = (length) => {
+      const line = unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+      let best = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const started = process.hrtime.bigint();
+        assert.equal(found(line), false);
+        best = Math.min(best, Number(process.hrtime.bigint() - started) / 1e6);
+      }
+      return best;
+    };
+    const [small, large] = [time(16384), time(65536)];
+    assert.ok(large < Math.max(small, 5) * 10 && large < 2000, `${unit}: ${small} ms then ${large} ms`);
+  }
+});
+
+// #128: doubled carriage returns inside a marker split at the eviction
+test('a doubled carriage return before a blank evicted line does not complete a false PEM END', () => {
+  const r = makeRedactor([]);
+  agreesWithWindow(r, ['-----BEGIN KEY-----', '-----EN\r\r', '', 'D KEY-----', 'short payload'], 2);
+});
+
+test('a carried carriage return does not let a 65-character PEM END label fit the limit', () => {
+  const r = makeRedactor([]);
+  const x = 'A '.repeat(31);
+  agreesWithWindow(r, ['-----BEGIN ' + x + 'Y-----', '-----END ' + x + '\r\r', 'Y-----', 'short payload'], 2);
+});
+
+// web/shares.js over several refreshes. Without `exact` this is the eager carry alone, which is what main rendered.
+function evictedInBatches(r, batches, kept, union = true) {
+  let state = { openLabel: null, partialMarker: '' };
+  for (const dropped of batches) state = r.pemSpans(dropped.join('\n'), state.openLabel, state.partialMarker, true, union ? state.exact : undefined);
+  return r.logSafeWindow(kept, { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: union ? state.exact : undefined });
+}
+
+test('a false PEM opener from one eviction does not unmask a payload after the next', () => {
+  const r = makeRedactor([]);
+  const out = evictedInBatches(r, [['-----BEG\r\r', ''], ['IN A-----', '-----EN\r\r', '']],
+    ['D A-----', '-----BEGIN B-----', '-----END A-----', 'short payload']);
+  assert.equal(out[3], '[redacted]');
+});
+
+test('the evicted view never shows a line that the eager carry alone masks (fixed seed)', () => {
+  const r = makeRedactor([]);
+  let seed = 128;
+  const rnd = (n) => { // mulberry32
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const long = 'A '.repeat(31) + 'Y-----';
+  const markers = ['-----BEGIN KEY-----', '-----END KEY-----', '-----BEGIN ' + long, '-----END ' + long];
+  const eols = ['', '\r', '\r\r'];
+  const plain = ['short payload', 'short payload token=abcdef', '', '  ', '\r', 'dummy\r', 'IN X-----END KEY-----', 'f'.repeat(80), 'ab~'.repeat(14)];
+  for (let round = 0; round < 3000; round++) {
+    const lines = [];
+    for (let i = 2 + rnd(5); i > 0; i--) {
+      if (rnd(2)) {
+        const marker = markers[rnd(4)];
+        const at = rnd(marker.length + 1);
+        lines.push(marker.slice(0, at) + eols[rnd(3)]);
+        if (rnd(3) === 0) lines.push(['', ' ', '\r', ' \r'][rnd(4)]);
+        lines.push(marker.slice(at) + eols[rnd(3)]);
+      } else lines.push(plain[rnd(plain.length)]);
+    }
+    const keep = 1 + rnd(lines.length - 1);
+    const batches = [];
+    for (let at = 0; at < lines.length - keep;) {
+      const size = 1 + rnd(3);
+      batches.push(lines.slice(at, Math.min(at + size, lines.length - keep)));
+      at += size;
+    }
+    const kept = lines.slice(-keep);
+    const eager = evictedInBatches(r, batches, kept, false);
+    // every piece still visible in the evicted view is visible in the eager view too
+    evictedInBatches(r, batches, kept).forEach((line, i) => {
+      for (const piece of line.split('[redacted]')) assert.ok(eager[i].includes(piece), JSON.stringify([batches, kept, i]));
+    });
+  }
+});
+
+function rollingLog(r, keep) {
+  let held = [];
+  let sticky;
+  let pem = {};
+  return (batch) => {
+    held.push(...batch);
+    if (held.length > keep) {
+      const spansOut = [];
+      r.logSafeWindow(held, { ...pem, sticky, spansOut });
+      const dropped = held.splice(0, held.length - keep);
+      const state = r.pemSpans(dropped.join('\n'), pem.pemOpen, pem.partialMarker, true, pem.pemExact);
+      pem = { pemOpen: state.openLabel, partialMarker: state.partialMarker, pemExact: state.exact };
+      sticky = spansOut.slice(-keep);
+    }
+    const spansOut = [];
+    const render = r.logSafeWindow(held, sticky ? { ...pem, sticky, spansOut } : pem);
+    if (sticky) sticky = spansOut;
+    return { render, spansOut, held, pem };
+  };
+}
+
+test('#139 (a) the first oversized batch keeps the entire recognised chain masked', () => {
+  const push = rollingLog(makeRedactor([]), 400);
+  const { render } = push(['f'.repeat(80), ...Array(200).fill('ab~'.repeat(14)),
+    'shortpayload', ...Array(199).fill('')]);
+  assert.equal(render.length, 400);
+  for (const line of render.slice(0, 201)) assert.equal(line, '[redacted]');
+});
+
+test('#139 (b) a chain masks a continuation arriving after seed eviction', () => {
+  for (const cr of ['', '\r']) {
+    const push = rollingLog(makeRedactor([]), 400);
+    const chain = 'ab~'.repeat(14) + cr;
+    push(['f'.repeat(80) + cr, ...Array(399).fill(chain)]);
+    push([chain]);
+    assert.equal(push(['shortpayload' + cr]).render.at(-1), '[redacted]' + cr);
+  }
+});
+
+test('#139 (c) a split token retains its exact mask after losing its prefix', () => {
+  for (const cr of ['', '\r']) {
+    for (const [prefix, suffix] of [['f'.repeat(41), 'a'.repeat(39)], ['Bearer', 'z'.repeat(20)]]) {
+      const push = rollingLog(makeRedactor([]), 1);
+      const { render } = push([prefix + cr, '  ' + suffix + ' trailing prose' + cr]);
+      assert.deepEqual(render, ['  [redacted] trailing prose' + cr]);
+    }
+  }
+});
+
+test('#139 (d) spans follow provider items across embedded newlines and evictions', () => {
+  const push = rollingLog(makeRedactor([]), 2);
+  const chain = 'ab~'.repeat(14);
+  const item = chain + ' visible\n😀 ' + 'f'.repeat(80);
+  const first = push(['f'.repeat(80), item, chain]);
+  assert.deepEqual(first.spansOut[0], [[0, 42], [54, 134]]);
+  assert.deepEqual(first.render, ['[redacted] visible', '😀 [redacted]', '[redacted]']);
+  const next = push(['shortpayload']);
+  assert.deepEqual(next.spansOut, [[[0, 42]], [[0, 12]]]);
+  assert.deepEqual(next.render, ['[redacted]', '[redacted]']);
+});
+
+test('#139 (e) a retained long PEM end marker cannot extend a mask into harmless text', () => {
+  const push = rollingLog(makeRedactor([]), 1);
+  const label = 'LONG '.repeat(6) + 'KEY';
+  assert.deepEqual(push(['-----BEGIN ' + label + '-----', '-----END ' + label + '-----']).render, ['[redacted]']);
+  assert.deepEqual(push(['harmless']).render, ['harmless']);
+});
+
+test('#139 (f) sticky masks contain every retained-window non-PEM range (fixed seed)', () => {
+  const r = makeRedactor([]);
+  let seed = 139;
+  const rnd = (n) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 2 ** 32 * n);
+  };
+  const long = 'A '.repeat(31) + 'Y-----';
+  const markers = ['-----BEGIN KEY-----', '-----END KEY-----', '-----BEGIN ' + long, '-----END ' + long];
+  const plain = ['short payload', 'short payload token=abcdef', '', '  ', '\r', 'dummy\r',
+    'IN X-----END KEY-----', 'f'.repeat(80), 'ab~'.repeat(14)];
+  const cr = () => ['', '\r', '\r\r'][rnd(3)];
+  for (let round = 0; round < 3000; round++) {
+    const keep = 1 + rnd(6);
+    const push = rollingLog(r, keep);
+    for (let batch = 0; batch < 3; batch++) {
+      const lines = [];
+      const size = batch === 0 ? keep + 1 + rnd(3) : 1 + rnd(4);
+      while (lines.length < size) {
+        if (rnd(2)) lines.push(plain[rnd(plain.length)] + cr());
+        else {
+          const marker = markers[rnd(markers.length)];
+          const at = rnd(marker.length + 1);
+          lines.push(marker.slice(0, at) + cr());
+          if (rnd(3) === 0) lines.push(['', ' ', '\r', ' \r'][rnd(4)]);
+          lines.push(marker.slice(at) + cr());
+        }
+      }
+      const { held, pem, spansOut } = push(lines);
+      const fresh = [];
+      r.logSafeWindow(held, { ...pem, spansOut: fresh });
+      fresh.forEach((ranges, i) => {
+        for (const [start, end] of ranges) {
+          assert.ok(spansOut[i].some(([a, b]) => a <= start && end <= b), JSON.stringify({ round, batch, i, start, end }));
+        }
+      });
+    }
+  }
+});

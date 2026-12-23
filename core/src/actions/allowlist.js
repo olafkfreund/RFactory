@@ -1,13 +1,15 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const { containsPreviewCredential } = require('../redact.js');
 
-const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card']);
+const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage']);
 const FIELDS = {
-  create_card: ['title', 'acceptance_criteria', 'tier', 'status'],
-  update_card: ['card_key', 'title', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
+  create_card: ['title', 'description', 'acceptance_criteria', 'tier', 'status'],
+  update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
   move_card: ['card_key', 'status'],
   reprioritise_card: ['card_key', 'priority'],
   run_card: ['card_key'], plan_card: ['card_key'], code_card: ['card_key'], test_card: ['card_key'],
+  stop_stage: ['card_key', 'stage'],
 };
 const INVESTIGATION_LIMITS = Object.freeze({ minutes: 30, tokens: 2000000, turns: 200 });
 const INVESTIGATION_FIELDS = ['id', 'kind', 'repo', 'sha', 'request', 'test_command', 'limits', 'show_log', 'proposed_by', 'proposed_at', 'expires_at'];
@@ -20,12 +22,26 @@ const bounded = (value, min, max) => typeof value === 'string' && value.length >
 const criteria = (value) => Array.isArray(value) && value.length <= 20 &&
   value.every((item) => bounded(item, 1, 500) && item.trim().length > 0);
 
-function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
-  const refuse = () => ({ ok: false, reason: 'I can\'t do that.' });
-  if (!plain(proposal) || Object.keys(proposal).some((key) => !['action', 'args'].includes(key)) ||
-      !ACTIONS.has(proposal.action) || !plain(proposal.args)) return refuse();
+// Existing descriptions may be empty or longer than the write limit.
+function previewableText(value, redactor) {
+  return typeof value === 'string' && value.isWellFormed() &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value) && !value.includes('[redacted]') &&
+    !containsPreviewCredential(value, redactor);
+}
+
+function hasAllowedFields(proposal, repositories, stageStop) {
+  if (!plain(proposal) || Object.keys(proposal).some(key => !['action', 'args'].includes(key)) ||
+      !ACTIONS.has(proposal.action) || (proposal.action === 'stop_stage' && stageStop !== true) ||
+      !plain(proposal.args)) return false;
   const { action, args } = proposal;
-  if (Object.keys(args).some((key) => !FIELDS[action].includes(key) && !(repositories && action === 'create_card' && key === 'repository_id'))) return refuse();
+  return Object.keys(args).every(key => FIELDS[action].includes(key) ||
+    (repositories && action === 'create_card' && key === 'repository_id'));
+}
+
+function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop }) {
+  const refuse = () => ({ ok: false, reason: "I can't do that." });
+  if (!hasAllowedFields(proposal, repositories, stageStop)) return refuse();
+  const { action, args } = proposal;
   if (action === 'create_card') {
     if (repositories && !repositories.length) return refuse();
     if (repositories && Object.hasOwn(args, 'repository_id') && !repositories.some((repo) => repo.id === args.repository_id)) return refuse();
@@ -37,10 +53,16 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories }) {
       !(snapshotKeys instanceof Set ? snapshotKeys.has(args.card_key) : snapshotKeys?.includes(args.card_key))) return refuse();
   if ((action === 'update_card' && Object.keys(args).length === 1) ||
       (action === 'move_card' && !Object.hasOwn(args, 'status')) ||
-      (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority'))) return refuse();
+      (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority')) ||
+      (action === 'stop_stage' && (!Object.hasOwn(args, 'card_key') || !Object.hasOwn(args, 'stage') ||
+        !['plan', 'code', 'test'].includes(args.stage)))) return refuse();
   for (const [key, value] of Object.entries(args)) {
+    if (key === 'description' && (!bounded(value, 1, 4096) || !value.trim() || !previewableText(value, redactor))) return refuse();
     if (key === 'title' && !bounded(value, 1, 200)) return refuse();
-    if (key === 'acceptance_criteria' && !criteria(value)) return refuse();
+    if (key === 'acceptance_criteria') {
+      if (!criteria(value)) return refuse();
+      if (Object.hasOwn(args, 'description') && value.some(item => /^\p{White_Space}|\p{White_Space}$/u.test(item))) return refuse();
+    }
     if (key === 'tier' && !TIERS.has(value)) return refuse();
     if (key === 'status' && !(action === 'create_card' ? CREATE_STATUSES : STATUSES).has(value)) return refuse();
     if ((key === 'assignee' || key === 'milestone') && !bounded(value, 0, 80)) return refuse();
@@ -94,4 +116,9 @@ function investigationApprovalText(payload) {
   return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}: ${payload.request.replace(/\.+$/, '')}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns${payload.show_log ? '; show the log in the call' : ''}.`;
 }
 
-module.exports = { validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText };
+function investigationTermsText(payload) {
+  const tests = payload.test_command === null ? 'no tests: none configured' : `runs \`${payload.test_command}\``;
+  return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns.`;
+}
+
+module.exports = { previewableText, hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText, investigationTermsText };

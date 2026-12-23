@@ -9,5 +9,8 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "openai": "7.57.0"
   },
-  "scripts": { "test": "node --test" }
+  "scripts": { "test": "node --test" },
+  "devDependencies": {
+    "graphql": "16.15.0"
+  }
 }

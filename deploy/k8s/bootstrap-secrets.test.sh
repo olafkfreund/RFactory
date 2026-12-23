@@ -15,7 +15,9 @@ case " $* " in
     case " $* " in
       *RFACTORY_WRITES*) printf '%s' "${FAKE_WRITES:-on}" ;;
       *RFACTORY_INVESTIGATIONS*) printf '%s' "${FAKE_INVESTIGATIONS:-}" ;;
+      *RFACTORY_ELEVATED_BUILDS*) [[ ${FAKE_FAIL_ELEVATED_READ:-0} != 1 ]] || exit 1; printf '%s' "${FAKE_ELEVATED_BUILDS:-}" ;;
       *RFACTORY_NOTES*) printf '%s' "${FAKE_NOTES:-}" ;;
+      *RFACTORY_AGREED_ITEMS*) [[ ${FAKE_FAIL_AGREED_READ:-0} != 1 ]] || exit 1; printf '%s' "${FAKE_AGREED_ITEMS:-}" ;;
       *RFACTORY_AGENTS*) printf '%s' "${FAKE_AGENTS:-}" ;;
       *) printf '%s' "${FAKE_SHARES:-on}" ;;
     esac ;;
@@ -86,9 +88,24 @@ fixture; FAKE_SHARES=off refused
 fixture; FAKE_INVESTIGATIONS=on refused
 fixture; FAKE_INVESTIGATIONS=maybe refused
 fixture; printf '{"writes_enabled":true,"shares_enabled":true,"investigations_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
+fixture; FAKE_ELEVATED_BUILDS=on refused
+fixture; FAKE_ELEVATED_BUILDS=maybe refused
+fixture; printf '{"writes_enabled":true,"shares_enabled":true,"elevated_builds_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
 fixture; FAKE_NOTES=on refused
 fixture; FAKE_NOTES=maybe refused
 fixture; printf '{"writes_enabled":true,"shares_enabled":true,"notes_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
+# #131: RFACTORY_AGREED_ITEMS must agree with agreed_items_enabled
+fixture; FAKE_AGREED_ITEMS=on refused
+fixture; FAKE_AGREED_ITEMS=maybe refused
+fixture; printf '{"writes_enabled":true,"shares_enabled":true,"agreed_items_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"; refused
+FAKE_AGREED_ITEMS=off refused
+fixture; printf '{"writes_enabled":true,"shares_enabled":true,"agreed_items_enabled":false}' >"$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGREED_ITEMS=on refused
+fixture; FAKE_FAIL_AGREED_READ=1 refused --dry-run
+fixture
+printf '{"writes_enabled":false,"shares_enabled":true,"elevated_builds_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_WRITES=off FAKE_ELEVATED_BUILDS=on refused --dry-run
+FAKE_WRITES=off FAKE_ELEVATED_BUILDS=on refused
+fixture; FAKE_FAIL_ELEVATED_READ=1 refused --dry-run
 fixture; FAKE_NO_DEPLOY=1 refused
 fixture; refused --writes off
 
@@ -108,10 +125,18 @@ FAKE_INVESTIGATIONS=on run --dry-run
 
 fixture
 FAKE_INVESTIGATIONS=off run --dry-run
+printf '{"writes_enabled":true,"shares_enabled":true,"elevated_builds_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_ELEVATED_BUILDS=on run --dry-run
 
 fixture
 printf '{"writes_enabled":true,"shares_enabled":true,"notes_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
 FAKE_NOTES=on run --dry-run
+
+fixture
+printf '{"writes_enabled":true,"shares_enabled":true,"agreed_items_enabled":false}' >"$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_AGREED_ITEMS=off run --dry-run
+printf '{"writes_enabled":true,"shares_enabled":true,"agreed_items_enabled":true}' >"$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_AGREED_ITEMS=on run --dry-run
 
 fixture
 run --no-restart
@@ -156,6 +181,7 @@ FAKE_AGENTS=on run --dry-run
 grep -q '^rfactory-keys: cfactory-read-key cfactory-write-key agent-claude-code$' "$root/output"
 
 agent_fixture
+sed -i 's/"scope":"read"/"scope":"write"/' "$RFACTORY_CONFIG/scope.cluster.json"
 FAKE_AGENTS=on run --no-restart
 grep -q -- "--from-file=agent-claude-code=$RFACTORY_CONFIG/agent-keys/claude-code" "$FAKE_LOG"
 
@@ -163,7 +189,7 @@ agent_fixture; FAKE_AGENTS=off refused
 fixture; FAKE_AGENTS=on refused
 agent_fixture; chmod 644 "$RFACTORY_CONFIG/agent-keys/claude-code"; FAKE_AGENTS=on refused
 agent_fixture; printf 'wrong-key' >"$RFACTORY_CONFIG/agent-keys/claude-code"; FAKE_AGENTS=on refused
-agent_fixture; sed -i 's/"scope":"read"/"scope":"write"/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
+agent_fixture; sed -i 's/"scope":"read"/"scope":"admin"/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":[]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":["repo:2","repo:2"]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused
 agent_fixture; sed -i 's/"projects":\["repo:2"\]/"projects":["repo:3"]/' "$RFACTORY_CONFIG/scope.cluster.json"; FAKE_AGENTS=on refused

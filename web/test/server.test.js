@@ -7,7 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const http = require('node:http');
 const { once } = require('node:events');
-const { createApp, makeLogin } = require('../server.js');
+const { createApp, standaloneApp, makeLogin } = require('../server.js');
 const { handleCall } = require('../public/app.js');
 const { makeRedactor } = require('@rfactory/core/src/redact.js');
 
@@ -24,7 +24,10 @@ const source = { snapshot: async () => ({ items, fetched_at: 'F', newest_update:
 const fakeBrain = { label: () => 'fake', turn: async () => ({ text: 'ok' }) };
 
 async function start(t, opts) {
-  const server = createApp({ roles: rolesFor(ME), ...opts });
+  return listen(t, createApp({ roles: rolesFor(ME), ...opts }));
+}
+
+async function listen(t, server) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -615,7 +618,7 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
     w.children.push(c);
     return c;
   };
-  w.call = createCallManager({ spawn, source: w.source, brain: fakeBrain, tts: { voice: 'v', say: async (s) => Buffer.from(s) }, redactor: makeRedactor([]), botCmd: ['bot'], ...callOptions });
+  w.call = createCallManager({ spawn, source: w.source, brain: fakeBrain, tts: { voice: 'v', say: async (s) => ({ wav: Buffer.from(s), voice: 'v' }) }, redactor: makeRedactor([]), botCmd: ['bot'], ...callOptions });
   const get = await start(t, { source: w.source, scope: scope52, call: w.call, ...opts });
   const reply = async (url, init) => { const r = await get(url, init); return [r.status, await r.json()]; };
   const begin = (id = ALPHA) => reply('/api/call', posting({ link: LINK, project_id: id }));
@@ -624,11 +627,40 @@ async function projectApp(t, { callOptions, ...opts } = {}) {
   return { w, get, reply, begin, hang, stop };
 }
 
+test('composeProviders hands each Google entry its own key', async () => {
+  const { composeProviders } = require('../server.js');
+  const { destinationHash } = require('../../core/src/brains/destination.js');
+  const first = 'a'.repeat(32), second = 'b'.repeat(32);
+  const googleKeys = new Map([['/private/first', first], ['/private/second', second]]);
+  const config = { provider: 'google', model: 'gemini-2.5-flash', key_file: '/private/second',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta', input_usd_per_million: 1, output_usd_per_million: 5 };
+  config.approved_hash = destinationHash({ ...config, kind: 'google' });
+  const redactor = makeRedactor([first, second]);
+  const fetcher = async (url, { headers }) => {
+    assert.equal(url, config.base_url + '/models/' + config.model + ':generateContent');
+    assert.equal(headers['x-goog-api-key'], second);
+    return Response.json({ modelVersion: config.model, usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5 },
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Found it.' }] } }] });
+  };
+  assert.notEqual(typeof composeProviders({ extras: {}, redactor }).gemini, 'function');
+  const { gemini, openAi } = composeProviders({ extras: { googleKeys }, redactor, fetcher });
+  assert.notEqual(typeof openAi, 'function');
+  const env = process.env;
+  try {
+    process.env = {};
+    const result = await gemini(config, {}, { deadline: Date.now() + 1000, signal: new AbortController().signal,
+      question: 'Is it ready?', lookup: { tools: [], remaining: () => 0, budgetUsd: 1 } });
+    assert.equal(result.text, 'Found it.');
+  } finally { process.env = env; }
+});
+
 test('call start rejects out-of-project models before dispatch and only publishes safe choices', async (t) => {
   const openAi = { provider: 'openai', model: 'gpt-5-mini' };
   const claude = { provider: 'anthropic', model: 'default' };
+  const gemini = { provider: 'google', model: 'gemini-2.5-flash' };
   const scope = { ...scope52, lookups_enabled: true, projects: { allow: [
-    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' }] },
+    { id: ALPHA, providers: [claude, { ...openAi, key_file: '/private/openai', base_url: 'https://api.openai.com/v1', approved_hash: 'private-approval' },
+      { ...gemini, key_file: '/private/google', base_url: 'https://generativelanguage.googleapis.com/v1beta', approved_hash: 'private-google-approval' }] },
     { id: BETA },
   ] } };
   const dispatched = [];
@@ -636,18 +668,21 @@ test('call start rejects out-of-project models before dispatch and only publishe
     lookupsFor: () => ({ lookups: {}, githubs: [] }), project: {},
     endpoint: { register: () => 'token', revoke() {}, toolsFor: () => [] }, record: { append: async () => {} },
     openAi: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
+    gemini: async ({ provider }, _snapshot, { question }) => { dispatched.push([provider, question]); return { text: 'Found it.', cost: 0 }; },
     brain: { turn: async () => { dispatched.push(['anthropic']); return { text: 'Found it.', cost: 0 }; } },
   } });
   t.after(async () => { if (f.w.call.running) await f.stop(); });
   const [status, result] = await f.reply('/api/projects/resolve?slug=alpha');
   assert.equal(status, 200);
-  assert.deepEqual(result.providers, [claude, openAi]);
-  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai/);
+  assert.deepEqual(result.providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(result), /private|api\.openai|key_file|base_url|googleapis/);
   const [, projects] = await f.reply('/api/projects');
-  assert.deepEqual(projects[0].providers, [claude, openAi]);
+  assert.deepEqual(projects[0].providers, [claude, openAi, gemini]);
+  assert.doesNotMatch(JSON.stringify(projects), /key_file|base_url|googleapis/);
   assert.equal(projects[1].providers, undefined);
   const post = (project_id, choice) => f.reply('/api/call', posting({ link: LINK, project_id, ...choice }));
-  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }]]) {
+  for (const [id, choice] of [[BETA, openAi], [ALPHA, { ...openAi, model: 'unapproved' }], [ALPHA, { provider: 'openai' }],
+    [ALPHA, { ...gemini, model: 'gemini-unapproved' }]]) {
     assert.deepEqual(await post(id, choice), [403, { error: 'provider-unavailable' }]);
   }
   assert.equal(f.w.children.length, 0);
@@ -751,7 +786,11 @@ test('pairing HTTP routes enforce roles, strict origin, generation and project, 
   assert.equal(verified, 200);
   assert.equal(grant.scope, 'tests');
   const outside = await request('GET', grants, { project: BETA });
-  assert.deepEqual(outside, [200, { grant: null, pending: false, can_verify: false, can_approve: true, scheduled: false, display_ready: false, generation }]);
+  assert.deepEqual(outside, [200, { grant: null, pending: false, can_verify: false, can_approve: true, scheduled: false, display_ready: false }]);
+  assert.deepEqual(await (await get(grants)).json(), outside[1]);
+  assert.deepEqual(await request('GET', grants, { project: BETA, email: viewer }), [200, { ...outside[1], can_approve: false }]);
+  assert.deepEqual(await request('GET', grants, { project: HIDDEN }), [403, { error: 'project-not-allowed' }]);
+  assert.deepEqual(await request('GET', grants), [200, { ...pendingStatus, pending: false, grant, can_approve: true }]);
   const revoked = await request('POST', `${grants}/revoke`, { body: { generation, grant_id: grant.grant_id } });
   assert.deepEqual(revoked, [200, { ok: true, revoked: true }]);
 
@@ -774,6 +813,9 @@ test('pairing HTTP routes enforce roles, strict origin, generation and project, 
   for (const secret of [link, 'fixture-only-passcode', code, submitted]) assert.ok(!published.includes(secret));
   assert.equal((await request('DELETE', `${schedules}/${slot.id}`))[0], 200);
   await stop();
+  assert.deepEqual(await request('GET', grants), outside);
+  const legacy = await start(t, { source, roles, schedule, call: w.call });
+  assert.deepEqual(await (await legacy(grants)).json(), { ...outside[1], generation });
 });
 
 test('project start: allowlist before CFactory, exact id only, failures free the slot', async (t) => {
@@ -792,7 +834,7 @@ test('project start: allowlist before CFactory, exact id only, failures free the
   ]) {
     break_();
     assert.deepEqual(await a.begin(), [status, { error }]);
-    assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: false, generation: a.w.call.generation, project: null });
+    assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: false });
     mend();
     assert.equal((await a.begin())[0], 202);
     await a.stop();
@@ -806,12 +848,12 @@ test('project start: one slot while resolving and during teardown; Stop names it
   const first = a.begin();
   await until(() => a.w.calls.length);
   assert.deepEqual(await a.begin(BETA), [409, { error: 'busy' }]);
-  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: true, generation: 0, project: null });
+  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: false, starting: true });
   assert.deepEqual(await a.hang(0), [409, { error: 'starting' }]);
   open();
   assert.equal((await first)[0], 202);
   assert.equal(a.w.children.length, 1);
-  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: true, starting: false, generation: 1, project: { id: ALPHA, name: 'Alpha' } });
+  assert.deepEqual((await a.reply('/api/call/status'))[1], { running: true, starting: false });
   for (const stale of [0, 2, '1', undefined]) assert.deepEqual(await a.hang(stale), [409, { error: 'stale-generation' }]);
   assert.equal(a.w.call.running, true);
   const stopping = a.hang(1);
@@ -842,8 +884,8 @@ test('project events: only the running project\'s stream; it ends with its call 
   const events = (text) => text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6)));
   assert.deepEqual(events(await stream(ALPHA)), [{ type: 'idle' }]);
   await a.begin(ALPHA);
-  assert.deepEqual(events(await stream(BETA)), [{ type: 'busy', project: { id: ALPHA, name: 'Alpha' } }]);
-  assert.deepEqual(events(await (await a.get('/api/call/events')).text()).map((e) => e.type), ['busy']);
+  assert.deepEqual(events(await stream(BETA)), [{ type: 'busy' }]);
+  assert.deepEqual(events(await (await a.get('/api/call/events')).text()), [{ type: 'busy' }]);
   const response = await a.get(`/api/call/events?project=${ALPHA}`);
   const whole = response.text();
   await a.stop();
@@ -1754,7 +1796,8 @@ test('Jira credential environment names are refused regardless of case or word o
   for (const name of ['JIRA_API_TOKEN', 'ATLASSIAN_TOKEN', 'TOKEN_JIRA', 'rfactory_jira_key', 'secret_atlassian', 'jira_password']) {
     const env = { [name]: jiraToken };
     assert.throws(() => refuseJiraEnv(env), { message: 'key-in-environment' });
-    assert.doesNotThrow(() => refuseKeyEnv(env));
+    if (/atlassian/i.test(name)) assert.throws(() => refuseKeyEnv(env), /key-in-environment/);
+    else assert.doesNotThrow(() => refuseKeyEnv(env));
   }
   assert.doesNotThrow(() => refuseJiraEnv({ RFACTORY_SCOPE_FILE: '/tmp/scope', JIRA_PROJECT: 'ABC' }));
 });
@@ -1950,4 +1993,1065 @@ test('legacy notes routes apply the workspace grant to a bound set and honour de
   assert.equal((await (await get(workspace)).json()).recap.state, 'awaiting-approval');
   assert.equal((await get('/api/notes/' + draft.id + '/discard' + project, post)).status, 200);
   assert.equal((await (await get(workspace)).json()).recap.state, 'unavailable');
+});
+
+test('composed card shares use the scoped source and rebind; a foreign page cannot approve the tuple', async (t) => {
+  const roles = rolesFor(ME, ME);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binding = { projectId: ALPHA, name: 'Alpha', repositories: [{ id: 2 }] };
+  const ids = [];
+  const source = { resolveShareCard: async (key) => ({ repository_id: 2, card_key: key }) };
+  const { shares } = await require('../server.js').composeWrites({ scope: { shares_enabled: true, card_shares_enabled: true,
+    name: 'Factory', source: { repository_id: 2 } }, dir, roles, redactor: makeRedactor([]), source,
+    rebind: async (id) => { ids.push(id); return binding; } });
+  const desktop = { onEvent() {} };
+  await shares.startCall(1, { desktop });
+  const ask = () => shares.request({ view: 'card', card_key: 'FCT-12' }, 'Caller');
+  assert.equal((await ask()).share?.view, 'card');
+  await shares.startCall(2, { desktop, binding, view: source });
+  const { share } = await ask();
+  assert.deepEqual(ids, [ALPHA]);
+  const a = await projectApp(t, { roles, shares });
+  const origin = new URL((await a.get('/api/config')).url).origin;
+  const result = await a.reply(`/api/shares/${share.id}/approve?project=${BETA}`, {
+    ...posting({ hash: share.hash }), headers: { 'x-rfactory-action': '1', origin } });
+  assert.deepEqual(result, [409, { error: 'not-this-project' }]);
+  assert.equal(shares.list().pending[0].id, share.id);
+  await shares.endCall();
+});
+
+test('old runner refusing card view-open never produces a running approval acknowledgement', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scope = { name: 'Factory', shares_enabled: true, card_shares_enabled: true, source: { repository_id: 2 } };
+  const roles = rolesFor(ME, ME);
+  const cardSource = { resolveShareCard: async (key) => ({ card_key: key, repository_id: 2 }),
+    cardView: async (key, repository_id, project) => ({ project, repository_id, at: new Date().toISOString(),
+      card: { key, title: 'Test', column: 'ready', priority: null, tier: null, stages: { plan: 'none', code: 'none', test: 'none' } } }) };
+  const { shares } = await require('../server.js').composeWrites({ scope, source: cardSource, roles, dir, redactor: makeRedactor([]) });
+  const routes = [], states = [];
+  shares.subscribe((event) => states.push(event.share.state));
+  const desktop = require('../share-desktop.js').createShareDesktop({ desktopId: 'd1', runner: {
+    list: async () => ({ status: 200, body: { desktops: [{ desktop_id: 'd1', nonce: 'nonce' }] } }),
+    call: async (route, body) => {
+      routes.push([route, body.view]);
+      return route === 'view-open' && !['board', 'log'].includes(body.view) ? { status: 400, body: { error: 'bad-message' } } : { status: 200, body: { ok: true } };
+    },
+  } });
+  await shares.startCall(1, { desktop });
+  t.after(() => shares.endCall());
+  const { share } = await shares.request({ view: 'card', card_key: 'FCT-12' }, ME);
+  const get = await start(t, { shares, roles, scope, source: cardSource });
+  const response = await get('/api/shares/' + share.id + '/approve', { ...posting({ hash: share.hash }), headers: { origin: get.base, 'x-rfactory-action': '1' } });
+  assert.equal(response.status, 200);
+  const { text } = await response.json();
+  await until(() => states.includes('failed'));
+  assert.deepEqual(routes.filter(([route]) => ['view-open', 'share-start'].includes(route)), [['view-open', 'card']]);
+  assert.ok(!states.includes('running'));
+  assert.match(text, /approved|starting/i);
+  assert.doesNotMatch(text, /^sharing\b/i);
+});
+
+test('durable card share records preserve the frozen label and redact untrusted fields', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const prefix = '😀'.repeat(71) + 'token=';
+  const secret = 'cfk_abcdefghijklmnopqrstuvwx', project = prefix + '[re';
+  const scope = { name: prefix + secret, shares_enabled: true, card_shares_enabled: true, source: { repository_id: 2 } };
+  const { shares, record } = await require('../server.js').composeWrites({ scope, roles: rolesFor(ME, ME), dir, redactor: makeRedactor([secret]),
+    source: { resolveShareCard: async (key) => ({ card_key: key, repository_id: 2 }) } });
+  await shares.startCall(1, { desktop: { onEvent() {} } });
+  const { share } = await shares.request({ view: 'card', card_key: 'FCT-12' }, 'speaker ' + secret);
+  const [{ approval_text }] = shares.list().pending;
+  await shares.endCall();
+  const rows = (await record.readDay(share.proposed_at.slice(0, 10))).map(({ entry }) => entry);
+  assert.deepEqual(rows.map((r) => r.state), ['proposed', 'expired']);
+  assert.deepEqual(rows.map((r) => r.project), [project, project]);
+  assert.equal(rows[0].approval_text, approval_text);
+  assert.ok(rows.every((r) => r.proposed_by === 'speaker [redacted]'));
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(secret));
+  await record.append({ kind: 'share', view: 'card', id: 'untrusted', project: secret, approval_text: secret, reason: secret });
+  const { entry } = (await record.readDay(share.proposed_at.slice(0, 10))).at(-1);
+  assert.deepEqual([entry.project, entry.approval_text, entry.reason], Array(3).fill('[redacted]'));
+});
+
+test('Jira note routes resolve a bound transition and dispatch only the reviewed decision', async t => {
+  const { composeWrites } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(24), { mode: 0o600 });
+  const cloud_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const write = { project: 'RFT', issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const scope = { ...scope52, notes_enabled: true, writes_enabled: true,
+    source: { ...scope52.source, write_key_file: writeKey },
+    projects: { allow: [{ id: ALPHA, jira_read: { cloud_id, projects: ['RFT'], email: 'read@example.test' }, jira_write: write }] } };
+  const assignedRoles = rolesFor(ME + ',second@example.test,member@example.test', ME + ',second@example.test');
+  let revoked = false;
+  const roles = { has: (email, role) => !(revoked && role === 'approver') && assignedRoles.has(email, role) };
+  const binding = { projectId: ALPHA, writable: true, repositories: [] };
+  const trace = [];
+  const issue = { key: 'RFT-9', id: '100', fields: { project: { key: 'RFT' }, status: { name: 'Ready', id: '7' },
+    updated: '2026-12-12T01:00:00Z' }, transitions: [{ id: '2', name: 'Complete', to: { id: '3', name: 'Done' } }] };
+  const names = { [ME]: 'Olivia', 'second@example.test': 'Sam' };
+  let gatesOpen = true;
+  let beforePost = () => {};
+  const { actions, notes, record } = await composeWrites({ scope, roles, dir, rebind: async () => binding,
+    source, brain: { note() {} }, redactor: makeRedactor([]), approverNames: names, jiraGatesOpen: () => gatesOpen,
+    jiraWriteBindings: { [ALPHA]: { cloud_id, ...write, email: 'write@example.test', token: 'writer-synthetic' } },
+    jiraTokens: { [ALPHA]: 'reader-synthetic' }, fetch: async (url, options) => {
+      trace.push({ path: url.pathname, ...options, body: options.body && await new Response(options.body).text() });
+      if (options.method === 'POST') return new Response(null, { status: 204 });
+      if (url.pathname.endsWith('/transitions')) { beforePost(); beforePost = () => {}; return Response.json({ transitions: issue.transitions }); }
+      return Response.json({ ...issue, transitions: [] });
+    } });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  await actions.startCall(1, { binding });
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  const propose = async (text, body = { what: 'jira', operation: 'transition' }, kind = 'decision') => {
+    notes.note({ kind, text }, { generation: 1 });
+    const set = notes.list(ME, ALPHA).sets[0];
+    return get(`/api/notes/${set.id}/${set.notes.at(-1).id}/propose?project=${ALPHA}`, { body });
+  };
+  for (const text of ['RFX-9 is done', 'RFT-9 might be done', 'RFT-9 and RFT-8 are done']) assert.equal((await propose(text)).status, 409);
+  for (const text of ['Ask user@example.test', 'A'.repeat(201)]) {
+    assert.equal((await propose(text, { what: 'jira', operation: 'create' }, 'action')).status, 409);
+  }
+  assert.equal((await propose('RFT-9 is done', { what: 'jira', operation: 'transition', displayName: 'Fake' })).status, 400);
+  assert.equal((await propose('RFT-9 is done', { what: 'close', operation: 'transition' })).status, 400);
+  assert.equal(trace.length, 0);
+  const pending = async (email = ME) => (await (await get('/api/actions?project=' + ALPHA, { method: 'GET', email })).json()).pending[0];
+  assert.equal((await propose('RFT-9 is done.')).status, 202);
+  const first = await pending();
+  const approve = (item, body = { hash: item.hash }, email = ME) => get(`/api/actions/${item.id}/approve?project=${ALPHA}`, { body, email });
+  assert.equal(first.args.status, 'Ready');
+  assert.equal(first.args.destination_status, 'Done');
+  assert.equal(first.args.transition, 'Complete');
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].headers.Authorization, 'Basic ' + Buffer.from('read@example.test:reader-synthetic').toString('base64'));
+  assert.equal(trace[1].method, 'GET');
+  assert.match(trace[1].path, /issue\/100\/transitions$/);
+  assert.equal(trace[1].headers.Authorization, 'Basic ' + Buffer.from('write@example.test:writer-synthetic').toString('base64'));
+  const other = await pending('second@example.test');
+  assert.notEqual(first.hash, other.hash);
+  assert.equal((await pending('member@example.test')).hash, null);
+  assert.equal((await approve(first, { hash: first.hash }, 'member@example.test')).status, 403);
+  assert.equal((await approve(first, { hash: other.hash })).status, 409);
+  assert.equal((await approve(first, { hash: first.hash, approved_by: ME })).status, 400);
+  for (const name of ['', 'name@example.test', 'First\nLast']) {
+    names[ME] = name;
+    assert.equal((await approve(first)).status, 409);
+  }
+  names[ME] = 'Olivia';
+  write.transition_id = '4';
+  assert.equal((await approve(first)).status, 409);
+  write.transition_id = '2';
+  assert.equal(trace.length, 2);
+  assert.equal((await propose('RFT-9 is done')).status, 202);
+  const next = await pending();
+  assert.equal((await approve(next)).status, 200);
+  const [post] = trace.filter(r => r.method === 'POST');
+  assert.match(post.path, /issue\/100\/transitions$/);
+  assert.match(post.body, /Approved in RFactory by Olivia/);
+  assert.equal(post.headers.Authorization, 'Basic ' + Buffer.from('write@example.test:writer-synthetic').toString('base64'));
+  assert.equal(notes.list(ME, ALPHA).sets[0].proposals.at(-1).issue_key, 'RFT-9');
+
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => notes.closeIntake();
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  notes.startCall(1, { project: { id: ALPHA }, writable: true });
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { gatesOpen = false; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  gatesOpen = true;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  beforePost = () => { revoked = true; };
+  await approve(await pending());
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+  revoked = false;
+  assert.equal((await propose('RFT-9 done')).status, 202);
+  const append = record.append;
+  record.append = async row => { if (row.state === 'executing') throw new Error('disk'); return append(row); };
+  assert.equal((await approve(await pending())).status, 500);
+  assert.equal(trace.filter(r => r.method === 'POST').length, 1);
+});
+
+test('restart with all write switches off reconciles an interrupted Jira write once', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-restart-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const redactor = makeRedactor([]);
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  await record.append({ id: 'pending', action: 'jira_create', state: 'executing' });
+  for (let n = 0; n < 2; n++) {
+    const made = await require('../server.js').composeWrites({ scope: { writes_enabled: false }, callsEnabled: false, dir, redactor });
+    assert.equal(made.actions, null);
+  }
+  assert.deepEqual((await record.readDay(new Date().toISOString().slice(0, 10))).map(r => r.entry.state), ['executing', 'uncertain']);
+});
+
+test('workspace Jira note access follows the viewer for lists, events and decisions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-workspace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const outsider = 'second@example.test', members = [ME, outsider];
+  const roles = rolesFor(members.join(','), members.join(','));
+  const meetingId = require('node:crypto').randomUUID();
+  const meetings = require('../meetings.js').createMeetings({ dir: path.join(dir, 'meetings') });
+  meetings.start(meetingId, ALPHA);
+  const writeFile = path.join(dir, 'writer');
+  fs.writeFileSync(writeFile, 'cfk_' + 'A'.repeat(24), { mode: 0o600 });
+  const cloud_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const write = { project: 'RFT', issue_type_id: '1', transition_id: '2', destination_status_id: '3' };
+  const scope = { ...scope52, writes_enabled: true, notes_enabled: true, source: { ...scope52.source, write_key_file: writeFile },
+    meeting_workspaces: { members: { [ALPHA]: members } },
+    projects: { allow: [{ id: ALPHA, jira_read: { cloud_id, projects: ['RFT'], email: 'read@example.test' }, jira_write: write }] } };
+  const { actions, notes } = await require('../server.js').composeWrites({ scope, dir, roles, meetings, brain: { note() {} },
+    redactor: makeRedactor([]), approverNames: { [ME]: 'Owner', [outsider]: 'Second' }, jiraGatesOpen: () => true,
+    jiraWriteBindings: { [ALPHA]: { ...write, cloud_id, email: 'write@example.test', token: 'writer-synthetic' } },
+    jiraTokens: { [ALPHA]: 'reader-synthetic' } });
+  const events = [];
+  actions.subscribe(e => events.push(e));
+  const call = { running: true, project: { id: ALPHA }, generation: 1, current: () => events, subscribe: () => () => {} };
+  const get = await startActions(t, { source: projectWorld().source, scope, roles, meetings, actions, notes, call });
+  await actions.startCall(1, { binding: { projectId: ALPHA, writable: true, repositories: [] } });
+  notes.startCall(1, { meetingId, project: { id: ALPHA }, writable: true });
+  notes.note({ kind: 'action', text: 'Private workspace task' }, { generation: 1 });
+  const [set] = notes.list(ME, ALPHA).sets;
+  assert.equal((await notes.propose(set.id, set.notes[0].id, ME, { what: 'jira', operation: 'create' }, ALPHA)).status, 202);
+  const list = async email => (await get('/api/actions?project=' + ALPHA, { method: 'GET', email })).json();
+  const [old] = (await list(outsider)).pending;
+  scope.meeting_workspaces.members[ALPHA] = [ME];
+  assert.deepEqual((await list(outsider)).pending, []);
+  const stream = async () => {
+    const reader = (await get('/api/call/events?project=' + ALPHA + '&generation=1', { method: 'GET', email: outsider })).body.getReader();
+    try {
+      let body = '';
+      while (!body.includes('replay-complete')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        body += Buffer.from(value).toString();
+      }
+      return body;
+    } finally { await reader.cancel(); }
+  };
+  assert.doesNotMatch(await stream(), /Private workspace task/);
+  for (const verb of ['approve', 'reject']) assert.equal((await actions[verb](old.id, outsider, old.hash)).status, 409);
+  const [item] = (await list(ME)).pending;
+  assert.equal((await actions.reject(item.id, ME, item.hash)).status, 200);
+  assert.deepEqual((await list(outsider)).history, []);
+  assert.doesNotMatch(await stream(), /Private workspace task/);
+});
+
+const gitlabToken = 'synthetic-web-gitlab-token';
+const gitlabScope = (token_file) => ({
+  name: 'gitlab-team', source: { kind: 'gitlab', project: 'team/project', token_file },
+  brain: { destination: 'rfactory-host' }, writes_enabled: false,
+});
+
+test('GitLab standup binds the project and redacts the full reply for complete, truncated and empty reads', async (t) => {
+  const item = { kind: 'merge_request', id: 'team/project!1', title: SECRET, state: 'unknown',
+    source_state: SECRET, evidence: [SECRET] };
+  const clean = { ...item, title: '[redacted]', source_state: '[redacted]', evidence: ['[redacted]'] };
+  const scope = gitlabScope();
+  scope.source.project = 'team/' + SECRET;
+  let raw;
+  const source = { kind: 'gitlab', snapshot: async (...args) => { assert.deepEqual(args, []); return raw; } };
+  const get = await start(t, { source, scope, redactor: makeRedactor([SECRET]) });
+  const empty = ' No issues or merge requests were returned. If you expected items, check that the GitLab token has read_api access to the project.';
+  const cut = ' The project has more items than were read.';
+  for (const [items, truncated, suffix] of [[[item], false, ''], [[item], true, cut], [[], false, empty], [[], true, cut]]) {
+    raw = { items, truncated, fetched_at: 'F', newest_update: items.length ? 'N' : null };
+    const r = await get('/api/standup?project=elsewhere', { method: 'POST', body: '{"project":"elsewhere"}' });
+    assert.equal(r.status, 200);
+    const unknown = items.length ? [clean] : [];
+    assert.deepEqual(await r.json(), {
+      ...raw, items: unknown, unknown, counts: { done: 0, in_progress: 0, blocked: 0, left: 0, unknown: items.length },
+      summary: `GitLab project team/[redacted]: 0 done, 0 in progress, 0 blocked, 0 left, ${items.length} unknown.` + suffix,
+      destination: 'the server', summary_error: null,
+    });
+  }
+});
+
+test('GitLab standup maps failures to fixed 502 replies', async (t) => {
+  let message;
+  const source = { kind: 'gitlab', snapshot: async () => { throw new Error(message); } };
+  const get = await start(t, { source, scope: gitlabScope() });
+  for (const [failure, code] of [['gitlab-http-401', 'source-auth'], ['gitlab-http-403', 'source-auth'],
+    ['source-timeout', 'source-timeout'], ['gitlab-http-429', 'source-error'], ['gitlab-paging', 'source-error']]) {
+    message = failure;
+    const r = await get('/api/standup', { method: 'POST' });
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: code });
+  }
+});
+
+for (const kind of ['gitlab', 'local-git']) test(kind + ' allowlist isolates Factory dependencies and checks membership first', async (t) => {
+  const forbidden = new Proxy({}, { get: (_obj, key) => assert.fail('unexpected dependency read: ' + String(key)) });
+  const source = { kind, snapshot: () => assert.fail('unexpected snapshot') };
+  const server = createApp({ source, scope: { ...gitlabScope(), source: { kind } }, roles: rolesFor(ME), call: forbidden, actions: forbidden,
+    shares: forbidden, investigations: forbidden, notes: forbidden, desktop: forbidden, meetings: forbidden });
+  assert.equal(server.listenerCount('upgrade'), 0);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  for (const [url, method = 'GET'] of [['/api/review'], ['/api/actions'], ['/api/actions/1/approve', 'POST'],
+    ['/api/shares'], ['/api/investigations'], ['/api/notes'], ['/api/meetings'], ['/api/call', 'POST'], ['/api/call/events'],
+    ['/api/projects'], ['/api/profiles'], ['/p/test'], ['/live.js'], ['/desktop.html'], ['/api/nope'],
+    ['/api/standup'], ['/api/config', 'POST'], ['/', 'HEAD']]) {
+    const r = await fetch(base + url, { method, headers: { 'X-Forwarded-Email': ME } });
+    assert.equal(r.status, 404, method + ' ' + url);
+    if (method !== 'HEAD') assert.deepEqual(await r.json(), { error: 'not-found' });
+  }
+  for (const url of ['/', '/app.js', '/api/config']) {
+    assert.equal((await fetch(base + url, { headers: { 'X-Forwarded-Email': ME } })).status, 200);
+  }
+  assert.equal((await fetch(base + '/api/nope')).status, 401);
+  assert.equal((await fetch(base + '/api/nope', { headers: { 'X-Forwarded-Email': 'other@example.com' } })).status, 403);
+});
+
+test('refuseGitlabEnv checks credential names regardless of case, order or value', () => {
+  const { refuseGitlabEnv } = require('../server.js');
+  for (const name of ['GITLAB_TOKEN', 'key_gitLab', 'RFACTORY_GITLAB_PASSWORD', 'secret_gitlab', 'Gl_ToKeN']) {
+    assert.throws(() => refuseGitlabEnv({ [name]: '' }), { message: 'key-in-environment' });
+  }
+  assert.doesNotThrow(() => refuseGitlabEnv({ GITLAB_PROJECT: 'team/project', GL_TOKEN_FILE: '/path' }));
+});
+
+test('composeStandalone refuses Factory features and missing GitLab tokens before creating the source', async () => {
+  const { composeStandalone } = require('../server.js');
+  const scope = gitlabScope();
+  const source = { kind: 'gitlab' };
+  const options = { scope, token: gitlabToken, env: {}, createSource: () => assert.fail('unexpected source') };
+  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'investigations_enabled', 'notes_enabled',
+    'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['RFACTORY_CALLS', 'RFACTORY_DESKTOP']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '1' } }), { message: 'unsupported-scope' });
+  }
+  await assert.rejects(composeStandalone({ ...options, token: '' }), { message: 'gitlab-token-missing' });
+  assert.equal(await composeStandalone({ ...options, createSource: args => {
+    assert.deepEqual(args, { scope, token: gitlabToken });
+    return source;
+  } }), source);
+});
+
+for (const kind of ['gitlab', 'linear']) test('main starts ' + kind + ' on loopback with only scope and roles, deferring reads until member standup', async (t) => {
+  const { main } = require('../server.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-' + kind + '-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tokenFile = path.join(dir, 'token');
+  const scopeFile = path.join(dir, 'scope.json');
+  fs.writeFileSync(tokenFile, gitlabToken, { mode: 0o600 });
+  fs.writeFileSync(scopeFile, JSON.stringify(kind === 'gitlab' ? gitlabScope(tokenFile) : linearScope(tokenFile)));
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const credentialEnv = kind === 'gitlab' ? 'GL_TOKEN' : 'LINEAR_KEY';
+  const saved = process.env;
+  const realFetch = globalThis.fetch;
+  const urls = [];
+  try {
+    process.env = { RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port), [credentialEnv]: gitlabToken };
+    await assert.rejects(main(), { message: 'key-in-environment' });
+    delete process.env[credentialEnv];
+    globalThis.fetch = async (url, init) => {
+      urls.push([String(url), init.headers['PRIVATE-TOKEN'] ?? init.headers.Authorization]);
+      return new Response(null, { status: 403 });
+    };
+    const server = await main();
+    t.after(() => server.close());
+    if (!server.listening) await once(server, 'listening');
+    assert.equal(server.address().address, '127.0.0.1');
+    const base = 'http://127.0.0.1:' + port;
+    const headers = { 'X-Forwarded-Email': ME };
+    assert.deepEqual(await (await realFetch(base + '/api/config', { headers })).json(), { commit: '', projects: false, source: kind });
+    assert.equal((await realFetch(base + '/api/standup', { method: 'POST', headers: { 'X-Forwarded-Email': 'x@example.com' } })).status, 403);
+    assert.deepEqual(urls, []);
+    const r = await realFetch(base + '/api/standup', { method: 'POST', headers });
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: 'source-auth' });
+    assert.deepEqual(urls, [[kind === 'gitlab' ? 'https://gitlab.com/api/v4/projects/team%2Fproject' : 'https://api.linear.app/graphql', gitlabToken]]);
+  } finally { process.env = saved; globalThis.fetch = realFetch; }
+});
+
+test('GitLab standup redacts wrapped PATs and preserves ordinary multiline titles', async (t) => {
+  const plain = 'First line\r\n  second line';
+  const items = [plain, 'Review glpat-synthetic.\r\n  abcde_12345 end'].map(title => ({ state: 'unknown', title }));
+  const source = { kind: 'gitlab', snapshot: async () => ({ items }) };
+  const get = await start(t, { source, scope: gitlabScope(), redactor: makeRedactor([]) });
+  const res = await get('/api/standup', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const reply = await res.json();
+  for (const list of [reply.items, reply.unknown]) {
+    assert.deepEqual(list.map(item => item.title), [plain, 'Review [redacted] end']);
+  }
+});
+
+test('composed actions refuse stale build approvals over HTTP', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-build-grant-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeKey = path.join(dir, 'write-key');
+  fs.writeFileSync(writeKey, 'cfk_' + 'A'.repeat(16), { mode: 0o600 });
+  let calls = 0;
+  const upstream = http.createServer((_req, res) => { calls++; res.writeHead(503).end(); });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => upstream.close());
+  const scope = { writes_enabled: true, elevated_builds_enabled: true, source: { repository_id: 1,
+    write_key_file: writeKey, mcp_url: 'http://127.0.0.1:' + upstream.address().port } };
+  const redactor = makeRedactor([]), roles = rolesFor(ME, ME);
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  let time = 0;
+  const grants = require('../grants.js').createGrantManager({ roles, record, clock: { now: () => time },
+    schedule: { match: () => ({ id: 'slot', ends_at: time + 1000 }) } });
+  const ctx = { sessionId: 'call', projectId: null, linkHash: 'hash', isLive: () => true, inCall: true };
+  const compose = (grants) => require('../server.js').composeWrites({ scope, redactor, roles, dir, record, grants,
+    source: { getCard: async () => ({ card: {}, inRepository: true }) } });
+  const submit = (actions, action) => actions.submit({ action, args: { card_key: 'AF-1' } }, 'Caller',
+    { generation: 1, snapshotKeys: ['AF-1'] });
+  const disabled = await compose(null);
+  await disabled.actions.startCall(1, { grantCtx: ctx });
+  assert.equal((await submit(disabled.actions, 'code_card')).status, 403);
+  const made = await compose(grants);
+  assert.equal(made.record, record);
+  const { actions } = made;
+  const get = await start(t, { roles, source, actions });
+  for (const mode of ['revoked', 'expired', 'ended']) {
+    await actions.startCall(1, { grantCtx: ctx });
+    const { code } = await grants.requestCode(ME, { ...ctx, scope: 'branch-write' });
+    const { grant } = await grants.verifyCode(ME, { ...ctx, code });
+    const items = [];
+    for (const action of ['code_card', 'run_card']) {
+      const result = await submit(actions, action);
+      assert.equal(result.status, 202);
+      items.push(result.action);
+    }
+    if (mode === 'revoked') await grants.revoke(ME, { grantId: grant.grant_id });
+    if (mode === 'expired') time = grant.expires_at;
+    if (mode === 'ended') { grants.endCall(ctx.sessionId, 'finished'); await actions.endCall(); }
+    for (const item of items) {
+      const res = await get('/api/actions/' + item.id + '/approve', { method: 'POST',
+        headers: { origin: get.base, 'x-rfactory-action': '1' }, body: JSON.stringify({ hash: item.hash }) });
+      assert.equal(res.status, 403);
+      assert.match((await res.json()).text, /Needs elevation/);
+    }
+    assert.equal(calls, 0);
+  }
+});
+
+const linearReplay = require('../../core/test/fixtures/linear-graphql.json');
+const linearScope = token_file => ({ name: 'test', writes_enabled: false, brain: { destination: 'rfactory-host' },
+  source: { kind: 'linear', team_id: linearReplay.team[0].request.variables.id, token_file } });
+
+test('Linear member standup discards partial data and raw errors without logging credentials', async t => {
+  const { createLinearSource } = require('@rfactory/core/src/sources/linear.js');
+  const scope = linearScope(), token = 'synthetic-member-linear-key';
+  const first = structuredClone(linearReplay.team[0].response);
+  first.data.team.issues.nodes[0].title = 'private-first-page-marker';
+  let calls = 0;
+  const source = createLinearSource({ scope, token, fetch: async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), linearReplay.team[calls].request);
+    return Response.json(++calls === 1 ? first : linearReplay.partial);
+  } });
+  const get = await start(t, { source, scope, redactor: makeRedactor([token]) });
+  const logs = [];
+  for (const stream of [process.stdout, process.stderr]) t.mock.method(stream, 'write', chunk => { logs.push(String(chunk)); return true; });
+  const r = await get('/api/standup?team_id=foreign', { method: 'POST', body: '{"project_id":"foreign"}' });
+  const body = await r.text();
+  assert.equal(calls, 2);
+  assert.equal(r.status, 502);
+  assert.deepEqual(JSON.parse(body), { error: 'source-error' });
+  for (const marker of [token, 'private-first-page-marker', 'synthetic-message-marker', 'synthetic-extension-marker']) {
+    assert.ok(!body.includes(marker) && !logs.join('').includes(marker));
+  }
+});
+
+test('Linear routes require membership and enforce the standalone allowlist', async t => {
+  const source = { kind: 'linear', snapshot: assert.fail };
+  const get = await start(t, { scope: linearScope(), source });
+  assert.deepEqual(await (await get('/api/config')).json(), { commit: '', projects: false, source: 'linear' });
+  for (const p of ['/api/projects', '/api/call', '/api/review', '/live.js', '/desktop.html', '/api/actions']) {
+    assert.equal((await get(p)).status, 404);
+  }
+  assert.equal((await get('/api/config', {}, null)).status, 401);
+  assert.equal((await get('/api/standup', { method: 'POST' }, 'foreign@example.test')).status, 403);
+});
+
+test('Linear composition refuses credential environment names, features and missing keys', async () => {
+  const { composeStandalone } = require('../server.js');
+  const options = { scope: linearScope(), token: 'dummy-token', env: {}, createSource: assert.fail };
+  for (const field of ['writes_enabled', 'lookups_enabled', 'shares_enabled', 'notes_enabled', 'investigations_enabled',
+    'elevated_builds_enabled', 'test_watch_enabled', 'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...options.scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['RFACTORY_CALLS', 'RFACTORY_DESKTOP']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '1' } }), { message: 'unsupported-scope' });
+  }
+  for (const name of ['LiNeAr_ToKeN', 'KEY_LINEAR', 'passwordLinear', 'secret_linear']) {
+    await assert.rejects(composeStandalone({ ...options, env: { [name]: '' } }), { message: 'key-in-environment' });
+  }
+  await assert.rejects(composeStandalone({ ...options, token: '' }), { message: 'linear-token-missing' });
+});
+
+test('Linear standup reports scope, empty and truncated counts and fixed failures', async t => {
+  const scope = linearScope();
+  scope.source = { kind: 'linear', project_id: scope.source.team_id };
+  let raw;
+  const source = { kind: 'linear', snapshot: async (...args) => {
+    assert.deepEqual(args, []);
+    if (typeof raw === 'string') throw new Error(raw);
+    return raw;
+  } };
+  const get = await start(t, { source, scope, redactor: makeRedactor([SECRET]) });
+  const run = () => get('/api/standup?project=foreign', { method: 'POST' });
+  for (const truncated of [false, true]) {
+    raw = { items: truncated ? [{ state: 'done', title: SECRET }] : [], truncated };
+    const reply = await (await run()).json();
+    assert.ok(reply.summary.startsWith('Linear project ' + scope.source.project_id));
+    assert.equal(reply.counts.done, raw.items.length);
+    assert.match(reply.summary, truncated ? /more issues/ : /No issues/);
+    if (truncated) assert.equal(reply.items[0].title, '[redacted]');
+  }
+  for (const [error, code] of [['linear-http-401', 'source-auth'], ['linear-http-403', 'source-auth'],
+    ['source-timeout', 'source-timeout'], ['linear-http-500', 'source-error']]) {
+    raw = error;
+    const r = await run();
+    assert.equal(r.status, 502);
+    assert.deepEqual(await r.json(), { error: code });
+  }
+});
+
+test('startup refuses Confluence credential environment even with publication disabled', () => {
+  const { refuseKeyEnv } = require('../server.js');
+  for (const name of ['CONFLUENCE_API_TOKEN','CONFLUENCE_BASIC_AUTH','CONFLUENCE_AUTHORIZATION','ATLASSIAN_BASIC_AUTH'])
+    assert.throws(() => refuseKeyEnv({[name]: '', RFACTORY_CONFLUENCE_NOTES:'off'}), /key-in-environment/);
+  assert.doesNotThrow(() => refuseKeyEnv({RFACTORY_CONFLUENCE_NOTES:'on'}));
+});
+
+test('Confluence routes bind all verbs to owner and reject extra fields before provider access', async t => {
+  const f = require('../../core/test/fixtures/confluence-notes-rest.json');
+  const roles = rolesFor(ME+',other@example.com',ME+',other@example.com');
+  const scope = structuredClone(scope52);
+  scope.notes_enabled = true;
+  scope.meeting_workspaces = {members:{[BETA]:[ME,'other@example.com']}};
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes = {...f.binding,approver_email:ME};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'cf-notes-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const {composeWrites} = require('../server.js');
+  for (const key of ['RFACTORY_NOTES','RFACTORY_CONFLUENCE_NOTES']) {
+    const previous = process.env[key];
+    process.env[key] = 'on';
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const token = 'synthetic-notes-secret', pair = ME+':'+token, encoded = Buffer.from(pair).toString('base64');
+  const planted = [token,pair,encoded].join(' ');
+  const logs = [];
+  t.mock.method(console,'error',(...args) => logs.push(args.join(' ')));
+  const world = projectWorld();
+  const calls = [];
+  let failGet = true;
+  const options = {scope,brain:{note(){}},source:world.source,roles,dir,redactor:makeRedactor([pair,encoded,token]),
+    confluenceToken:token, fetch:async (url,opts) => {
+      calls.push(opts.method);
+      if (failGet || opts.method === 'POST') return new Response(planted,{status:403});
+      return Response.json(url.endsWith('/10') ? f.parent : url.endsWith('/operations') ? f.allow : f.empty);
+    }};
+  assert.equal((await composeWrites(options)).notes.confluence,null);
+  const {notes} = await composeWrites({...options,confluencePermission:f.allow.operations[0]});
+  notes.startCall(1,{project:{id:BETA,name:'Beta'}});
+  notes.note({kind:'decision',text:'Private text'},{snapshotKeys:new Set(),speaker:'Someone',generation:1});
+  notes.endCall();
+  const [set] = notes.list(ME,BETA).sets;
+  await notes.approve(set.id,ME,set.hash,BETA);
+  const get = await startActions(t,{source:world.source,scope,roles,notes});
+  const url = verb => '/api/notes/'+set.id+'/confluence/'+verb+'?project='+BETA;
+  const preview = async () => (await get(url('preview'),{body:{}})).json();
+  const {operation_id,hash} = await preview();
+  assert.match(hash,/^[a-f0-9]{64}$/);
+  for (const verb of ['preview','confirm','status']) {
+    const endpoint = url(verb) + (verb === 'status' ? '&operation_id='+operation_id : '');
+    const opts = {method:verb === 'status' ? 'GET':'POST',body:verb === 'confirm' ? {operation_id,hash} : {}};
+    for (const res of [await get(endpoint,{...opts,email:'other@example.com'}),
+      await get(endpoint+'&markdown=bad',opts), ...(verb === 'status' ? [] : [await get(endpoint,{...opts,body:{...opts.body,site:'bad'}})])]) {
+      assert.ok([400,403].includes(res.status));
+      assert.deepEqual(Object.keys(await res.json()),['error']);
+    }
+  }
+  scope.meeting_workspaces.members[BETA] = ['other@example.com'];
+  assert.equal((await get(url('confirm'),{body:{operation_id,hash}})).status,403);
+  scope.meeting_workspaces.members[BETA].push(ME);
+  assert.equal((await get(url('preview'),{body:{'':''}})).status,400);
+  assert.equal(calls.length,0);
+  let uncertainId;
+  for (const body of [{operation_id,hash},null]) {
+    if (!body) failGet = false;
+    const p = body ?? await preview();
+    if (!body) uncertainId = p.operation_id;
+    const response = await get(url('confirm'),{body:{operation_id:p.operation_id,hash:p.hash}});
+    const raw = await response.text();
+    assert.equal(JSON.parse(raw).text,'Confluence publication could not be confirmed.');
+    const journal = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => fs.readFileSync(path.join(dir,f),'utf8')).join('');
+    for (const secret of [token,pair,encoded]) assert.ok(!(raw+journal+logs.join('')).includes(secret));
+  }
+  const reopened = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const read = await startActions(t,{source:world.source,scope,roles,notes:reopened});
+  const list = email => read('/api/notes?project='+BETA,{method:'GET',email}).then(r=>r.json());
+  const before = calls.length;
+  const restored = await list(ME);
+  assert.deepEqual(restored.sets,[]);
+  const [entry] = restored.confluence_recovery;
+  assert.deepEqual(entry,{set_id:set.id,project_id:BETA,operation_id:uncertainId,site:f.binding.site,
+    title:'Standup '+set.started_at.slice(0,10)+' '+set.id});
+  assert.equal(calls.length,before);
+  const status = await read(url('status')+'&operation_id='+entry.operation_id,{method:'GET'});
+  assert.equal((await status.json()).outcome,'uncertain');
+  assert.deepEqual(calls.slice(before),['GET','GET']);
+  const afterStatus = calls.length;
+  assert.deepEqual((await list('other@example.com')).confluence_recovery ?? [],[]);
+  scope.projects.allow.find(p => p.id === BETA).confluence_notes.parent_page_id = '999';
+  const changed = (await composeWrites({...options,confluencePermission:f.allow.operations[0]})).notes;
+  const changedGet = await startActions(t,{source:world.source,scope,roles,notes:changed});
+  const hidden = await (await changedGet('/api/notes?project='+BETA,{method:'GET'})).json();
+  assert.deepEqual(hidden.confluence_recovery ?? [],[]);
+  assert.equal(calls.length,afterStatus);
+  assert.equal(calls.filter(x=>x==='POST').length,1);
+});
+
+for (const [method,framing] of [['GET',{'content-length':'2'}],['GET',{'transfer-encoding':'chunked'}],['POST',{}]]) {
+  test('Confluence rejects and drains '+method+' '+JSON.stringify(framing)+' before status lookup', async () => {
+    const scope = {...scope52,meeting_workspaces:{members:{[BETA]:[ME]}}};
+    let lookups = 0, drained = false, code;
+    const notes = {confluence:{access:() => true,status:async () => {lookups++; return {status:200};}}};
+    const app = createApp({roles:rolesFor(ME,ME),source:projectWorld().source,scope,notes});
+    const operation = '00000000-0000-4000-8000-000000000001';
+    const req = {method,url:'/api/notes/s/confluence/status?project='+BETA+'&operation_id='+operation,
+      headers:{'x-forwarded-email':ME,...framing},resume() {drained=true;}};
+    await app.listeners('request')[0](req,{writeHead(status) {code=status;},end() {}});
+    assert.deepEqual([code,drained,lookups],[400,true,0]);
+  });
+}
+
+test('only a retained page approval stages its exact redacted title for a separate scoped action decision', async t => {
+  const marker = 'synthetic-private-marker';
+  const reader = 'reader@example.com';
+  const redactor = makeRedactor([marker]), roles = rolesFor(ME + ',' + reader, ME);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-journal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writes = [];
+  let models = 0, save = true, member = true;
+  const scope = { ...scope52, agreed_items_enabled: true, writes_enabled: true, notes_enabled: true };
+  const record = require('../actions-record.js').createRecord({ dir, redactor });
+  const repositories = [{ id: 2, path: 'owner/board' }];
+  const actions = require('../actions.js').createActionManager({ enabled: true, scope, roles, record, redactor,
+    rebind: async projectId => ({ projectId, writable: true, repositories }), mayViewJira: () => member,
+    brain: { propose() { models++; } }, writer: { apply: async (action, args, before, check, binding) => {
+      assert.ok(await binding()); assert.ok(check().ok); writes.push(args); return { outcome: 'done' };
+    } } });
+  await actions.recover();
+  const notes = require('../notes.js').createNotesManager({ actions, roles, record, redactor,
+    mayUseMeeting: () => member, meetings: { get: () => ({ projectId: ALPHA }), approve: async () => save, remove: async () => true } });
+  notes.startCall(1, { project: { id: ALPHA, repositories }, writable: true, meetingId: 'meeting' });
+  for (const text of ['Check logs', 'Check ' + marker]) notes.note({ kind: 'action', text }, { generation: 1 });
+  notes.endCall();
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  const resolved = async slug => (await get('/api/projects/resolve?slug=' + slug, { method: 'GET' })).json();
+  assert.equal((await resolved('alpha')).agreed_items_enabled, true);
+  assert.equal((await resolved('beta')).agreed_items_enabled, undefined);
+  const list = () => notes.list(ME, ALPHA).sets[0];
+  const set = list(), [first, second] = set.notes;
+  const post = (tail, body, project = ALPHA, email = ME) => get('/api/notes/' + set.id + '/' + tail + '?project=' + project, { body, email });
+  const stage = (note = first, project) => post(note.id + '/propose', { what: 'agreed_card' }, project);
+  const page = hash => post('approve', { hash });
+  assert.equal((await post(first.id + '/edit', { kind: 'action', text: 'Check  logs' })).status, 200);
+  assert.equal(list().markdown, set.markdown);
+  assert.equal((await page(set.hash)).status, 409);
+  assert.notEqual((await stage()).status, 202);
+  save = false;
+  const hash = list().hash;
+  assert.equal((await page(hash)).status, 409);
+  assert.notEqual((await stage()).status, 202);
+  assert.deepEqual(actions.list(false, ME).pending, []);
+  save = true;
+  assert.equal((await page(hash)).status, 200);
+  const download = () => get('/api/notes/' + set.id + '/download?project=' + ALPHA, { method: 'GET' }).then(r => r.text());
+  const bytes = await download();
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card' }, ALPHA, reader)).status, 403);
+  assert.equal((await post(first.id + '/propose', { what: 'agreed_card', title: 'Override' })).status, 400);
+  assert.deepEqual(actions.list(false, ME).pending, []);
+  assert.notEqual((await stage(first, BETA)).status, 202);
+  assert.deepEqual((await Promise.all([stage(), stage()])).map(r => r.status).sort(), [202, 409]);
+  assert.equal((await stage(second)).status, 202);
+  assert.deepEqual(writes, []);
+  const { pending } = await (await get('/api/actions?project=' + ALPHA, { method: 'GET' })).json();
+  for (const [index, a] of pending.entries()) {
+    assert.deepEqual([a.origin, a.project_id, a.repository_id, a.repository_path, a.args.status, a.set_id, a.note_id, a.source_hash],
+      ['approved_note', ALPHA, 2, 'owner/board', 'backlog', set.id, set.notes[index].id, hash]);
+  }
+  assert.deepEqual(pending.map(a => a.args.title), ['Check  logs', 'Check [redacted]']);
+  for (const a of pending) {
+    const approve = (project, email = ME, body = { hash: a.hash }) =>
+      get('/api/actions/' + a.id + '/approve?project=' + project, { body, email });
+    const before = writes.length;
+    assert.equal((await approve(ALPHA, reader)).status, 403);
+    assert.equal((await approve(ALPHA, ME, { hash: a.hash, title: 'Override' })).status, 400);
+    assert.equal(writes.length, before);
+    member = false;
+    assert.deepEqual(actions.list(false, ME).pending, []);
+    assert.equal((await approve(BETA)).status, 409);
+    assert.equal((await approve(ALPHA)).status, 409);
+    member = true;
+    assert.equal((await approve(ALPHA)).status, 200);
+  }
+  assert.deepEqual(writes.map(args => args.title), ['Check  logs', 'Check [redacted]']);
+  const journal = fs.readdirSync(dir).map(file => fs.readFileSync(path.join(dir, file), 'utf8')).join('');
+  assert.ok(journal.includes('Check [redacted]'));
+  assert.ok(!JSON.stringify([pending, journal, writes]).includes(marker));
+  assert.equal(models, 0);
+  assert.equal(await download(), bytes);
+  assert.equal((await stage()).status, 409);
+});
+
+test('generation checked replay refuses same-project replacement', async t => {
+  const a = await projectApp(t);
+  await a.begin();
+  const status = () => a.reply('/api/call/status?project=' + ALPHA).then(r => r[1]);
+  const first = await status();
+  await a.stop();
+  await a.begin();
+  const second = await status();
+  assert.ok(second.generation > first.generation);
+  a.w.children.at(-1).stdout.emit('data', JSON.stringify({ type: 'state', state: 'lobby' }) + '\n');
+  const open = generation => a.get('/api/call/events?project=' + ALPHA + '&generation=' + generation);
+  const old = (await open(first.generation)).text();
+  const live = (await open(second.generation)).text();
+  await a.stop();
+  const frames = text => text.split('\n').filter(l => l.startsWith('data: ')).map(l => JSON.parse(l.slice(6)));
+  assert.deepEqual(frames(await old), [{ type: 'stale-generation' }]);
+  const replay = frames(await live);
+  const boundary = replay.findIndex(e => e.type === 'replay-complete');
+  assert.ok(boundary > 0 && replay.slice(0, boundary).some(e => e.state === 'lobby'));
+  assert.deepEqual(replay.slice(boundary), [
+    { type: 'replay-complete' }, { type: 'log', message: 'stopping: requested' }, { type: 'state', state: 'stopped' }, { type: 'ended' },
+  ]);
+});
+
+test('project status and streams validate exact scope and reservation before binding', async t => {
+  const a = await projectApp(t);
+  const scoped = '?project=' + ALPHA;
+  const status = '/api/call/status';
+  const events = '/api/call/events';
+  for (const route of [status, events]) for (const query of ['?project=', '?project=alpha', scoped + '&project=' + ALPHA]) {
+    assert.deepEqual(await a.reply(route + query), [403, { error: 'project-not-allowed' }]);
+  }
+  for (const query of ['?generation=1', ...['', '01', '0', '-1', '1.0', '9007199254740992', '1&generation=1'].map(g => scoped + '&generation=' + g)]) {
+    assert.deepEqual(await a.reply(events + query), [400, { error: 'bad-request' }]);
+  }
+  for (const fail of [true, false]) {
+    let release;
+    a.w.calls.length = 0;
+    a.w.gate = new Promise(r => { release = r; });
+    const pending = a.begin();
+    await until(() => a.w.calls.length);
+    assert.deepEqual(await a.reply(status + scoped), [200, { running: false, starting: true, busy: false }]);
+    const frame = await (await a.get(events + scoped + '&generation=1')).text();
+    assert.deepEqual(frame.match(/^data: .*$/gm).map(l => JSON.parse(l.slice(6))), [{ type: 'starting' }]);
+    a.w.fail = fail ? 'listProjects' : null;
+    release();
+    assert.equal((await pending)[0], fail ? 502 : 202);
+    assert.deepEqual(await a.reply(status + scoped), [200, { running: !fail, starting: false, busy: false, ...(!fail && { generation: 1 }) }]);
+    assert.deepEqual(await a.reply(status + '?project=' + BETA), [200, { running: false, starting: false, busy: !fail }]);
+    if (!fail) await a.stop();
+  }
+});
+
+test('local Git listener binds the operator clone and redacts responses and both log streams', async t => {
+  const cp = require('node:child_process');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'web-local-git-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const other = path.join(dir, 'other');
+  const secret = 'glpat-' + 'a'.repeat(24);
+  const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (cwd, ...args) => cp.execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  for (const cwd of [repo, other]) {
+    fs.mkdirSync(cwd);
+    git(cwd, 'init', '-q', '-b', 'main');
+    git(cwd, '-c', 'user.name=fixture', '-c', 'user.email=f@example.test', 'commit', '--allow-empty', '-qm', 'subject-' + secret + ' in ' + cwd);
+    git(cwd, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(cwd, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    git(cwd, 'branch', cwd === repo ? 'branch-' + secret + cwd : 'wrong-repository');
+  }
+  const scope = { name: 'local', source: { kind: 'local-git', repo_path: repo }, writes_enabled: false,
+    brain: { destination: 'rfactory-host' } };
+  const scopeFile = path.join(dir, 'scope.json');
+  fs.writeFileSync(scopeFile, JSON.stringify(scope));
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const child = cp.spawn(process.execPath, ['-e', `require(process.argv[1]).main().then(s => {
+    const ready = () => process.send(s.address().address);
+    if (s.listening) ready(); else s.once('listening', ready);
+  }).catch(e => { console.error(e.message); process.exitCode = 1; })`, require.resolve('../server.js')], {
+    cwd: dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: { ...env, RFACTORY_SCOPE_FILE: scopeFile, RFACTORY_ALLOWED_EMAILS: ME, PORT: String(port) },
+  });
+  const logs = { stdout: '', stderr: '' };
+  for (const stream of Object.keys(logs)) child[stream].on('data', data => { logs[stream] += data; });
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; });
+  const address = await Promise.race([once(child, 'message').then(([addr]) => addr), closed.then(() => logs.stderr.trim())]);
+  assert.equal(address, '127.0.0.1');
+  const base = 'http://' + address + ':' + port;
+  const headers = { 'X-Forwarded-Email': ME };
+  assert.deepEqual(await (await fetch(base + '/api/config', { headers })).json(), { source: 'local-git', projects: false, commit: '' });
+  const read = () => fetch(base + '/api/standup?repo_path=' + encodeURIComponent(other), {
+    method: 'POST', headers, body: JSON.stringify({ repo_path: other }),
+  });
+  const response = await read();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.items.length, 1);
+  const [item] = body.items;
+  for (const value of [item.title, item.id, item.evidence.join(' ')]) assert.match(value, /\[redacted\]/);
+  assert.equal(body.counts.done, 1);
+  assert.match(body.summary, /No tracker data\. Branch activity is inferred\./);
+  fs.appendFileSync(repo + '/.git/config', '[unterminated');
+  const diagnostic = 'fatal: bad config line';
+  assert.throws(() => git(repo, 'config', '--list'), error => error.stderr.includes(diagnostic));
+  const failed = await read();
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { error: 'source-error' });
+  child.kill();
+  await closed;
+  for (const text of [JSON.stringify(body), ...Object.values(logs)]) {
+    for (const privateText of [repo, secret, diagnostic, 'wrong-repository']) assert.ok(!text.includes(privateText));
+  }
+});
+
+test('local Git composition passes only scope and refuses Factory switches', async () => {
+  const { composeStandalone } = require('../server.js');
+  const scope = { source: { kind: 'local-git', repo_path: '/example' }, writes_enabled: false };
+  const options = { scope, env: {}, createSource(args) { assert.deepEqual(args, { scope }); return 'local'; } };
+  assert.equal(await composeStandalone(options), 'local');
+  for (const field of ['writes_enabled', 'lookups_enabled', 'shares_enabled', 'investigations_enabled', 'notes_enabled',
+    'elevated_builds_enabled', 'test_watch_enabled', 'projects', 'agents', 'meeting_workspaces']) {
+    await assert.rejects(composeStandalone({ ...options, scope: { ...scope, [field]: true } }), { message: 'unsupported-scope' });
+  }
+});
+
+test('local Git standup reports empty and capped results and fixed deadline errors', async t => {
+  let result = { items: [], truncated: false };
+  const source = { kind: 'local-git', async snapshot() {
+    if (result instanceof Error) throw result;
+    return result;
+  } };
+  const get = await start(t, { source, redactor: makeRedactor([]) });
+  const read = () => get('/api/standup', { method: 'POST' });
+  assert.match((await (await read()).json()).summary, /Only the default branch/);
+  result.truncated = true;
+  assert.match((await (await read()).json()).summary, /More branches/);
+  result = new Error('source-timeout');
+  const response = await read();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'source-timeout' });
+});
+
+function highlightFixture(kind = 'github') {
+  const raw = { items: [{ id: 'A', state: 'in_progress' }], fetched_at: '2026-12-23T10:00:00Z',
+    newest_update: '2026-12-23T09:00:00Z', truncated: false };
+  return { scope: { source: { kind, project: 'demo', team_id: 'demo' }, brain: { model: 'local', destination: 'rfactory-host' } },
+    source: { kind, snapshot: async () => raw }, redactor: makeRedactor([]), roles: rolesFor(ME) };
+}
+
+const postStandup = (request) => request('/api/standup', { method: 'POST' });
+
+test('highlights off: five sources unchanged, brain never called', async t => {
+  const expected = {
+    'github': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'gitlab': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"GitLab project demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'jira': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Jira project demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'linear': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Linear team demo: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.","summary_error":null,"destination":"the server"}',
+    'local-git': '{"items":[{"id":"A","state":"in_progress"}],"counts":{"done":0,"in_progress":1,"blocked":0,"left":0,"unknown":0},"unknown":[],"fetched_at":"2026-12-23T10:00:00Z","newest_update":"2026-12-23T09:00:00Z","truncated":false,"summary":"Branches: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown. No tracker data. Branch activity is inferred.","summary_error":null,"destination":"the server"}',
+  };
+  let calls = 0;
+  for (const [kind, text] of Object.entries(expected)) {
+    const request = await listen(t, standaloneApp({ ...highlightFixture(kind), env: { RFACTORY_SUMMARY_BRAIN: 'off' },
+      highlightSnapshot: () => { calls++; return ['A']; } }));
+    assert.equal(await (await postStandup(request)).text(), text, kind);
+  }
+  assert.equal(calls, 0);
+});
+
+test('highlights on: tally, server-written states, destination label', async t => {
+  const opts = highlightFixture();
+  opts.scope.summary_brain_enabled = true;
+  const env = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const raw = await opts.source.snapshot();
+  let calls = 0;
+  const request = await listen(t, standaloneApp({ ...opts, env, highlightSnapshot: (brain, snapshot, redactor, options) => {
+    calls++;
+    assert.equal(brain, opts.scope.brain);
+    assert.equal(redactor, opts.redactor);
+    assert.equal(snapshot, raw);
+    assert.equal(options.env, env);
+    return ['A'];
+  } }));
+  const body = await (await postStandup(request)).json();
+  assert.equal(body.summary, 'Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown. Highlights: A (in progress)');
+  assert.equal(body.summary_error, null);
+  assert.equal(body.destination, 'ollama local (rfactory-host)');
+
+  raw.items = [];
+  const empty = await (await postStandup(request)).json();
+  assert.equal(empty.summary, 'Repository: 0 done, 0 in progress, 0 blocked, 0 left, 0 unknown.');
+  assert.equal(empty.summary_error, null);
+  assert.equal(empty.destination, 'the server');
+  assert.equal(calls, 1);
+});
+
+test('highlights failure: tally, code, the server, busy cleared, unknown error becomes summary-unavailable', async t => {
+  for (const message of ['destination-changed', 'destination-override', 'destination-redirect',
+    'summary-timeout', 'summary-invalid', 'summary-unavailable', 'private-marker']) {
+    let calls = 0;
+    const request = await start(t, { ...highlightFixture(), highlight: () => { calls++; throw new Error(message); } });
+    for (let i = 0; i < 2; i++) {
+      const response = await postStandup(request);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.summary, 'Repository: 0 done, 1 in progress, 0 blocked, 0 left, 0 unknown.');
+      assert.equal(body.summary_error, message === 'private-marker' ? 'summary-unavailable' : message);
+      assert.equal(body.destination, 'the server');
+    }
+    assert.equal(calls, 1);
+  }
+});
+
+test('highlights are reused for 60 seconds', async t => {
+  const opts = highlightFixture();
+  const raw = await opts.source.snapshot();
+  raw.items.push({ id: 'B', state: 'blocked' });
+  let time = 0, calls = 0;
+  const request = await start(t, { ...opts, now: () => time, highlight: () => ++calls === 1 ? ['B', 'A'] : ['A'] });
+  const summary = async () => (await (await postStandup(request)).json()).summary;
+  assert.match(await summary(), / Highlights: B \(blocked\), A \(in progress\)$/);
+  raw.items.shift();
+  raw.items[0].state = 'done';
+  time = 59999;
+  assert.match(await summary(), / Highlights: B \(done\)$/);
+  assert.equal(calls, 1);
+  raw.items.push({ id: 'A', state: 'unknown' });
+  time = 60000;
+  assert.match(await summary(), / Highlights: A \(unknown\)$/);
+  assert.equal(calls, 2);
+});
+
+test('reused ids that left the snapshot give summary-invalid and the server destination', async t => {
+  const opts = highlightFixture();
+  const raw = await opts.source.snapshot();
+  let calls = 0;
+  const request = await start(t, { ...opts, now: () => 0, highlight: () => { calls++; return ['A']; } });
+  assert.match((await (await postStandup(request)).json()).summary, / Highlights: A \(in progress\)$/);
+  raw.items = [{ id: 'B', state: 'blocked' }];
+  const body = await (await postStandup(request)).json();
+  assert.equal(body.summary, 'Repository: 0 done, 0 in progress, 1 blocked, 0 left, 0 unknown.');
+  assert.equal(body.summary_error, 'summary-invalid');
+  assert.equal(body.destination, 'the server');
+  assert.equal(calls, 1);
+});
+
+
+test('agreed card HTTP approval sends the listed description once and only retries a no-write refusal', async t => {
+  const marker = 'synthetic-private-marker', redactor = makeRedactor([marker]);
+  const scope = { ...scope52, agreed_items_enabled: true, agreed_card_details_enabled: true, writes_enabled: true, notes_enabled: true };
+  const roles = rolesFor(ME, ME), repositories = [{ id: 2, path: 'owner/board' }];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agreed-description-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const journal = path.join(dir, 'journal');
+  const record = require('../actions-record.js').createRecord({ dir: journal, redactor });
+  const journalRows = () => fs.readdirSync(journal).flatMap(file =>
+    fs.readFileSync(path.join(journal, file), 'utf8').trim().split('\n').map(line => JSON.parse(line)));
+  const writeKeyFile = path.join(dir, 'key');
+  fs.writeFileSync(writeKeyFile, 'cfk_abcdefghijklmnopqrstuvwx', { mode: 0o600 });
+  let mode;
+  const events = [], sends = [];
+  const writer = require('@rfactory/core/src/sinks/cfactory-write.js').createCfactoryWriter({ writeKeyFile, redactor, client: {
+    listTools() {
+      events.push('listTools');
+      return { tools: [{ name: 'cfactory_create_card', inputSchema: { properties: {
+        description: { type: mode === 'unsupported' ? 'integer' : 'string' } } } }] };
+    },
+    callTool(request) {
+      events.push('callTool');
+      sends.push(request);
+      const card = { card_key: 'FCT-7', issue_ref: null, description: request.arguments.description };
+      return { content: [{ text: JSON.stringify(card) }] };
+    },
+  } });
+  const actions = require('../actions.js').createActionManager({ enabled: true, scope, roles, record, redactor, writer,
+    rebind: async projectId => { events.push('rebind'); return { projectId, writable: true, repositories }; } });
+  await actions.recover();
+  const notes = require('../notes.js').createNotesManager({ actions, roles, record, redactor });
+  const get = await startActions(t, { scope, roles, source: projectWorld().source, actions, notes });
+  const read = path => get(path + '?project=' + ALPHA, { method: 'GET' }).then(r => r.json());
+  const post = (path, body) => get(path + '?project=' + ALPHA, { body });
+  const stage = (id, note, extra) => post('/api/notes/' + id + '/' + note.id + '/propose', { what: 'agreed_card', ...extra });
+
+  for (const [index, owner] of [marker, 'A'.repeat(40)].entries()) {
+    const generation = index + 1;
+    notes.startCall(generation, { project: { id: ALPHA, name: 'Alpha', repositories }, writable: true });
+    notes.note({ kind: 'action', text: 'Refused owner', owner }, { generation });
+    if (index) notes.note({ kind: 'action', text: 'Eligible', owner: 'Ada' }, { generation });
+    const id = notes.list(ME, ALPHA).sets.find(s => s.running).id;
+    notes.endCall();
+    const listed = async () => (await read('/api/notes')).sets.find(set => set.id === id);
+    const before = await listed();
+    assert.equal((await post('/api/notes/' + id + '/approve', { hash: before.hash })).status, 200);
+    const set = await listed(), [refused, eligible] = set.notes;
+    assert.equal(refused.owner, index ? owner : '[redacted]');
+    assert.ok(!Object.hasOwn(refused, 'can_propose_agreed_card'));
+    assert.ok(!Object.hasOwn(refused, 'agreed_card_description'));
+    const rows = journalRows();
+    assert.equal(rows.at(-1).state, 'approved');
+    assert.equal((await stage(id, refused)).status, 409);
+    assert.deepEqual((await read('/api/actions')).pending, []);
+    assert.deepEqual(journalRows(), rows);
+    assert.deepEqual(events, []);
+    if (!eligible) continue;
+    const description = 'Owner: Ada\nFrom the standup notes of ' + set.started_at.slice(0, 10) + '.';
+    assert.equal(eligible.can_propose_agreed_card, true);
+    assert.equal(eligible.agreed_card_description, description);
+    for (const extra of [{ description: 'Override' }, { date: '2000-01-01' }])
+      assert.equal((await stage(id, eligible, extra)).status, 400);
+    for (mode of ['unsupported', 'exact']) {
+      assert.equal((await stage(id, eligible)).status, 202);
+      const [action] = (await read('/api/actions')).pending;
+      assert.equal(action.args.description, description);
+      assert.deepEqual(sends, []);
+      assert.deepEqual(events.splice(0), ['rebind']);
+      const response = await post('/api/actions/' + action.id + '/approve', { hash: action.hash });
+      const result = await response.json();
+      if (mode === 'unsupported') {
+        assert.equal(response.status, 409);
+        assert.equal(result.text, 'The tool does not support card descriptions. Nothing was sent.');
+        assert.equal(result.action.state, 'refused');
+        assert.deepEqual(events.splice(0), ['listTools']);
+      } else {
+        assert.equal(result.action.state, 'done');
+        assert.deepEqual(events, ['listTools', 'rebind', 'callTool']);
+        assert.equal((await post('/api/actions/' + action.id + '/approve', { hash: action.hash })).status, 409);
+        assert.deepEqual(sends, [{ name: 'cfactory_create_card', arguments: action.args }]);
+        assert.equal((await stage(id, eligible)).status, 409);
+      }
+    }
+    const history = (await read('/api/actions')).history;
+    assert.ok(history.every(item => item.args.description === description));
+    assert.ok(journalRows().filter(row => row.origin === 'approved_note').every(row => row.args.description === description));
+    assert.ok(!JSON.stringify([history, journalRows(), sends]).includes(marker));
+  }
 });

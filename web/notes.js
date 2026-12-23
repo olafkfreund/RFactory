@@ -1,15 +1,16 @@
 'use strict';
 
+const { hashPayload } = require('@rfactory/core/src/actions/allowlist.js');
 const { randomUUID } = require('node:crypto');
-const { checkNote, sentence, headline, toMarkdown, notesHash } = require('@rfactory/core/src/notes.js');
-const { createPublications, repositoriesOf } = require('./notes-publication.js');
+const { checkNote, sentence, headline, toMarkdown, notesHash, agreedCardDescription } = require('@rfactory/core/src/notes.js');
+const { createPublications, createConfluencePublications, repositoriesOf } = require('./notes-publication.js');
 
 const MAX_NOTES = 50;
 const KEEP = 24 * 60 * 60 * 1000;
 const reply = (status, text, extra) => ({ status, text, ...extra });
 const same = (a, b) => (a == null ? b == null : b != null && String(a) === String(b));
 
-function createNotesManager({ record, redactor, roles, actions, publication = null, meetings = null, mayUseMeeting = () => false, clock = globalThis }) {
+function createNotesManager({ record, redactor, roles, actions, publication = null, confluenceFor = null, meetings = null, mayUseMeeting = () => false, clock = globalThis }) {
   const now = () => (typeof clock.now === 'function' ? clock.now() : Date.now());
   const iso = () => new Date(now()).toISOString();
   const listeners = new Set();
@@ -19,6 +20,8 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   const lower = (email) => String(email).toLowerCase();
   const isApprover = (email) => roles.has(email, 'approver');
   const publications = createPublications({ publication, record, find, isApprover });
+  const confluence = createConfluencePublications({ confluenceFor, record, find, isApprover, redactor,
+    visible: (id, project, email, meetingIds) => mayUseMeeting(project, email) && allowedOnLegacyRoute(id, project, email, meetingIds) });
   const counts = (set) => Object.fromEntries(['decision', 'action', 'blocker', 'discussed']
     .map((kind) => [kind, set.notes.filter((note) => note.kind === kind).length]));
   const busy = (set) => set.proposals.some((p) => p.state === 'submitting' || p.state === 'pending');
@@ -39,10 +42,11 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     return !!set && (!set.meetingId || mayUseMeeting(projectId, email));
   }
 
-  function allowedOnLegacyRoute(setId, projectId, email) {
+  function allowedOnLegacyRoute(setId, projectId, email, meetingIds) {
     const set = running?.id === setId ? running : ended.get(setId);
     try {
-      const meetingId = set ? set.meetingId : record.meetingForNote?.(setId);
+      const meetingId = set ? set.meetingId : meetingIds ? meetingIds.get(setId) : record.meetingForNote?.(setId);
+      if (!set && meetingId === undefined) return false; // no notes row left to prove its meeting
       if (!meetingId) return true;
       const meeting = meetings?.get(meetingId);
       return meeting?.projectId === projectId && mayUseMeeting(projectId, email);
@@ -60,10 +64,11 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   function view(set) {
     return structuredClone({
       id: set.id, generation: set.generation, project: set.project, writable: set.writable,
+      ...(set === running && set.intake && set.writable && actions?.jiraProjectKey?.(set.project?.id) ? { jira_project: actions.jiraProjectKey(set.project.id) } : {}),
       ...(set.meetingId ? { meeting_id: set.meetingId } : {}),
       intake: set.intake, started_at: set.started_at, ended_at: set.ended_at, state: set.state,
       running: set === running, notes: set.notes, approved_by: set.approved_by, hash: set.hash,
-      proposals: set.proposals.map(({ id, note_id, what, action, card_key, title, state }) => ({ id, note_id, what, action, card_key, title, state })),
+      proposals: set.proposals.map(({ id, note_id, what, action, card_key, title, state, issue_key }) => ({ id, note_id, what, action, card_key, title, state, ...(issue_key ? { issue_key } : {}) })),
     });
   }
 
@@ -90,7 +95,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   function startCall(generation, { project = null, writable = false, meetingId = null } = {}) {
     endCall();
     running = { id: randomUUID(), generation, meetingId, project: project ? { id: project.id, name: project.name } : null,
-      repositories: repositoriesOf(project),
+      repositories: repositoriesOf(project), confluence: structuredClone(confluenceFor?.(project?.id)?.binding ?? null),
       writable: writable === true, intake: true, started_at: iso(), ended_at: null, state: 'open',
       notes: [], proposals: [], approved_by: null, frozen: null, hash: null };
   }
@@ -124,6 +129,30 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
   const count = () => running?.notes.length ?? 0;
   const spoken = () => headline(running?.notes ?? []);
 
+  function approvedSource(set, note, email) {
+    const repo = actions?.agreedRepository?.();
+    return repo != null && set.project?.id && set.writable && set.ended_at && set.state === 'approved' &&
+      set.repositories.some(r => r.id === String(repo)) && isApprover(email) && visible(set.id, set.project.id, email) &&
+      note.kind === 'action' && note.text.trim() && note.text.length <= 200 && redactor.toModel(note.text) === note.text &&
+      actions.agreedCardArgs(note, set.started_at, { id: repo });
+  }
+
+  function proposableCardArgs(set, note, email) {
+    return !set.proposals.some(p => p.note_id === note.id &&
+      p.action === 'create_card' && !['expired', 'rejected', 'refused'].includes(p.state)) && approvedSource(set, note, email);
+  }
+
+  function approvalHash(set, text) {
+    const page = notesHash({ text, setId: set.id, projectId: set.project?.id });
+    if (!set.project || !set.writable) return page;
+    // Markdown folds whitespace; bind the exact text the card can carry.
+    const items = set.notes.filter(note => note.kind === 'action').map(note => ({
+      id: note.id, text: note.text,
+      ...(actions?.agreedCardDetailsEnabled?.() && { description: agreedCardDescription(note, set.started_at) }),
+    }));
+    return items.length ? hashPayload({ page, actions: items }) : page;
+  }
+
   function list(email, projectId) {
     const approver = isApprover(email);
     const sets = [running, ...ended.values()].filter(Boolean)
@@ -131,10 +160,18 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
       .map((set) => {
         const out = view(set);
+        if (set.confluence && set.state === 'approved' && confluence?.access({setId:set.id,projectId,email}) &&
+            JSON.stringify(set.confluence) === JSON.stringify(confluenceFor(projectId)?.binding)) out.can_confluence = true;
+        for (const note of out.notes) {
+          const args = proposableCardArgs(set, note, email);
+          if (!args) continue;
+          note.can_propose_agreed_card = true;
+          if (args.description !== undefined) note.agreed_card_description = args.description;
+        }
         if (publications?.canPublish && approver && set.state === 'approved') out.can_publish = true;
         if (approver && set !== running && ['open', 'save-failed'].includes(set.state) && !busy(set)) {
           out.markdown = toMarkdown(set, { approver: lower(email), redactor });
-          out.hash = notesHash({ text: out.markdown, setId: set.id, projectId: set.project?.id });
+          out.hash = approvalHash(set, out.markdown);
           if (set.state === 'save-failed') {
             if (set.hash === out.hash) out.state = 'open';
             else delete out.hash;
@@ -178,17 +215,20 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     return reply(200, 'Removed.');
   }
 
-  async function propose(setId, noteId, email, { what, confirm } = {}, projectId) {
-    const g = guard(setId, noteId, email, projectId);
+  async function propose(setId, noteId, email, { what, confirm, operation } = {}, projectId) {
+    const agreed = what === 'agreed_card';
+    const g = guard(setId, noteId, email, projectId, { states: [agreed ? 'approved' : 'open'] });
     if (!g.set) return g;
     const { set, found } = g;
-    if (set !== running || !set.intake || !actions || !set.writable) return reply(409, 'Cards cannot be proposed now.');
-    if (!['card', 'owner', 'close'].includes(what)) return reply(400, 'Unknown proposal.');
-    if (set.proposals.some((p) => p.note_id === found.id && p.what === what && ['submitting', 'pending'].includes(p.state))) {
+    if (agreed ? !proposableCardArgs(set, found, email) : set !== running || !set.intake || !actions || !set.writable) return reply(409, 'Cards cannot be proposed now.');
+    if (!agreed && !(what === 'jira' ? ['create', 'transition'].includes(operation) : ['card', 'owner', 'close'].includes(what) && operation === undefined)) return reply(400, 'Unknown proposal.');
+    if (set.proposals.some((p) => p.note_id === found.id && p.what === what && p.operation === operation && ['submitting', 'pending'].includes(p.state))) {
       return reply(409, 'That is already proposed.');
     }
     let action; let card_key; let title;
-    if (what === 'card') {
+    if (what === 'jira') {
+      action = { action: 'jira_' + operation };
+    } else if (agreed || what === 'card') {
       if (found.kind !== 'action') return reply(409, 'Only an action item can become a card.');
       title = found.text.slice(0, 200);
       action = { action: 'create_card', args: { title, status: 'backlog' } };
@@ -202,12 +242,18 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
       action = { action: 'move_card', args: { card_key, status: 'done' } };
     }
     // Claim before the first await so a second press finds it.
-    const claim = { note_id: found.id, what, action: action.action, card_key, title, state: 'submitting' };
+    const claim = { note_id: found.id, what, operation, action: action.action, card_key, title, state: 'submitting' };
     set.proposals.push(claim);
     const release = () => { const i = set.proposals.indexOf(claim); if (i >= 0) set.proposals.splice(i, 1); };
     let result;
     try {
-      result = await actions.submit(action, lower(email), { generation: set.generation,
+      const sourceHash = set.hash;
+      result = agreed ? await actions.submitAgreedCard(found, lower(email), {
+        projectId, setId, meetingId: set.meetingId, startedAt: set.started_at, sourceHash, sourceExpiresAt: Date.parse(set.ended_at) + KEEP,
+        current: caller => approvedSource(set, found, caller) && set.hash === sourceHash && set.notes.includes(found),
+      }) : what === 'jira' ? await actions.submitJira(operation, found, lower(email), {
+        generation: set.generation, projectId, setId, meetingId: set.meetingId, current: () => running === set && set.intake && set.notes.includes(found),
+      }) : await actions.submit(action, lower(email), { generation: set.generation,
         snapshotKeys: new Set(card_key ? [card_key] : []), evidence: what === 'close', confirm, quiet: what === 'card' });
     } catch {
       release();
@@ -215,7 +261,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     }
     if (result?.status === 202) {
       claim.id = result.action?.id;
-      claim.state = 'pending';
+      if (claim.state === 'submitting') claim.state = 'pending';
       emit(set);
       return reply(202, result.text);
     }
@@ -241,7 +287,7 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
     if (busy(set)) return reply(409, 'A card proposal is still waiting.');
     const approver = lower(email);
     const text = toMarkdown(set, { approver, redactor });
-    if (hash !== notesHash({ text, setId: set.id, projectId: set.project?.id })) return reply(409, 'The notes changed; review them again.');
+    if (hash !== approvalHash(set, text)) return reply(409, 'The notes changed; review them again.');
     set.state = 'approving'; // no await between the checks and this claim
     try {
       if (set.meetingId) {
@@ -285,18 +331,24 @@ function createNotesManager({ record, redactor, roles, actions, publication = nu
 
   // A card proposal's result also arrives after the call has ended.
   actions?.subscribe((event) => {
-    if (event?.type !== 'action-updated' || !event.action?.id) return;
+    if (!event?.action?.id) return;
+    if (event.type === 'action-pending' && event.action.origin === 'approved_note') {
+      const claim = ended.get(event.action.set_id)?.proposals.find(p => p.note_id === event.action.note_id && p.state === 'submitting');
+      if (claim) claim.id = event.action.id;
+    }
+    if (event.type !== 'action-updated') return;
     for (const set of [running, ...ended.values()]) {
       const proposal = set?.proposals.find((p) => p.id === event.action.id);
       if (!proposal) continue;
       proposal.state = event.action.state;
+      if (event.action.issue_key) proposal.issue_key = event.action.issue_key;
       if (event.action.card?.card_key) proposal.card_key = event.action.card.card_key;
       emit(set);
     }
   });
 
   return { startCall, closeIntake, endCall, note, count, headline: spoken, list, edit, remove, propose, approve,
-    discard, download, visible, awaiting, allowedOnLegacyRoute, publications, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+    discard, download, visible, awaiting, allowedOnLegacyRoute, publications, confluence, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 }
 
 module.exports = { createNotesManager };

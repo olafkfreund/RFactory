@@ -448,3 +448,12 @@ test('abort rejects at once and kills a child that ignores SIGTERM', async (t) =
     { message: 'aborted' });
   assert.equal(s.calls.length, 2);
 });
+
+test('action prompt accepts the full replacement description and specifies omission', async t => {
+  const proposal = { action: 'update_card', args: { card_key: 'FCT-3', description: 'First line\n  Second line' } };
+  const s = setup(t, { result: JSON.stringify(proposal) });
+  assert.deepEqual(await s.brain.propose(snapshot, { request: 'Describe the two steps' }), proposal);
+  const prompt = fs.readFileSync(s.calls[1].args.at(-1), 'utf8');
+  assert.match(prompt, /full replacement text from the spoken details/);
+  assert.match(prompt, /Omit description when the request supplies no description/);
+});

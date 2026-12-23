@@ -57,7 +57,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   let leftTimer = null, rosterTimer = null, noAudioTimer = null, noticeTimer = null, captionsDialogTimer = null;
   let captionsDismiss = null;
   let closing = false, heardPcm = false, segment = 0;
-  let holdChat = false, chatSent = false, captionsKnown = false;
+  let holdChat = false, chatSent = false, captionsKnown = false, captionsOn = false;
   let avatarPage = null, displayReady = false, pairingUpdate = Promise.resolve();
   const gates = new Map(), playback = [], lastSpeech = new Map(), recent = new Map();
   let retryResolve = null, joinWaitResolve = null, stopping = null, starting = null, exitCode = 0, playGen = 0;
@@ -227,6 +227,19 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     }
   }
 
+  // shortcut: the provider's setCaptions opens its own pop-up without its sweeper's in-progress flag, so the
+  // sweeper reports it as an unhandled dialog (#136). Checked every tick: captions-on can arrive before the notice.
+  // Drop when the provider guards setCaptions.
+  async function clearCaptionsNotice(page) {
+    if (!captionsOn || closing) return;
+    try {
+      await page.evaluate((notice) => {
+        const el = document.getElementById('vibeconf-status');
+        if (el && el.textContent.startsWith(notice)) { el.textContent = 'Participating in Meet'; el.className = 'status active'; }
+      }, 'Notice: an unhandled Meet dialog appeared: "Captions and translation"');
+    } catch { /* page busy or navigating: the next tick retries */ }
+  }
+
   // shortcut: uses the provider's private page until its post-admission sweep can handle this in captions mode.
   async function watchCaptionsDialog() {
     if (closing) return;
@@ -235,6 +248,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
     captionsDismiss = null;
     let target;
     try {
+      if (page) await clearCaptionsNotice(page);
       target = page && await findCaptionDismiss(page);
       if (target && !closing) {
         const same = previous && await target.button.evaluate((button, handles) =>
@@ -464,6 +478,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   function captions(on) {
     if (closing) return;
     captionsKnown = true;
+    captionsOn = on;
     send({ type: 'captions', on });
     if (!on || chatSent) return;
     chatSent = true; // latched before the send: captions-state {on:true} and captions-ready arrive back to back

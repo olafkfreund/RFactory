@@ -121,3 +121,30 @@ test("the library's Bot's view bar is removed on every DOM change and nothing el
   assert.deepEqual(outside, []);
   assert.ok(!(await page.locator('body').innerText()).includes("Bot's view"));
 });
+
+test('card view renders one card as text with read-only banner, hostile text safety and no outbound requests', browser, async (t) => {
+  const hostileProject = 'Demo <img src=x onerror="window.pwn=1">';
+  const hostileTitle = '<img src=x onerror="window.pwn=2"> https://evil.example/x';
+  const frame = {
+    project: hostileProject, repository_id: 2, at: '2026-11-19T09:05:00',
+    card: {
+      key: 'FCT-12', title: hostileTitle, column: 'in_progress', priority: 2, tier: 'hard',
+      stages: { plan: 'done', code: 'running', test: 'failed' },
+      description: 'MEMBER-ONLY-MARKER',
+    },
+  };
+  const { page, seen } = await open(t, frame, { view: 'card' });
+  assert.match(await page.locator('.rf-banner').innerText(), /^Factory \(AI\) · CFactory card · read-only · as of 09:05$/);
+  assert.equal(await page.locator('.rf-project').textContent(), hostileProject);
+  assert.equal(await page.locator('.rf-card').count(), 1);
+  assert.equal(await page.locator('.rf-key').textContent(), 'FCT-12');
+  assert.equal(await page.locator('.rf-title').textContent(), hostileTitle);
+  assert.equal(await page.locator('.rf-column h2').textContent(), 'in progress');
+  assert.equal(await page.locator('.rf-meta').textContent(), 'P2 · hard · plan done · code running · test failed');
+  assert.equal((await page.locator('#rf-board').innerText()).includes('MEMBER-ONLY-MARKER'), false);
+  assert.equal(await page.locator('img, a, form, input').count(), 0);
+  assert.equal(await page.evaluate(() => window.pwn), undefined);
+  const fetched = await page.evaluate(() => fetch('https://example.com/').then(() => 'ok', () => 'blocked'));
+  assert.equal(fetched, 'blocked');
+  assert.ok(seen.every((r) => r.url.startsWith('https://rfactory-viewer.invalid/')), JSON.stringify(seen));
+});

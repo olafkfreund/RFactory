@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildStandup, speakStandupHeadline } = require('../src/standup.js');
+const { buildStandup, speakStandupHeadline, speakNextCards } = require('../src/standup.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const freshness = (state) => ({ state, last_polled_at: null });
@@ -105,6 +105,46 @@ test('headline redacts a secret-shaped first title', () => {
   const headline = speakStandupHeadline(result, makeRedactor([]));
   assert.match(headline, /ship \[redacted\]/);
   assert.doesNotMatch(headline, /ghp_/);
+});
+
+test('ready queue speaks at most three cards in board order', () => {
+  const cards = [
+    card('ALP-4', 'ready', { title: 'Zebra task' }),
+    card('ALP-2', 'ready', { title: 'Alpha task' }),
+    card('ALP-1', 'ready', { title: 'Middle task' }),
+    card('ALP-3', 'ready', { title: 'Beta task' }),
+  ];
+  assert.equal(speakNextCards(build(cards), makeRedactor([])),
+    'Next up: ALP-4: Zebra task; ALP-2: Alpha task; ALP-1: Middle task.');
+});
+
+test('ready queue redacts keys and titles and omits review fields', () => {
+  const secret = 'ghp_' + 'A'.repeat(36);
+  const standup = build([
+    card(secret, 'ready', { title: `not done #12 ${secret}` }),
+    card('ALP-2', 'ready', { title: '' }),
+  ]);
+  Object.assign(standup.next[0], {
+    detail: 'DETAIL-MARKER', why: 'WHY-MARKER', description: 'DESCRIPTION-MARKER',
+    acceptance_criteria: ['CRITERIA-MARKER'], github_sync_error: 'SYNC-MARKER',
+    comments: ['COMMENT-MARKER'], url: 'https://example.test/URL-MARKER',
+  });
+  const spoken = speakNextCards(standup, makeRedactor([]));
+  assert.equal(spoken, 'Next up: [redacted]: not done #12 [redacted]; ALP-2.');
+  assert.doesNotMatch(spoken, /ghp_|-MARKER/);
+});
+
+test('ready queue qualifies issue freshness with and without cards', () => {
+  const redactor = makeRedactor([]);
+  for (const [state, empty, suffix] of [
+    ['current', 'No ready cards on the board.', ''],
+    ['stale', 'Ready queue could not be confirmed.', ' Issue data is stale.'],
+    ['unavailable', 'Ready queue could not be confirmed.', ' Issue data is unavailable.'],
+  ]) {
+    assert.equal(speakNextCards(build([], state), redactor), `${empty}${suffix}`);
+    assert.equal(speakNextCards(build([card('ALP-4', 'ready', { title: 'Zebra task' })], state), redactor),
+      `Next up: ALP-4: Zebra task.${suffix}`);
+  }
 });
 
 test('null stage entries are not runs', () => {
