@@ -24,9 +24,9 @@
     "semantic_hash": "f5f186830e194ba4e9b820760e8f3f27"
   },
   "bot/run.js": {
-    "mtime": 1798051216.0885139,
-    "seen": 1798051431.5023134,
-    "ast_hash": "3c429eee190eedfa1e12fc4cf02003c0",
+    "mtime": 1798051701.1378503,
+    "seen": 1798051732.4905145,
+    "ast_hash": "4d2be5e2c4094f119d09d88e27600bb2",
     "semantic_hash": ""
   },
   "bot/test/avatar-renderer.test.js": {
@@ -48,9 +48,9 @@
     "semantic_hash": "030f7482daa62ad48c086dfaf6810dcc"
   },
   "bot/test/run.test.js": {
-    "mtime": 1798051201.8877735,
-    "seen": 1798051431.502328,
-    "ast_hash": "a34f8754545d74a3214df9d0b69d34f8",
+    "mtime": 1798051695.08987,
+    "seen": 1798051732.4905298,
+    "ast_hash": "14a69d7588c5824915dc1c1d70ac3745",
     "semantic_hash": ""
   },
   "core/bench/ollama-standup.js": {
@@ -552,9 +552,9 @@
     "semantic_hash": "be0e2d6ac2d25dff1a0efff64d1970cb"
   },
   "desktop/runner/k8s-lifecycle.test.js": {
-    "mtime": 1798051405.0277457,
-    "seen": 1798051431.5027313,
-    "ast_hash": "bac8ddc8573c21051b62d0fcccf0d92a",
+    "mtime": 1798051713.196995,
+    "seen": 1798051732.490967,
+    "ast_hash": "f51d07dca2e34f786f1c6d6ab97c3774",
     "semantic_hash": ""
   },
   "desktop/runner/k8s-policy.js": {
@@ -4458,9 +4458,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-174-short-request-gate.md": {
-    "mtime": 1798051418.2215629,
-    "seen": 1798051431.5038319,
-    "ast_hash": "3b286ee55ec73c6abee0ab32d31e814d",
+    "mtime": 1798051725.738782,
+    "seen": 1798051732.4921587,
+    "ast_hash": "10d5260572dfaab15bce35be760cea0c",
     "semantic_hash": ""
   },
   "bot/test/fixtures/hey-factory-goodbye.wav": {

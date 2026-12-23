@@ -118,7 +118,8 @@ Revert the commit. Then re-import the images from the previous main and restore 
 
 ## Deviations
 
-None yet.
+1. The held request's audio is copied when it closes, not read from the 4 s chunk buffer when it expires. By expiry the buffer no longer covers a request longer than about 2 s, so its start (the wake word) was lost. The join path uses the copy too. A later short stretch within 2 s, such as a click or the rest of the request, is added to a held request instead of replacing it (diff review r1, F1 and F2).
+2. The status regex is `/: ([1-5]\d\d)$/`, stricter than the plan's `/: (\d{3})$/` (diff review r1, F4).
 
 ## Evidence
 
@@ -129,6 +130,7 @@ None yet.
 - O3: `node --test desktop/runner/k8s-lifecycle.test.js` → 'a boot failure logs its step and HTTP status, never the error text' passes
 - 1: `node --test bot/test/*.test.js` → tests 102, pass 97, fail 0 (main: 99/94/0, same skips)
 - 2: `RFACTORY_REQUIRE_BROWSER=1 node --test core/test/*.test.js web/test/*.test.js` (verify worktree) → tests 1658, pass 1657, fail 0, skipped 1
+- 1 (deviation 1): `node --test bot/test/run.test.js` → pass 79, fail 0; against the previous run.js → pass 77, fail 2 ('a held request longer than 2 s keeps its start', 'a click within 2 s does not replace a held request')
 - O1: `node --test bot/test/run.test.js` → 'a short request nothing joins goes out alone after 2 s' passes
 - O2: `node --test bot/test/run.test.js` → click, echo-cut and all existing real-gate tests pass; removing the echo-cut clearing makes 2 tests fail
 
@@ -138,3 +140,8 @@ None yet.
 - codex-plan r1 F1 [blocker] a core rule in _acceptable sends the short wake word alone and breaks the wake-pause join (replayed wake-pause-question.wav) => fixed (plan revised: held short stretch sent only on expiry)
 - codex-plan r1 F2 [blocker] the guard reason can carry an exception message into the runner log => fixed (plan revised: log a fixed step word and an HTTP code only)
 - codex-plan r1 F3 the core rule would also change partials => fixed (plan revised: CoreGate overrides only _close)
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 [blocker] a held request longer than about 2 s loses its start: it is read from the 4 s buffer at expiry => fixed (deviation 1)
+- claude-diff r1 F2 a later rejected stretch within 2 s replaces a held request => fixed (deviation 1)
+- claude-diff r1 F3 no test for step=paused => fixed (k8s-lifecycle test pausedAfter case)
+- claude-diff r1 F4 status regex differs from the plan => fixed (deviation 2 records it)

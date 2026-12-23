@@ -124,7 +124,13 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   function releaseShort(stream, state) {
     const short = state.short;
     state.short = null;
-    if (!closing && short?.core) sendSegment(stream, prefix(state, short.start, short.end), short.start, short.end);
+    if (!closing && short?.audio) sendSegment(stream, short.audio, short.start, short.end);
+  }
+
+  function joinAudio(first, rest) {
+    const out = new Float32Array(first.length + rest.length);
+    out.set(first); out.set(rest, first.length);
+    return out;
   }
 
   function prefix(state, start, end) {
@@ -159,9 +165,17 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
         state.openAt = fAt;
         state.finalized = false;
         if (state.short && fAt >= state.short.end && fAt - state.short.end <= 2000)
-          state.short.prefix = prefix(state, state.short.start, fEnd);
+          state.short.prefix = state.short.audio ? joinAudio(state.short.audio, prefix(state, state.short.end, fEnd))
+            : prefix(state, state.short.start, fEnd);
       } else if (wasOpen && !open) {
-        if (!state.finalized) state.short = { start: Math.max(state.chunks[0].at, state.openAt - 300), end: fAt, core: !!gate.lastCore };
+        if (!state.finalized) {
+          const start = Math.max(state.chunks[0].at, state.openAt - 300), held = state.short?.audio && state.short;
+          // #174: a held request's audio is copied now, as the 4 s buffer no longer covers it when it expires; a later short
+          // stretch within 2 s (a click, or the rest of the request) is added to it instead of replacing it
+          if (held && start - held.end <= 2000) {
+            state.short = { start: held.start, end: fAt, audio: joinAudio(held.audio, prefix(state, held.end, fAt)) };
+          } else state.short = { start, end: fAt, ...(gate.lastCore ? { audio: prefix(state, start, fAt) } : {}) };
+        }
         state.openAt = null;
       }
     }

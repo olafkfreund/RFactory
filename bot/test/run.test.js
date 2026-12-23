@@ -1130,6 +1130,35 @@ test('a short request nothing joins goes out alone after 2 s', async () => {
   s.msg({ type: 'leave' }); await s.done;
 });
 
+// #174 review: the held audio is copied at close, as the 4 s buffer no longer covers a long request when it expires
+test('a held request longer than 2 s keeps its start', async () => {
+  for (const size of [320, 4096]) {
+    const s = await audioJoined({ realGate: true });
+    const samples = new Int16Array(16000 * 8);
+    let speech = 0;
+    for (let c = 0; c <= 24; c++) { const at = 16000 + c * 1600; samples.fill(16000, at, at + 640); speech += 640; }
+    feed(s, samples, 0, size);
+    const pieces = s.out.filter((m) => m.type === 'audio');
+    assert.strictEqual(new Set(pieces.map((p) => p.seg)).size, 1, `${size}`);
+    let loud = 0;
+    for (const p of pieces) { const b = Buffer.from(p.data, 'base64'); for (let i = 0; i < b.length; i += 2) if (b.readInt16LE(i)) loud++; }
+    assert.strictEqual(loud, speech, `${size}: every speech sample is sent`);
+    s.msg({ type: 'leave' }); await s.done;
+  }
+});
+
+test('a click within 2 s does not replace a held request', async () => {
+  const s = await audioJoined({ realGate: true });
+  const voice = fixture('hey-factory-goodbye.wav'), samples = new Int16Array(voice.length + 5 * 16000);
+  samples.set(voice);
+  samples.fill(16000, voice.length + 16000, voice.length + 16000 + 300 * 16);
+  feed(s, samples);
+  const pieces = s.out.filter((m) => m.type === 'audio');
+  assert.strictEqual(new Set(pieces.map((p) => p.seg)).size, 1);
+  assert.strictEqual(pieces[0].at, 0);
+  s.msg({ type: 'leave' }); await s.done;
+});
+
 test('a 200 or 300 ms click is still dropped', async () => {
   for (const ms of [200, 300]) {
     const s = await audioJoined({ realGate: true });

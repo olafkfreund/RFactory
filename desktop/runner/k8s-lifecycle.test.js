@@ -141,6 +141,9 @@ test('a boot failure logs its step and HTTP status, never the error text', async
   const line = guarded.logs.find(l => l.includes('reason=boot-failed'));
   assert.match(line, /step=guard$/);
   assert.ok(!guarded.logs.join('\n').includes(secret));
+  const paused = setup(undefined, { pausedAfter: 1000 }); // never Paused: the 60 polls give up
+  await paused.lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' });
+  assert.match(paused.logs.find(l => l.includes('reason=boot-failed')), /step=paused$/);
   const status = setup(undefined);
   status.k8s.createVmi = async () => { throw new Error('POST /apis/kubevirt.io/v1/namespaces/rfactory-desktops/virtualmachineinstances: 422'); };
   await status.lc.create({ call_id: 'call-1', scope: 'alpha', platform: 'meet' });
