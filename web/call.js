@@ -92,6 +92,11 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (event.action?.origin === 'approved_note' || foreign(event)) return;
     if (event.type === 'action-result') {
       if (call && callCount === event.action.generation && !call.stopping) queueSpeech(call, event.action.text);
+    } else if ((event.type === 'action-pending' || event.type === 'action-updated') &&
+      !bound && event.generation !== undefined && event.generation !== callCount) {
+      // An open page still needs the update for its old row.
+      const plain = outgoing(event);
+      for (const fn of listeners) fn(plain);
     } else emit(outgoing(event));
   });
   const shareName = (s) => s.view === 'card' ? `CFactory card ${s.card_key} in ${s.project} (repository #${s.repository_id})` : 'the board';

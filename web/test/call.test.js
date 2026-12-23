@@ -2297,6 +2297,43 @@ test('a project call drops a manager event from another call: not delivered, rep
   } finally { f.restore(); }
 });
 
+test('without a project an action event from a replaced call is delivered once and never replayed', async (t) => {
+  const actions = fakeManager();
+  const f = setup({ extra: { actions } });
+  t.after(f.restore);
+  await f.manager.start('link');
+  await endCall(f);
+  await f.manager.start('link');
+  t.after(() => endCall(f));
+
+  const from = f.events.length;
+  const old = { type: 'action-updated', action: { id: 'old', state: 'done' } };
+  actions.fire({ ...old, generation: 1 });
+  assert.deepEqual(f.events.slice(from), [old]);
+  assert.doesNotMatch(JSON.stringify(f.manager.current()), /"id":"old"/);
+
+  const current = { type: 'action-updated', action: { id: 'new', state: 'done' } };
+  const recovered = { type: 'action-updated', action: { id: 'recovered', state: 'uncertain' } };
+  actions.fire({ ...current, generation: 2 });
+  actions.fire(recovered);
+  assert.deepEqual(f.events.slice(from), [old, current, recovered]);
+  assert.deepEqual(f.manager.current().filter((event) => event.type === 'action-updated'), [current, recovered]);
+});
+
+test('without a project an action event after a call ends is still delivered and replayed', async (t) => {
+  const actions = fakeManager();
+  const f = setup({ extra: { actions } });
+  t.after(f.restore);
+  await f.manager.start('link');
+  await endCall(f);
+
+  const from = f.events.length;
+  const late = { type: 'action-updated', action: { id: 'late', state: 'done' } };
+  actions.fire({ ...late, generation: 1 });
+  assert.deepEqual(f.events.slice(from), [late]);
+  assert.deepEqual(f.manager.current().filter((event) => event.type === 'action-updated'), [late]);
+});
+
 test('writes: a project without the default repository takes an action like any other', async () => {
   const actions = fakeManager();
   const f = setup({ extra: { actions } });
