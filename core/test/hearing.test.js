@@ -842,3 +842,69 @@ test('onScan reports one settled scan per woken caption block', () => {
   assert.deepEqual(scans[4].remainders, ['show FCT-12 please']);
   assert.ok(requests.length >= 3);
 });
+
+// #190: Meet's caption recognition can drop the greeting at the start of a fresh caption block
+function captionsHeard(text, { captionsMode = true, source, notes = true } = {}) {
+  const out = [];
+  const hearing = createHearing({ captionsMode, notes, onAddressed: ({ kind, text: said }) => out.push([kind, said]) });
+  for (const part of [].concat(text)) hearing.heard({ id: 'a', text: part, speaker: 'Owner', source, settled: true });
+  return out;
+}
+
+test('#190 captions: a bare Factory opening the block wakes only before a note, share or change', () => {
+  for (const [text, expected] of [
+    ['Factory action item for Dev. Update the runbook by Friday.', [['note', 'action item for Dev. Update the runbook by Friday.']]],
+    ['Factory share the board.', [['share', 'share the board.']]],
+    ['Factory decision: we ship Friday.', [['note', 'decision: we ship Friday.']]],
+    ['Factory create a card for the login timeout.', [['action', 'create a card for the login timeout.']]],
+    ['Factory please, create a card for the login timeout.', [['action', 'please, create a card for the login timeout.']]],
+    ['“Factory please note that the runbook is stale.', [['note', 'please note that the runbook is stale.']]],
+    ['Factory show FCT-12.', [['share', 'show FCT-12.']]],
+    // the live string the greeting kept: "the board." alone is not a share request
+    ['Hey Factory, the board.', [['question', 'the board.']]],
+  ]) assert.deepEqual(captionsHeard(text), expected, text);
+});
+
+test('#190 captions: plain mentions, noun uses and mid-block names stay silent', () => {
+  for (const text of [
+    'factory in which we build cars is closed.', 'A factory, in which we build cars.', 'The factory, as planned, ships Friday.',
+    "Factory's build is red.", 'factory-floor needs a share of the board.', 'factory output was low.', 'factory reset the board.',
+    'We reviewed the factory action plan for Dev.', 'Status. Factory action item for Dev.',
+    'Factory build is red.', 'Factory test results are in.', 'Factory plan for next year.', 'Factory update was slow.',
+    'Factory build this morning failed.', 'Factory change that broke staging is reverted.', 'Factory action plan is late.',
+    'Factories action item for Dev.', 'Okay factory action item for Dev.', 'Factory run went fine.',
+    // the existing plain-mention strings
+    'Factory pipeline is red.', 'We fixed it. Factory pipeline is red.', 'Okay factory builds failed.',
+    'factory-floor is closed.', 'Hi. Factory pipeline is red.', 'Hello. Factory builds are slow.', 'Factory -1 is the exit code.',
+  ]) assert.deepEqual(captionsHeard(text), [], text);
+  // a block that grows: "screen" in a later sentence does not turn the opening into a share
+  assert.deepEqual(captionsHeard(['Factory display is broken.', "Factory display is broken. I can't see it on my screen."]), []);
+});
+
+test('#190 the bare wake is captions-only: audio text and non-captions mode still need a greeting or separator', () => {
+  const text = 'Factory action item for Dev. Update the runbook by Friday.';
+  assert.deepEqual(captionsHeard(text, { source: 'audio' }), []);
+  assert.deepEqual(captionsHeard(text, { captionsMode: false }), []);
+  // with notes off nothing records it, so it does not wake
+  assert.deepEqual(captionsHeard(text, { notes: false }), []);
+});
+
+test('#190 harness command turns classify as said, with "please" lost and with the greeting lost', () => {
+  const { turns } = require('../../desktop/verify/standup.js');
+  const commands = [...turns(6, 'platform'), ...turns(6, 'platform', undefined, 'demo')]
+    .filter(({ kind }) => ['note', 'share', 'action'].includes(kind));
+  assert.deepEqual([...new Set(commands.map(({ text }) => text))], [
+    'Hey Factory, please note an action item for Dev: update the runbook by Friday.',
+    'Hey Factory, please share the board.',
+    'Hey Factory, please note the decision: we ship the login fix on Friday.',
+    'Hey Factory, please create a card for the login timeout.',
+  ]);
+  for (const { kind, text } of commands) {
+    const request = text.slice('Hey Factory, '.length);
+    for (const said of [text, `Hey Factory, ${request.replace(/^please /, '')}`, `Factory ${request}`, `Factory ${request.replace(/^please /, '')}`]) {
+      assert.deepEqual(captionsHeard(said).map(([k]) => k), [kind], said);
+    }
+  }
+  // why the lead-in is "please" and not "could you": a lost "could" leaves a question
+  assert.deepEqual(captionsHeard('Hey Factory, you share the board?'), [['question', 'you share the board?']]);
+});

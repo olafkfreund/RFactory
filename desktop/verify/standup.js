@@ -26,12 +26,12 @@ const scenarios = ['standup', 'demo'];
 // #57 demo: fixed roles, one WAV per line; the decision note names its kind and the words that prove it was heard
 const demoLines = [
   ['p1-update', 'p1', 'update', updates[0]],
-  ['share', 'p2', 'share', 'share the board.'],
+  ['share', 'p2', 'share', 'please share the board.'],
   ['issues', 'p3', 'ask', 'show us the issue list.'],
-  ['decision', 'p4', 'note', 'decision: we ship the login fix on Friday.',
+  ['decision', 'p4', 'note', 'please note the decision: we ship the login fix on Friday.',
     { kind: 'decision', pattern: /\blogin\b/i, words: 'ship login friday' }],
-  ['card', 'p5', 'action', 'create a card for the login timeout.'],
-  ['note', 'p1', 'note', 'action item for Dev: update the runbook by Friday.'],
+  ['card', 'p5', 'action', 'please create a card for the login timeout.'],
+  ['note', 'p1', 'note', 'please note an action item for Dev: update the runbook by Friday.'],
   ['leave', 'p1', 'leave', 'goodbye.'],
 ];
 
@@ -69,7 +69,7 @@ function turns(n, mode, joined, scenario = 'standup') {
     add(guest, `${guest.id}-ask`, 'ask', questions[guests.indexOf(guest)]);
     if (guest === first) add(guest, 'followup', 'ask', 'and which of those is the oldest?');
   }
-  add(first, 'note', 'note', 'action item for Dev: update the runbook by Friday.');
+  add(first, 'note', 'note', 'please note an action item for Dev: update the runbook by Friday.');
   add(first, 'leave', 'leave', 'goodbye.');
   return script;
 }
@@ -219,6 +219,7 @@ function evaluate(turn, events, options, waits) {
   const terminal = events.find(event => event.type === 'state' && ['removed', 'error', 'left', 'stopped'].includes(event.state));
 
   const questionsList = events.filter(event => event.type === 'question');
+  const expected = normalize(turn.text.slice(wake.length));
   const question = questionsList[0];
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
@@ -226,7 +227,8 @@ function evaluate(turn, events, options, waits) {
     // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
     // question, one shared content word, so a late transcript of another turn cannot pass
     (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
-      : normalize(question.text) !== normalize(turn.text.slice(wake.length))))) return finish(failed('ambiguous'));
+      // #190: the "please" lead-in may be lost by the captions, which is what it is there for
+      : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
   if (terminal && (turn.kind !== 'leave' || terminal.state !== 'stopped')) return finish(failed('call ended'));

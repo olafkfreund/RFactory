@@ -143,4 +143,6 @@ If a command is refused, check the exit code and message:
 | **Microsoft Teams** | `platform` or `audio` | Accepts Teams links and offers both modes. | Anonymous guests could not reliably use Teams captions. The live rerun with own transcription remains pending. [#16](https://github.com/olafkfreund/RFactory/issues/16) |
 | **Zoom** (guest calls, slice A) | `platform` or `audio` | Accepts ordinary browser guest invites with the desktop runner and `RFACTORY_ZOOM_CALLS=1`. The switch is off in the recorded release. | Guest admission, hearing, speaking, and leaving still need a live check. That check starts with captions. [#1](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130) |
 
+For spoken commands (notes, shares and card changes), choose `audio` where you can. Meet's captions can lose the first word of a fresh request, and that word may be the command. [How the bot hears](hearing.md#captions-or-audio-for-spoken-commands) · [#190](https://github.com/olafkfreund/RFactory/issues/190)
+
 Per-repository GitHub reads remain unverified live on the deployment. The slice B live check did verify approved changes and project isolation. [Slice B live results](https://github.com/olafkfreund/RFactory/issues/52#issuecomment-7228637873)

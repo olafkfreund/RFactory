@@ -134,9 +134,21 @@ Revert the PR. Hearing goes back to needing a greeting or a separator, and the h
 
 ## Deviations
 
-None yet.
+None. The verify.test.js `standup()` helper gained `seedWavs`, `runs` and a docker-run counter, as step 2 asked ("a way to pre-seed the cache"). `graphify update .` rewrote graphify-out/ (covered by `files:`).
 
 ## Evidence
+
+- 1 red: `cd core && node --test test/hearing.test.js` → tests 53, pass 52, fail 1 (before the hearing change): "#190 captions: a bare Factory opening the block wakes…" got [] for "Factory action item for Dev. Update the runbook by Friday."
+- 1: `cd core && node --test test/hearing.test.js` → tests 53, pass 53, fail 0
+- 2 red: `cd core && node --test test/hearing.test.js` → pass 53, fail 1 (the harness-turn test: the old turn texts); `node --test desktop/verify/standup.test.js` → pass 60, fail 2 (lost-"please" judge test, demo manifest card line); `node --test --test-name-pattern "WAV cache" desktop/verify/verify.test.js` → pass 0, fail 2 (no hash subdirectory; stale flat cache reused)
+- 2: `cd core && node --test test/hearing.test.js` → pass 54, fail 0; `node --test desktop/verify/standup.test.js` → pass 62, fail 0; `node --test desktop/verify/verify.test.js` → pass 98, fail 0
+- 3: `cd core && node --test` → tests 766, pass 765, fail 0, skipped 1; `cd web && node --test` → tests 971, pass 971, fail 0
+- O1: `cd core && node --test test/hearing.test.js` → "#190 captions: a bare Factory opening the block wakes…" and "#190 the bare wake is captions-only…" pass
+- O2: `cd core && node --test test/hearing.test.js` → "#190 captions: plain mentions, noun uses and mid-block names stay silent" passes
+- O3: `cd core && node --test test/hearing.test.js` → "Hey Factory, the board." → question "the board." (same test as O1)
+- O4: `node --test desktop/verify/standup.test.js` → pass 62, fail 0, including the lost-"please" judge test; core harness-turn test passes
+- O5: `node --test desktop/verify/verify.test.js` → "standup keys its WAV cache by the script…" passes (1 docker run over 2 runs, one 16-hex subdirectory, flat and foreign-key stale WAVs ignored)
+- O6: `node --test desktop/verify/*.test.js` → tests 168, pass 168, fail 0; docs diff in docs/hearing.md, docs/user-guide.md, docs/multi-participant-test.md
 
 ## Review triage
 
@@ -146,3 +158,4 @@ None yet.
 - agy-plan r1 F3 ACTION takes "please " but not "please, " => fixed (plan D1: `please[,\s]+`, with a test)
 - agy-plan r1 F4 the stale-cache test needs a pre-seed hook, the flat pre-D4 cache case and a cache-hit run => fixed (plan step 2)
 - agy-plan r1 F5 `need_cmds` must cover `cut` too => fixed (plan D4)
+- agy-diff r1: 0 findings (verdict READY; it confirmed D1 verbatim, captions-only scope, the kind/accepted reorder, the judge's strictness, the cache-key order, test meaning and docs accuracy; it could not run tests: read-only, no shell)

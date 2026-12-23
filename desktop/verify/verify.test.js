@@ -263,7 +263,7 @@ esac
 // Standup forks these local fakes through the same entry points as a live run.
 function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok: true, generation: 7 }, statusGeneration = 7,
   busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false,
-  actionsOff = false, decisionFail = '', leaveExtra = [] } = {}) {
+  actionsOff = false, decisionFail = '', leaveExtra = [], seedWavs = [], runs = 1 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
@@ -332,6 +332,7 @@ if ('${audio}' === 'image') {
   process.exit(1);
 }
 if ('${audio}' === 'wav') process.exit(0);
+fs.appendFileSync('${dir}/docker-runs', 'run\\n');
 if (!['--rm', '--pull', 'never', '--network', 'none', '--user'].every(arg => args.includes(arg))) process.exit(1);
 const mount = args.find(arg => arg.endsWith(':/work')).slice(0, -6);
 const manifest = fs.readFileSync(mount + '/manifest', 'utf8').trim().split(/\\n/);
@@ -401,7 +402,12 @@ esac
 `);
   try {
     const wavDir = path.join(dir, 'audio-cache');
-    const result = fs.existsSync(target) ? spawnSync('bash', [
+    for (const file of seedWavs) {
+      fs.mkdirSync(path.dirname(path.join(wavDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(wavDir, file), 'stale');
+    }
+    let result;
+    for (let run = 0; run < runs; run++) result = fs.existsSync(target) ? spawnSync('bash', [
       '-c', 'export STANDUP_TEST_PID=$$; exec "$@"', 'standup-test', target, ...args,
     ], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VERIFY_SERVER_URL: 'http://127.0.0.1:18080',
@@ -412,8 +418,9 @@ esac
         VERIFY_JOIN_WAIT: '4', VERIFY_STOP_WAIT: '4', ...env }, encoding: 'utf8', timeout: 25000,
     }) : spawnSync(target, args);
     const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-    const wavs = fs.existsSync(wavDir) ? fs.readdirSync(wavDir) : [];
-    return { ...result, log: calls, wavs, workLeft: calls.filter(line => line.startsWith('guest '))
+    const wavs = fs.existsSync(wavDir) ? fs.readdirSync(wavDir, { recursive: true }).filter(file => file.endsWith('.wav')).sort() : [];
+    const dockerRuns = fs.existsSync(path.join(dir, 'docker-runs')) ? fs.readFileSync(path.join(dir, 'docker-runs'), 'utf8').split('\n').length - 1 : 0;
+    return { ...result, log: calls, wavs, dockerRuns, workLeft: calls.filter(line => line.startsWith('guest '))
       .some(line => fs.existsSync(line.split(' ')[3])) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -480,8 +487,19 @@ test('standup audio-only fills its WAV cache without contacting the server', () 
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^PASS standup-audio$/m);
-  assert.ok(result.wavs.includes('p1-ask.wav') && result.wavs.includes('leave.wav'));
+  assert.ok(result.wavs.some(file => /^[0-9a-f]{16}\/p1-ask\.wav$/.test(file)) && result.wavs.some(file => /^[0-9a-f]{16}\/leave\.wav$/.test(file)));
   assert.deepEqual(result.log, []);
+});
+
+// #190: WAVs are named by turn id, so the cache is keyed by the script; a changed line never replays stale audio
+test('standup keys its WAV cache by the script and reuses it only for the same script', () => {
+  const audioOnly = { VERIFY_AUDIO_ONLY: '1', VERIFY_SERVER_URL: '', VERIFY_APPROVER_COOKIE: '', VERIFY_PROJECT_ID: '', VERIFY_MEET_LINK: '', CHROME_PATH: '' };
+  const result = standup({ cacheAudio: true, env: audioOnly, seedWavs: ['stale.wav', 'other/stale.wav'], runs: 2 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.dockerRuns, 1);
+  const fresh = result.wavs.filter(file => !file.endsWith('stale.wav'));
+  assert.ok(fresh.length > 0 && fresh.every(file => /^[0-9a-f]{16}\/[\w-]+\.wav$/.test(file)), fresh.join(' '));
+  assert.equal(new Set(fresh.map(file => file.split('/')[0])).size, 1);
 });
 
 test('standup reports only the last synthesis error line with controls removed and length capped', () => {
