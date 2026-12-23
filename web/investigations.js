@@ -15,6 +15,7 @@ const HISTORY_LIMIT = 50;
 const TERMINAL = new Set(['completed', 'done', 'failed', 'stopped', 'expired']);
 const reply = (status, text, investigation) => ({ status, text, ...(investigation ? { investigation } : {}) });
 const OFF = 'Investigations are turned off here.';
+const CALL_ENDED_BEFORE_SEND = 'call ended before sending';
 // a summary sentence that counts tests is dropped: only the server speaks results, from run_tests.
 // A count is a quantity right before a test word ("50 tests", "all the tests", "most of the suite")
 // or a number right after one ("passed: 41"); "no source or test files" is not a count (#18 live test).
@@ -286,7 +287,10 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       } else if (entry.run_id) { await sendStop(entry); await poll(entry); }
       else {
         note(entry, 'stopping', { reason });
-        if (!entry.dispatching) finish(entry, 'stopped', reason);
+        if (!entry.dispatching) {
+          if (reason === 'call-ended') finish(entry, 'expired', CALL_ENDED_BEFORE_SEND);
+          else finish(entry, 'stopped', reason);
+        }
       }
     })();
     return entry.stopPromise;
@@ -331,7 +335,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (!revalidate(payload, now(), { scope, repo: context.repo, redactor })) return reply(400, "I can't do that.");
     if (spokenPending() || slots.size) return reply(409, 'An investigation is already in progress.');
     if (pending) expire(pending, 'replaced by a spoken request');
-    const entry = { payload, hash: hashPayload(payload), generation: call,
+    const entry = { payload, hash: hashPayload(payload), generation: call, isLive: target?.isLive,
       ...(!repository && target?.projectId ? { project_id: target.projectId } : {}), state: 'proposed', token: 0, view: source };
     pending = entry;
     const approval_text = investigationApprovalText(payload);
@@ -395,6 +399,17 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     return reply(202, 'Approve the investigation on the RFactory page.', publicEntry(entry));
   }
   async function start(entry, token) {
+    const live = () => valid(entry, token) && (!entry.isLive || entry.isLive() === true);
+    const checkBeforeSend = (send, onSend) => () => {
+      try {
+        if (live()) {
+          onSend?.();
+          if (!onSend || live()) { send.began = true; return true; } // a listener of the dispatch row may have stopped it
+        }
+      } catch { /* A failed check refuses the send. */ }
+      send.refused = true;
+      return false;
+    };
     try {
       await write(entry, 'starting');
       if (!valid(entry, token)) return;
@@ -416,20 +431,35 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
           !revalidate(entry.payload, now(), { scope, repo: context.repo, redactor })) {
         finish(entry, 'rejected', 'context changed'); return;
       }
-      const card = await writer.createInvestigationCard(entry.payload.request, entry.payload.repository_id ?? context.repository_id);
+      const cardSend = { refused: false, began: false };
+      const card = await writer.createInvestigationCard(entry.payload.request, entry.payload.repository_id ?? context.repository_id,
+        checkBeforeSend(cardSend));
+      if (cardSend.refused) { finish(entry, 'expired', CALL_ENDED_BEFORE_SEND); return; }
       if (typeof card?.card_key === 'string' && card.card_key) entry.card_key = card.card_key;
       if (!valid(entry, token)) return;
       if (card?.error || !entry.card_key) { finish(entry, 'rejected', 'card refused'); return; }
       await write(entry, 'starting'); // persist the recovery key before the possibly uncertain dispatch.
       if (!valid(entry, token)) return;
-      entry.dispatching = true;
-      entry.dispatchedAt = now(); // the moment of sending: what the grace and the run limit count from
-      note(entry, 'starting');
+      const runSend = { refused: false, began: false };
       let result;
-      try { result = await writer.investigate(entry.card_key, {
-        request: entry.payload.request, sha: entry.payload.sha, test_command: entry.payload.test_command, limits: entry.payload.limits }); }
-      catch { unconfirmed(entry); return; }
+      try {
+        result = await writer.investigate(entry.card_key, {
+          request: entry.payload.request, sha: entry.payload.sha, test_command: entry.payload.test_command, limits: entry.payload.limits,
+        }, checkBeforeSend(runSend, () => {
+          entry.dispatching = true;
+          entry.dispatchedAt = now(); // the moment of sending: what the grace and the run limit count from
+          note(entry, 'starting');
+        }));
+      } catch { /* A write error leaves no result. The check tells whether the request began. */ }
       entry.dispatching = false;
+      if (!runSend.began) {
+        delete entry.dispatchedAt;
+        // a Stop that found the entry dispatching did not finish it, and nothing was sent after all
+        if (entry.stopping && entry.stopReason !== 'call-ended') finish(entry, 'stopped', entry.stopReason);
+        else if (runSend.refused) finish(entry, 'expired', CALL_ENDED_BEFORE_SEND);
+        else finish(entry, 'failed', 'start failed');
+        return;
+      }
       if (typeof result?.run_id !== 'string' || !result.run_id) { unconfirmed(entry); return; }
       entry.run_id = result.run_id;
       // a canceled dispatch still created a run: keep the slot until its pod is gone

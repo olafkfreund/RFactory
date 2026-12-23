@@ -103,9 +103,23 @@ Revert the PR and release the previous web image. Nothing is migrated. Record ro
 
 ## Deviations
 
-None yet.
+- Step 2, after the agy diff review (F1): the run request's check tests validity and liveness a second time after it has written the dispatch row, because a listener of that row can stop the investigation or end the call before the send. When the send did not begin and a Stop other than a call end is waiting on the entry, it finishes `stopped` with that Stop's reason (the decision "After the run request" named only `expired` and `failed`). Done by the manager, with two tests named `stop before sending: … from a listener of the dispatch row`.
+- Step 1: the coder used the unchanged source at HEAD for its red run, not a scratch copy. The manager repeated the red runs of both steps against scratch copies of the pre-step sources.
 
 ## Evidence
+
+- 1: `cd core && node --test test/cfactory-write.test.js` → tests 36, pass 36, fail 0
+- 1 red: `cd core && node --test --test-name-pattern='pre-send check' test/cfactory-write.test.js` → tests 4, pass 1, fail 3 on the pre-step `cfactory-write.js` (both delayed requests and the throwing check sent once)
+- 2: `cd web && node --test test/investigations.test.js test/call.test.js test/agents.test.js test/agent-tools.test.js` → tests 316, pass 316, fail 0 (before the review fix; 318 with its two tests)
+- 2 red: `cd web && node --test --test-name-pattern='call ended before sending' test/investigations.test.js` → tests 17, pass 0, fail 17 on the pre-step `investigations.js` and `call.js`
+- 2 red: `cd web && node --test --test-name-pattern='from a listener of the dispatch row' test/investigations.test.js` → tests 2, pass 0, fail 2 before the review fix
+- 2: `node --test core/test/*.test.js web/test/*.test.js` → tests 1575, pass 1574, fail 0, skipped 1
+- O1: `cd core && node --test --test-name-pattern='pre-send check' test/cfactory-write.test.js` → tests 4, pass 4, fail 0
+- O1: `cd web && node --test --test-name-pattern='call ended before sending' test/investigations.test.js test/call.test.js` → tests 18, pass 18, fail 0
+- O2: `cd web && node --test --test-name-pattern='call ended before sending' test/investigations.test.js test/call.test.js` → tests 18, pass 18, fail 0
+- O3: `cd web && node --test --test-name-pattern='stop before sending' test/investigations.test.js` → tests 6, pass 6, fail 0
+- O4: `node --test core/test/*.test.js web/test/*.test.js` → tests 1575, pass 1574, fail 0, skipped 1 (existing after-send tests unedited)
+- O5: `cd web && node --test --test-name-pattern='spoken investigation follows the live call' test/investigations.test.js test/call.test.js` → tests 3, pass 3, fail 0
 
 ## Review triage
 
@@ -113,3 +127,6 @@ None yet.
 - codex-plan r1 F1 [blocker] A run-request connection that times out or rejects before the check runs ends `uncertain` and holds the slot, and loses a manual or lifetime stop reason, because `dispatching` was set before the writer call => fixed (plan/2026-12-23-156-investigation-presend-check.md)
 - codex-plan r1 F2 The reason-specific Stop answer cannot be reached: `finish()` removes the slot before `stop()` reaches line 517 => fixed (plan/2026-12-23-156-investigation-presend-check.md)
 - codex-plan r1 F3 Two test anchors were wrong: `investigations.test.js:220` has no `stopped` assertion to change, and the new writer tests go after `cfactory-write.test.js:332` => fixed (plan/2026-12-23-156-investigation-presend-check.md)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 A listener of the dispatch row that stops the investigation or ends the call runs inside the pre-send check, after its liveness test, so the run request was still sent => fixed (web/investigations.js)
+- agy-diff r1 F2 `## Evidence` was empty and the reviewer could not run the tests => fixed (plan/2026-12-23-156-investigation-presend-check.md)
