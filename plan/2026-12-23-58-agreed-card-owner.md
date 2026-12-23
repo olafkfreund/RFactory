@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 58
 spec: spec/2026-12-23-58-agreed-card-owner.md
 coders:
