@@ -75,7 +75,7 @@ const unexpected = (event, turn) => involvesSideEffect(event) ||
   (event.type === 'question' && !answerKinds.includes(event.kind) &&
     !(['note', 'leave'].includes(event.kind) && event.kind === turn?.kind));
 
-function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore = [] }, waits) {
+function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform' }, waits) {
   const result = {};
   const finish = state => ({ ...result, state });
   const timeout = (seconds, reason) => time(now) >= time(askedAt) + seconds * 1000 ? failed(reason) : pending;
@@ -93,7 +93,8 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
     (turn.kind !== 'ask' && question.kind !== turn.kind) ||
-    normalize(question.text) !== normalize(turn.text.slice(wake.length)))) return finish(failed('ambiguous'));
+    // #170: an audio transcript is not exact ("cars" for "cards"), so audio matches on the kind alone
+    (mode !== 'audio' && normalize(question.text) !== normalize(turn.text.slice(wake.length))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
   if (terminal && (turn.kind !== 'leave' || terminal.state !== 'stopped')) return finish(failed('call ended'));
@@ -191,7 +192,7 @@ function reportRun(events, runLog, mode, waits) {
     }
     if (turn.kind === 'note' || (turn.kind === 'ask' && turn.id !== 'warmup')) scored = true;
     const window = events.slice(record.cursor, record.end_cursor);
-    const result = evaluate(turn, window, { askedAt: record.asked_at, now: record.ended_at,
+    const result = evaluate(turn, window, { mode, askedAt: record.asked_at, now: record.ended_at,
       readerAlive: !early || record.end_cursor < events.length, notesBefore: notesAt(events, record.cursor) }, waits);
     const { state, question, answer, note } = result;
     const reason = state.reason ?? 'turn incomplete';
@@ -268,7 +269,7 @@ function main([command, ...args]) {
     const cursor = Number(start);
     const events = read(file, true);
     if (!Number.isSafeInteger(cursor) || cursor > events.length) throw new Error('invalid cursor');
-    const { state } = evaluate(turn, events.slice(cursor), {
+    const { state } = evaluate(turn, events.slice(cursor), { mode,
       askedAt, now: Date.now(), notesBefore: notesAt(events, cursor),
     }, waits);
     console.log(state.state === 'done' ? `done ${state.pause}` : state.reason ? `failed ${state.reason}` : state.state);

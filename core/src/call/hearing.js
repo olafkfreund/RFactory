@@ -1,16 +1,17 @@
 'use strict';
 
 function wakePattern(greetings) {
-  return new RegExp(String.raw`(?:^[\s"'“‘(]*|[.!?…]\s+)(?:(?<greet>${greetings})(?:,\s*|\s+)|(?:hey|hi|hello|ok|okay)(?:[,!.]+\s*|\s+))?factor(?:y|ies)\b`, 'gi');
+  return new RegExp(String.raw`(?:^[\s"'“‘(]*|[.!?…]\s+)(?:(?<greet>${greetings})(?:,\s*|\s+)|(?:hey|hay|hi|hello|ok|okay)(?:[,!.]+\s*|\s+))?factor(?:y|ies)\b`, 'gi');
 }
-const WAKE = wakePattern('hey|hi|hello');
-const CAPTION_WAKE = wakePattern('hey|hi|hello|k|kay');
+// #170: the audio model writes "Hey" as "Hay"
+const WAKE = wakePattern('hey|hay|hi|hello');
+const CAPTION_WAKE = wakePattern('hey|hay|hi|hello|k|kay');
 const SEP = /^\s*(?:[,.!?:;…–—]|-+(?:\s|$))/;
 // a possessive or hyphenated name ("Factory's", "factory-floor") ends the request before it but never wakes
 const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 // a leave command must START the utterance and end it or a clause ("leave; give a standup" leaves,
 // "why did the build stop?" and "should we leave FCT-1 blocked?" are questions)
-const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|goodbye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
+const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|good[\s-]?bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
 const ACTION = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
 const FCT_KEY = String.raw`fct(?:\s*-\s*|\s+)(\d+)`;

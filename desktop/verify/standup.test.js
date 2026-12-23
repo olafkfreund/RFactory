@@ -130,6 +130,20 @@ test('a question before asked is counted', () => {
   includes(report, 'PASS standup-p1-ask-answered');
 });
 
+// #170: audio transcripts are not exact; audio matches the heard question on its kind only
+test('a misheard question passes in audio and stays ambiguous in captions', () => {
+  const misheard = ([q, a]) => [{ ...q, text: 'WHICH CARS ARE IN THE BACKLOG' }, a];
+  const audio = fixture({ mode: 'audio', changes: { [questionName]: misheard } });
+  assert.equal(audio.state[questionName].state, 'done');
+  includes(audio.report, `PASS standup-${questionName}-answered`);
+  const captions = fixture({ changes: { [questionName]: misheard } });
+  assert.deepEqual(captions.state[questionName], { state: 'failed', reason: 'ambiguous' });
+  const note = fixture({ mode: 'audio', changes: { note: ([q, ...rest]) => [{ ...q, text: 'ACTION ITEM FOR DEATH UPDATE THE REMBUP BY FRIDAY' }, ...rest] } });
+  assert.equal(note.state.note.state, 'done');
+  const wrongKind = fixture({ mode: 'audio', changes: { note: ([q, ...rest]) => [{ ...q, kind: 'next' }, ...rest] } });
+  assert.deepEqual(wrongKind.state.note, { state: 'failed', reason: 'ambiguous' });
+});
+
 test('speaker mismatch is scored in captions', () => {
   const { report, state } = fixture({ changes: { [questionName]: ([question, reply]) => [{ ...question, speaker: 'Ben' }, reply] } });
   assert.equal(state[questionName].state, 'done');
