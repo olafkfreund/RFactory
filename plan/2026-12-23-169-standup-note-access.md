@@ -11,6 +11,7 @@ reviewers:
   - claude (diff) # Codex reviewed the plan; a fresh Claude agent on the reviewer model reviews the diff.
 files:
   - desktop/verify/standup.sh
+  - desktop/verify/observer.js # deviation: join failure code
   - desktop/verify/standup.js
   - desktop/verify/standup.test.js
   - docs/multi-participant-test.md
@@ -97,7 +98,7 @@ Revert the commit. Test code only.
 
 ## Deviations
 
-None yet.
+- desktop/verify/observer.js (not in the approved files): a live rerun lost a guest whose log said only `observer failed`, because the join error was swallowed. The line now carries the calls library's join code (`observer failed lobby-timeout`, `denied`, ..., or `error`), so a missing guest can be diagnosed. Check: `node --test desktop/verify/verify.test.js` → pass 77, fail 0.
 
 ## Evidence
 
