@@ -4644,9 +4644,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-190-captions-wake.md": {
-    "mtime": 1798068383.5664096,
-    "seen": 1798068990.028819,
-    "ast_hash": "82ea6c0f118afd1a971dc86254131299",
+    "mtime": 1798069138.1716626,
+    "seen": 1798069184.221258,
+    "ast_hash": "9be75d7f200fe76d1b1e3955be5da24e",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {
