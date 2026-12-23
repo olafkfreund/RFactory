@@ -296,6 +296,39 @@ async function loadReview(doc, now = Date.now()) {
   }
 }
 
+// #28: upstream values are text only; a branch or PR is never turned into a link
+function renderAttempts(doc, body, data) {
+  if (data.attempts_note) body.appendChild(el(doc, 'div', data.attempts_note, 'fine'));
+  if (!data.attempts) return;
+  for (const [stage, label] of [['plan', 'plan'], ['code', 'build'], ['test', 'test']]) {
+    body.appendChild(el(doc, 'div', `${label} attempts`, 'who'));
+    const ul = el(doc, 'ul');
+    const list = Array.isArray(data.attempts[stage]) ? data.attempts[stage] : [];
+    for (const a of list) {
+      const li = el(doc, 'li', undefined, 'card');
+      const line = (text) => li.appendChild(el(doc, 'div', text, 'evidence'));
+      line(`${a.status || 'no status'} · task ${a.task_id} · ${a.observed_at ? `observed ${a.observed_at}` : 'not observed yet'}`);
+      if (a.branch) line(`branch: ${a.branch}`);
+      if (a.pr_ref) line(`pr: ${a.pr_ref}`);
+      if (a.tests_passed != null || a.tests_failed != null) line(`tests: ${a.tests_passed ?? '?'} passed, ${a.tests_failed ?? '?'} failed`);
+      for (const name of a.failing_tests || []) line(`failing: ${name}`);
+      if (a.failing_tests_omitted) line(`${a.failing_tests_omitted} more failing tests not shown`);
+      for (const f of a.findings || []) {
+        line(`${f.lens} · ${f.severity}: ${f.title}`);
+        if (f.detail) line(f.detail);
+      }
+      if (a.findings_omitted) line(`${a.findings_omitted} more findings not shown`);
+      if (a.approval_pending) line('approval pending');
+      ul.appendChild(li);
+    }
+    if (!list.length) ul.appendChild(el(doc, 'li', 'None', 'none'));
+    const omitted = data.attempts_omitted?.[stage];
+    if (omitted) ul.appendChild(el(doc, 'li', `${omitted} older attempts not shown`, 'none'));
+    body.appendChild(ul);
+  }
+  if (data.attempts_caveat) body.appendChild(el(doc, 'div', data.attempts_caveat, 'fine'));
+}
+
 function renderReviewCard(doc, data) {
   const panel = doc.getElementById('review-card');
   if (panel) panel.hidden = false;
@@ -331,6 +364,7 @@ function renderReviewCard(doc, data) {
   }
   if (!stages.length) stagesUl.appendChild(el(doc, 'li', 'None', 'none'));
   body.appendChild(stagesUl);
+  renderAttempts(doc, body, data);
   const disc = data.discussion || {};
   if (disc.note) body.appendChild(el(doc, 'div', disc.note, 'evidence'));
   if (disc.synced_at) body.appendChild(el(doc, 'div', `synced_at: ${disc.synced_at}`, 'evidence'));
@@ -363,7 +397,7 @@ async function loadReviewCard(doc, card_key) {
   const seq = (reviewSeq.get(doc) || 0) + 1;
   reviewSeq.set(doc, seq);
   try {
-    const r = await fetch(scoped(doc, `/api/review/${encodeURIComponent(card_key)}`));
+    const r = await fetch(scoped(doc, `/api/review/${encodeURIComponent(card_key)}?attempts=1`));
     const data = await r.json().catch(() => ({}));
     if (reviewSeq.get(doc) !== seq) return;
     if (r.status === 404) {

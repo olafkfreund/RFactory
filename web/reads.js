@@ -58,8 +58,10 @@ function createReads({ scope }) {
 
   const projectReview = (view) => view.standupData().then(({ cards, conflicting, freshness, fetched_at }) =>
     ({ ...reviewProject(cards, freshness), conflicting, fetched_at }));
-  const cardReview = (view, card_key) => view.reviewData(card_key).then((result) => result.found
-    ? reviewCard(result.card, result.discussion, result.freshness) : null);
+  // #28: only a caller that opts in, with its redactor, ever reads attempts, and only with the switch on
+  const cardReview = (view, card_key, { redactor } = {}) => view.reviewData(card_key,
+    redactor && scope?.review_attempts_enabled === true ? { attempts: true } : undefined).then((result) => result.found
+    ? reviewCard(result.card, result.discussion, result.freshness, { work: result.work, redactor }) : null);
 
   return { allowed, bind, viewOf, listProjects, standupBody, reviewProject: projectReview, reviewCard: cardReview };
 }

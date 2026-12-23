@@ -31,13 +31,14 @@ targets=(
   "$jwks"
   tcp:kubernetes.default.svc:443 tcp:cfactory.factory.svc:3111
   tcp:host.k3d.internal:11434 tcp:1.1.1.1:53 tcp:1.1.1.1:80 udp:1.1.1.1:53
+  tcp:api.atlassian.com:443
 )
 fixture() {
   : >"$FAKE_CALLS"
   : >"$FAKE_OUT"
   for i in "${!targets[@]}"; do
     value=refused
-    if ((i < 4)); then value=connects; elif ((i == 4)); then value=valid; fi
+    if ((i < 4)) || [[ ${targets[$i]} == tcp:api.atlassian.com:443 ]]; then value=connects; elif ((i == 4)); then value=valid; fi
     printf '%s %s ok\n' "${targets[$i]}" "$value" >>"$FAKE_OUT"
   done
 }
@@ -54,6 +55,9 @@ want_exit=1; run --baseline
 fixture
 sed -i 's/ refused ok/ connects ok/' "$FAKE_OUT"
 want_exit=0; run --baseline
+want_exit=1; run
+fixture
+sed -i '/api.atlassian.com/s/ connects ok/ refused ok/' "$FAKE_OUT"
 want_exit=1; run
 for verdict in invalid refused dns-error connects; do
   fixture

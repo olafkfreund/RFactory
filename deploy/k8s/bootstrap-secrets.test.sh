@@ -32,15 +32,24 @@ case " $* " in
           [[ $(stat -c %a "$file") == 600 ]]
           [[ $(tail -c1 "$file" | od -An -c | tr -d ' ') != '\n' ]]
           ;;
+        --from-file=atlassian-*=*)
+          key=${arg#--from-file=}
+          [[ $(stat -c %a "${key#*=}") == 600 ]]
+          cat "${key#*=}" >"$FAKE_BYTES/${key%%=*}"
+          ;;
       esac
     done
+    # rotate every source file once the first Secret is being written
+    if [[ ${FAKE_ROTATE:-0} == 1 ]]; then
+      for f in "$RFACTORY_CONFIG"/atlassian-keys/*; do printf 'rotated-after-validation' >"$f"; done
+    fi
     printf 'kind: Secret\n' ;;
   *' annotate --local -f - '*) cat; printf 'annotated: %s\n' "${@: -3:1}" >>"$FAKE_LOG" ;;
   *' replace -f - '*|*' create -f - '*) cat >>"$FAKE_LOG"; [[ ${FAKE_FAIL:-0} != 1 ]] ;;
 esac
 SH
 chmod 755 "$root/bin/kubectl"
-export PATH="$root/bin:$PATH" FAKE_LOG="$root/kubectl.log"
+export PATH="$root/bin:$PATH" FAKE_LOG="$root/kubectl.log" FAKE_BYTES="$root/bytes"
 
 fixture() {
   export RFACTORY_CONFIG="$root/config"
@@ -60,7 +69,7 @@ fixture() {
 run() {
   local result=0
   bash "$here/bootstrap-secrets.sh" "$@" >"$root/output" 2>&1 || result=$?
-  if grep -Eq 'keycloak-value|certificate-value|0123456789abcdef|owner@example.test|admin@example.test|rfk_[A-Za-z0-9]{32,}' "$root/output"; then
+  if grep -Eqi 'keycloak-value|certificate-value|0123456789abcdef|owner@example.test|admin@example.test|rfk_[A-Za-z0-9]{32,}|synthetic|reader@|writer[0-9]*@' "$root/output"; then
     echo 'secret value appeared in output' >&2
     exit 1
   fi
@@ -215,6 +224,134 @@ FAKE_AGENTS=on refused
 agent_fixture
 printf '{"writes_enabled":true,"shares_enabled":true,"agents":[{"name":"claude-code","scope":"read","key_file":"/run/rfactory/keys/agent-claude-code","projects":["repo:2"]},{"name":"claude-code","scope":"read","key_file":"/run/rfactory/keys/agent-claude-code","projects":["repo:2"]}]}' >"$RFACTORY_CONFIG/scope.cluster.json"
 chmod 600 "$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_AGENTS=on refused
+
+# the optional meetings opt-in: a boolean only
+for value in true false; do
+  agent_fixture; sed -i "s/\"scope\":\"read\"/\"scope\":\"read\",\"meetings\":$value/" "$RFACTORY_CONFIG/scope.cluster.json"
+  FAKE_AGENTS=on run --dry-run
+done
+for value in '"yes"' 1 null 'true,"extra":1'; do
+  agent_fixture; sed -i "s/\"scope\":\"read\"/\"scope\":\"read\",\"meetings\":$value/" "$RFACTORY_CONFIG/scope.cluster.json"
+  FAKE_AGENTS=on refused
+done
+# #59: Atlassian bindings
+R='"jira_read":{"cloud_id":"c1","email":"reader@example.test","token_file":"/run/rfactory/keys/atlassian-reader"}'
+W='"jira_write":{"project":"KAN","token_file":"/run/rfactory/keys/atlassian-writer"}'
+W2='"jira_write":{"project":"OTH","token_file":"/run/rfactory/keys/atlassian-writer2"}'
+C='"confluence_notes":{"token_file":"/run/rfactory/keys/atlassian-notes"}'
+key_file() { printf "$2" >"$RFACTORY_CONFIG/atlassian-keys/$1"; chmod 600 "$RFACTORY_CONFIG/atlassian-keys/$1"; }
+# atl_fixture on|off <project bindings>...: one allowed project per argument
+atl_fixture() {
+  local agents=$1 allow='' extra='' n=2 bindings
+  shift
+  if [[ $agents == on ]]; then
+    agent_fixture
+    extra=',"source":{"kind":"cfactory"},"agents":[{"name":"claude-code","scope":"read","key_file":"/run/rfactory/keys/agent-claude-code","projects":["repo:2"]}]'
+  else
+    fixture
+  fi
+  for bindings; do allow+="${allow:+,}{\"id\":\"repo:$n\",$bindings}"; n=$((n + 1)); done
+  printf '{"writes_enabled":true,"shares_enabled":true,"projects":{"allow":[%s]}%s}' "$allow" "$extra" >"$RFACTORY_CONFIG/scope.cluster.json"
+  chmod 600 "$RFACTORY_CONFIG/scope.cluster.json"
+  mkdir -p "$RFACTORY_CONFIG/atlassian-keys"
+  rm -rf "$FAKE_BYTES"; mkdir -p "$FAKE_BYTES"
+  key_file reader 'synthetic-read-token\n'
+  key_file writer 'writer@example.test:synthetic-write-token\n'
+  key_file writer2 'writer2@example.test:synthetic-other-token'
+  key_file notes 'synthetic-notes-token\n'
+  key_file unused 'synthetic-unused-token'
+}
+# published <agents> "<names>" <project bindings>...: exact dry-run line, --from-file arguments and bytes
+published() {
+  local agents=$1 names=$2 name line='cfactory-read-key cfactory-write-key'
+  shift 2
+  [[ $agents == off ]] || line+=' agent-claude-code'
+  for name in $names; do line+=" atlassian-$name"; done
+  atl_fixture "$agents" "$@"
+  cp -r "$RFACTORY_CONFIG/atlassian-keys" "$FAKE_BYTES.want"
+  FAKE_AGENTS=$agents run --dry-run
+  grep -qx "rfactory-keys: $line" "$root/output"
+  FAKE_AGENTS=$agents FAKE_ROTATE=1 run --no-restart
+  [[ $(grep -o -- '--from-file=atlassian-[^=]*=' "$FAKE_LOG" | sed 's/.*=atlassian-//; s/=$//' | tr '\n' ' ') == "${names:+$names }" ]]
+  [[ $(ls "$FAKE_BYTES" | wc -l) == $(wc -w <<<"$names") ]]
+  for name in $names; do
+    grep -q -- "--from-file=atlassian-$name=[^ ]*/atlassian.d/$name\( \|$\)" "$FAKE_LOG"
+    cmp "$FAKE_BYTES/atlassian-$name" "$FAKE_BYTES.want/$name"
+  done
+  rm -rf "$FAKE_BYTES.want"
+}
+for a in on off; do
+  published $a 'reader' "$R"
+  published $a 'reader writer' "$R,$W"
+  published $a 'notes' "$C"
+  published $a 'notes reader writer' "$R,$W,$C"
+done
+# a reader and a writer shared by two repositories of one Jira project are published once
+published off 'reader writer' "$R,$W" "$R,$W"
+# one value under two names inside one group
+atl_fixture off "$R" "${R/atlassian-reader/atlassian-writer2}"
+key_file writer2 'synthetic-read-token'
+run --dry-run
+
+# refused <project bindings>..., after changing the fixture with $break
+bad() {
+  local agents=off
+  atl_fixture "$agents" "$@"
+  eval "$break"
+  FAKE_AGENTS=$agents refused
+  grep -q '^invalid Atlassian binding or credential: ' "$root/output"
+}
+for path in /run/rfactory/keys/other /etc/atlassian-reader /run/rfactory/keys/atlassian-../roles.env /run/rfactory/keys/atlassian-UP "/run/rfactory/keys/atlassian-$(printf 'a%.0s' {1..33})"; do
+  break=: bad "${R/\/run\/rfactory\/keys\/atlassian-reader/$path}"
+done
+break='rm "$RFACTORY_CONFIG/atlassian-keys/reader"' bad "$R"
+break='chmod 644 "$RFACTORY_CONFIG/atlassian-keys/reader"' bad "$R"
+break='mv "$RFACTORY_CONFIG/atlassian-keys/reader" "$RFACTORY_CONFIG/real"; ln -s ../real "$RFACTORY_CONFIG/atlassian-keys/reader"' bad "$R"
+break='rm "$RFACTORY_CONFIG/atlassian-keys/reader"; mkfifo -m 600 "$RFACTORY_CONFIG/atlassian-keys/reader"' bad "$R"
+for value in 'short' 'synthetic read token' '' '\xff\xfesynthetic'; do
+  break="key_file reader '$value'" bad "$R"
+done
+for value in 'synthetic-write-token' 'writer@example.test:short' 'writer:synthetic-write-token' 'writer@example.test:synthetic-write-token\n\n' 'writer@example.test:synthetic-write-token\nwriter@example.test:synthetic-write-token' ' writer@example.test:synthetic-write-token'; do
+  break="key_file writer '$value'" bad "$R,$W"
+done
+for value in 'short' 'synthetic:notes-token' 'synthetic notes token' 'synthetic-notes-token\n\n' 'synthetic-n\xc3\xb6tes-token'; do
+  break="key_file notes '$value'" bad "$C"
+done
+# reuse
+break="key_file writer 'writer@example.test:synthetic-read-token'" bad "$R,$W"
+break="key_file notes 'synthetic-read-token'" bad "$R,$C"
+break="key_file notes 'synthetic-write-token'" bad "$R,$W,$C"
+# a read or confluence token equal to a whole write pair
+break="key_file reader 'writer@example.test:synthetic-write-token'" bad "$R,$W"
+break="key_file writer 'Reader@Example.Test:synthetic-write-token'" bad "$R,$W"
+break="key_file writer2 'writer2@example.test:synthetic-write-token'" bad "$R,$W" "$R,$W2"
+break="key_file writer2 'WRITER@example.test:synthetic-other-token'" bad "$R,$W" "$R,$W2"
+break=: bad "$R,${C/atlassian-notes/atlassian-reader}"
+break=: bad "$R,${W/atlassian-writer/atlassian-reader}"
+break=: bad "$R,$W" "$R,${W2/atlassian-writer2/atlassian-writer}"
+# every declared binding needs its file
+break='rm "$RFACTORY_CONFIG/atlassian-keys/writer2"' bad "$R,$W" "$R,$W2"
+for key in cfactory-read-key cfactory-write-key; do
+  break="printf 'synthetic-read-token' >\"\$RFACTORY_CONFIG/$key\"" bad "$R"
+done
+# the app's trim() drops a byte-order mark, which would hide reuse from these comparisons
+break="key_file reader '\xef\xbb\xbfsynthetic-read-token'" bad "$R"
+break="key_file writer '\xef\xbb\xbfwriter@example.test:synthetic-write-token'" bad "$R,$W"
+break="printf '\xef\xbb\xbfsynthetic-read-token' >\"\$RFACTORY_CONFIG/cfactory-read-key\"" bad "$R"
+atl_fixture on "$R"
+key_file reader "$(<"$RFACTORY_CONFIG/agent-keys/claude-code")"
+FAKE_AGENTS=on refused
+grep -q '^invalid Atlassian binding or credential: ' "$root/output"
+# malformed shapes
+for projects in '[]' '"repo:2"' 'null' '{"allow":{}}' '{"allow":["repo:2"]}' '{"allow":[{"id":"repo:2","jira_read":null}]}' '{"allow":[{"id":"repo:2","jira_read":{"token_file":7}}]}' "{\"allow\":[{\"id\":\"repo:2\",$W}]}"; do
+  atl_fixture off "$R"
+  printf '{"writes_enabled":true,"shares_enabled":true,"projects":%s}' "$projects" >"$RFACTORY_CONFIG/scope.cluster.json"
+  refused
+  grep -q '^invalid Atlassian binding or credential: ' "$root/output"
+done
+# agents on still refuses any other project key
+atl_fixture on "$R,\"other\":1"
 FAKE_AGENTS=on refused
 
 echo 'bootstrap-secrets tests passed'

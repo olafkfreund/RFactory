@@ -150,3 +150,5 @@ Set the switch false and rerun bootstrap-secrets; or revert the merge. No stored
 - agy-diff r1: 2 findings
 - agy-diff r1 F1 the reordered-set test did not reorder => fixed (core/src/notes.js, web/test/actions.test.js)
 - agy-diff r1 F2 GraphQL POST has no `Content-Type: application/json` => rejected: the plan sets the same headers as `request()`, and GitHub's GraphQL examples post JSON with curl's default form content type; the post-merge probe covers it
+- claude-latefix r1: 1 findings
+- claude-latefix r1 F1 GraphQL POST has no Content-Type => fixed (caa0ece)

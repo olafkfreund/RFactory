@@ -1,10 +1,14 @@
 'use strict';
 const { stripVTControlCharacters } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const DEFAULT_URL = 'https://rfactory.freundcloud.org.uk';
 const failure = (exitCode, message) => Object.assign(new Error(message), { exitCode });
 const relogin = () => failure(3, 'Sign-in required. Run rfactory login.');
 const TERMINAL = new Set(['idle', 'busy', 'starting', 'ended']);
+// Investigation states (web/investigations.js): follow ends on a final one and polls on a live one.
+const FINAL_STATES = new Set(['completed', 'failed', 'stopped', 'expired', 'rejected']);
+const LIVE_STATES = new Set(['proposed', 'approved', 'starting', 'running', 'stopping', 'uncertain']);
 
 function targetUrl(value) {
   let url;
@@ -215,6 +219,28 @@ function createClient(target, session) {
     } finally { clearTimeout(timer); }
   }
 
+  async function follow(query, id, emit) {
+    const match = (entry) => entry?.id === id;
+    let printed;
+    for (;;) {
+      const { pending, active, history } = await request('api/investigations', { query });
+      if (![pending, active, history].every(Array.isArray)) throw failure(1, 'Invalid server response.');
+      // history holds one row per state change, so the last match is the latest
+      const found = pending.find(match) ?? active.find(match) ?? history.findLast(match);
+      if (!found) throw failure(4, 'No such investigation in this project.');
+      const shown = investigation(found);
+      const done = FINAL_STATES.has(shown.state);
+      if (!done && !LIVE_STATES.has(shown.state)) throw failure(1, 'Unknown investigation state.');
+      const text = JSON.stringify(shown);
+      if (text !== printed) {
+        printed = text;
+        if (await emit({ type: 'investigation-updated', investigation: shown }) === false) return;
+      }
+      if (done) return;
+      await delay(5000);
+    }
+  }
+
   async function listProjects() {
     const projects = await request('api/projects');
     if (!Array.isArray(projects)) throw failure(1, 'Invalid server project list.');
@@ -229,7 +255,7 @@ function createClient(target, session) {
     return id;
   }
 
-  return async function run(command, { project: name, listen, arg, proposalId, hash }, emit) {
+  return async function run(command, { project: name, listen, arg, proposalId, hash, follow: following }, emit) {
     const config = await request('api/config');
     if (config.projects === false) throw failure(4, 'This server has no project scope.');
     if (config.projects !== true) throw failure(1, 'Invalid server project configuration.');
@@ -276,8 +302,9 @@ function createClient(target, session) {
         return request(arg ? 'api/review/' + encodeURIComponent(arg) : 'api/review', { query });
       case 'actions':
       case 'shares':
-      case 'investigations':
         return request('api/' + command, { query });
+      case 'investigations':
+        return following ? follow(query, arg, emit) : request('api/' + command, { query });
       case 'meetings': {
         const { meetings } = await request('api/meetings', { query });
         if (!Array.isArray(meetings)) throw failure(1, 'Invalid server response.');

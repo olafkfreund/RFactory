@@ -250,6 +250,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - To change membership, edit `roles.env` and run the bootstrap script. The deployment restarts.
 - Edit the deployment's scope in `scope.cluster.json` in the same configuration directory.
+- Atlassian bindings read `atlassian-keys/<name>` (mode `0600`, one file per account and role) from that directory, and name it as `/run/rfactory/keys/atlassian-<name>` in the scope. Dormant bindings need their file too. The cluster's `stage-keys` step must copy `atlassian-*` before the first binding. See the [operator guide](docs/operator-guide.md#cluster-deployment).
 - To check the egress limit from the running deployment, run [`deploy/k8s/check-egress.sh`](deploy/k8s/check-egress.sh). It also probes the Keycloak JWKS endpoint used by CLI decision verification. Set `RFACTORY_JWKS_URL` to override the default URL. Use `--baseline` before a policy change.
 - To re-seed the shared Claude login, follow `docs/secrets-management.md` in the `factory-gitops` repository, then restart RFactory.
 - `deploy/pod.sh` is for development only. The old local pod's images and its `rfactory-actions` volume were gone by the 2026-12-12 cleanup day (#37), so no proof build was run. To start the local pod again, rebuild its images first, and expect an empty records volume. The local pod has not been started since the cleanup.
@@ -257,6 +258,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 ## Agents (MCP)
 
 - Both key scopes can read through seven MCP tools (`whoami`, `status`, `projects`, `standup`, `review`, `approvals`, `record`).
+- A key whose agent entry has `"meetings": true` also gets `meetings { project }`: the project's latest meetings, at most 20, each with only `id`, `state`, `started_at` and `ended_at`. The project needs an entry in `meeting_workspaces`; meeting membership does not apply to agent keys. An older image rejects the field and does not start, so remove it before rolling back.
 - To create a key, run `umask 077; printf 'rfk_%s' "$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)" > ~/.config/rfactory/agent-keys/<name>`.
 - Add the agent to `agents` in `scope.cluster.json` (`{ "name": "<name>", "scope": "read", "key_file": "/run/rfactory/keys/agent-<name>", "projects": ["repo:<id>"] }`). Set `RFACTORY_AGENTS=on` for RFactory and run [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
 - To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write.
@@ -270,7 +272,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
 - When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card` and `run_card` require an active `branch-write` grant (amending slice 1 decision 6 for those two actions). `plan_card`, `test_card`, and card edits (`create_card`, `update_card`, `move_card`, `reprioritise_card`) remain unchanged.
-- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`, but cannot stop a build already accepted by CFactory.
+- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`. With `stage_stop_enabled` also on, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not, and a restart forgets them. Check the board when told to.
 
 ## Updating the feature list
 

@@ -179,4 +179,16 @@ function meetingMember(scope, id, email) {
   return typeof email === 'string' && !!members && Object.hasOwn(members, id) && members[id].includes(email.toLowerCase());
 }
 
-module.exports = { createMeetings, meetingMember, UUID, KEEP_MS };
+// the one list the page and the agents' tool share: at most 20, an active record only while its call is live
+function listMeetings(meetings, projectId, liveState) {
+  const list = meetings.recent(projectId).filter((record) => record.state !== 'active' || liveState(record.id));
+  return {
+    meetings: list.map((record) => ({ id: record.id,
+      state: record.state === 'active' ? liveState(record.id)?.state ?? 'joining' : record.state,
+      started_at: new Date(record.startedAt).toISOString(), ended_at: record.endedAt === null ? null : new Date(record.endedAt).toISOString(),
+    })),
+    activeId: list.find((record) => record.state === 'active')?.id ?? null,
+  };
+}
+
+module.exports = { createMeetings, meetingMember, listMeetings, UUID, KEEP_MS };

@@ -16,6 +16,13 @@ The identity proxy signs members in and passes their identity to the loopback we
 
 Set the deployment's scope in `scope.cluster.json` and keep it aligned with the deployment's feature switches. The bootstrap script validates the configuration and role lists before applying them. Use `--dry-run` to see the Secret and key names it would write. The normal apply restarts the deployment. Use the egress check's `--baseline` when the runbook calls for a baseline before policy changes. The egress check also verifies the Keycloak JWKS endpoint required for CLI decision verification. [Bootstrap script](../deploy/k8s/bootstrap-secrets.sh) · [Egress check](../deploy/k8s/check-egress.sh)
 
+Atlassian bindings (`jira_read`, `jira_write`, `confluence_notes`) take their credentials from the `atlassian-keys/` directory next to `scope.cluster.json`:
+
+- A binding's `token_file` must be exactly `/run/rfactory/keys/atlassian-<name>`, where `<name>` is 1 to 32 characters of `a-z`, `0-9` and `-`. Its source is `atlassian-keys/<name>`, a regular file with mode `0600`.
+- Keep one file per account and role. A `jira_read` or `confluence_notes` file holds the token; a `jira_write` file holds one `email:token` line. Only readers, or writers of the same Jira project, may share a credential, and no Atlassian credential may equal a CFactory or agent key.
+- Every declared binding needs its file, including a dormant one. Files no binding names are not published.
+- Before the first binding, the `stage-keys` step in `factory-gitops` must copy `atlassian-*`, or the web app stops at start.
+
 Zoom guest calls require a desktop runner and `RFACTORY_ZOOM_CALLS=1`. The recorded release left this switch off and the live guest check is pending. The user guide describes what the merged slice supports. [Platforms and listening modes](user-guide.md#platforms-and-listening-modes) · [Release record](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130)
 
 ### Verify sign-in
@@ -47,7 +54,7 @@ Linear counts completed issues as done, started as in progress, and triage, back
 
 Use the scope examples for the five standalone modes. The Jira live check used an admin token. Verification with the dedicated read-only account is pending. [Standalone setup](../README.md#without-the-factories) · [Jira issue](https://github.com/olafkfreund/RFactory/issues/59)
 
-To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals, but cannot stop a build already accepted by CFactory.
+To require an active `branch-write` grant for `code_card` and `run_card` (amending slice 1 decision 6 for those two actions while leaving `plan_card`, `test_card`, and card edits unchanged), enable both `elevated_builds_enabled: true` in the scope (with `writes_enabled: true`) and `RFACTORY_ELEVATED_BUILDS=on`. Both `deploy/pod.sh` and `deploy/k8s/bootstrap-secrets.sh` validate this switch (`off` by default). `Revoke`, grant expiry, and call end expire pending proposals and refuse pre-dispatch approvals. With `stage_stop_enabled: true` also set, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not. The list of started stages is kept in memory, so a restart forgets it. Check the board when told to.
 
 ### Local Git clone
 

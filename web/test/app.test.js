@@ -282,9 +282,9 @@ test('review view and card panel: stage counts, failed/active cards, hostile tex
     global.fetch = async (url) => {
       fetchedUrls.push(url);
       if (url === '/api/review') return { ok: true, status: 200, json: async () => projectReview };
-      if (url === '/api/review/AF%2F1') return { ok: true, status: 200, json: async () => cardDetail };
-      if (url === '/api/review/missing') return { ok: false, status: 404, json: async () => ({ error: 'not-found' }) };
-      if (url === '/api/review/boom') return { ok: false, status: 502, json: async () => ({ error: 'source-timeout' }) };
+      if (url === '/api/review/AF%2F1?attempts=1') return { ok: true, status: 200, json: async () => cardDetail };
+      if (url === '/api/review/missing?attempts=1') return { ok: false, status: 404, json: async () => ({ error: 'not-found' }) };
+      if (url === '/api/review/boom?attempts=1') return { ok: false, status: 502, json: async () => ({ error: 'source-timeout' }) };
       throw new Error(`unexpected url ${url}`);
     };
 
@@ -302,7 +302,7 @@ test('review view and card panel: stage counts, failed/active cards, hostile tex
     // Clicking the failed card button loads /api/review/AF%2F1
     const failedBtn = byId['review-failed'].querySelector('button');
     await failedBtn.listeners.click();
-    assert.ok(fetchedUrls.includes('/api/review/AF%2F1'));
+    assert.ok(fetchedUrls.includes('/api/review/AF%2F1?attempts=1'));
     assert.equal(byId['review-card'].hidden, false);
 
     const body = byId['review-card-body'];
@@ -348,7 +348,7 @@ test('a slower response for an earlier card never overwrites the latest card', a
     discussion: { available: false, note: 'discussion not available', comments: [] }, not_in_card_data: [] });
   try {
     global.fetch = async (url) => {
-      if (url === '/api/review/A') { await new Promise((r) => { releaseA = r; }); return { ok: true, status: 200, json: async () => card('A') }; }
+      if (url === '/api/review/A?attempts=1') { await new Promise((r) => { releaseA = r; }); return { ok: true, status: 200, json: async () => card('A') }; }
       return { ok: true, status: 200, json: async () => card('B') };
     };
     const a = loadReviewCard(doc, 'A');
@@ -644,7 +644,7 @@ test('a project page shows its repositories, scopes every read and starts with t
   assert.deepEqual(p.byId['call-project'].children.map((o) => [o.value, o.textContent]), [['', 'Choose a project'], ['alpha', 'Alpha'], ['beta', 'Beta <b>']]);
   for (const url of ['standup', 'review', 'actions', 'investigations', 'notes']) assert.ok(p.urls().includes(`/api/${url}?project=id-a`), url);
   await loadReviewCard(p.doc, 'AF-1');
-  assert.equal(p.urls().at(-1), '/api/review/AF-1?project=id-a');
+  assert.equal(p.urls().at(-1), '/api/review/AF-1?attempts=1&project=id-a');
   assert.equal(p.streams.length, 0); // no call: no stream
   p.byId['call-link'].value = ' https://meet.google.com/abc-defg-hij ';
   p.byId['call-listen'].value = 'auto';
@@ -2268,4 +2268,34 @@ test('local Git shows branch freshness without updates and fixed source errors',
     await p.click('run');
     assert.equal(p.byId.status.textContent, 'Failed: ' + error);
   }
+});
+
+const CAVEAT = 'These runs can include ones from other cards with the same issue key in this repository, or claimed by none.';
+const reviewData = (over) => ({ card_key: 'X-1', title: 'T', stages: [], acceptance_criteria: [], discussion: { comments: [] }, not_in_card_data: ['test cases'], ...over });
+const run = (over) => ({ task_id: 't', status: 'done', observed_at: null, branch: '', pr_ref: '', tests_passed: null, tests_failed: null,
+  failing_tests: [], failing_tests_omitted: 0, findings: [], findings_omitted: 0, approval_pending: false, ...over });
+
+test('card review lists attempts as plain text under their own sections, with the caveat', () => {
+  const { doc, byId } = shim();
+  renderReviewCard(doc, reviewData({ attempts_caveat: CAVEAT, attempts_omitted: { plan: 0, code: 2, test: 0 }, attempts: {
+    plan: [run({ task_id: 'p1', approval_pending: true, findings: [{ lens: 'security', severity: 'high', title: '<img src=x>', detail: 'why' }], findings_omitted: 4 })],
+    code: [run({ task_id: 'c1', branch: 'javascript:alert(1)', pr_ref: 'https://github.com/o/r/pull/1' })],
+    test: [run({ task_id: 't1', tests_passed: 0, tests_failed: 0, failing_tests: ['<script>x</script>'], failing_tests_omitted: 3 })],
+  } }));
+  const body = byId['review-card-body'];
+  for (const text of ['plan attempts', 'build attempts', 'test attempts', 'approval pending', 'security · high: <img src=x>', 'why', '4 more findings not shown',
+    'branch: javascript:alert(1)', 'pr: https://github.com/o/r/pull/1', '2 older attempts not shown', 'tests: 0 passed, 0 failed', '<script>x</script>', '3 more failing tests not shown']) {
+    assert.ok(body.textContent.includes(text), text);
+  }
+  assert.ok(body.all().some((n) => n.text === CAVEAT));
+  assert.ok(!body.all().some((n) => n.attrs.href || ['img', 'script'].includes(n.tag)));
+});
+
+test('card review shows only the attempts note when nothing was read, and nothing extra without attempts', () => {
+  const { doc, byId } = shim();
+  renderReviewCard(doc, reviewData({ attempts_note: 'Attempts are unavailable right now.' }));
+  assert.ok(byId['review-card-body'].textContent.includes('Attempts are unavailable right now.'));
+  assert.ok(!/attempts$|build attempts|claimed by none/.test(byId['review-card-body'].textContent));
+  renderReviewCard(doc, reviewData({}));
+  assert.ok(!/attempts|claimed by none/i.test(byId['review-card-body'].textContent));
 });
