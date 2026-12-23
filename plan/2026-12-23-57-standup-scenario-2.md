@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 57
 tiers:
   1: "standard — new local logic (demo turn list, per-turn decision, judge rules) in a pure module with its own unit test"
