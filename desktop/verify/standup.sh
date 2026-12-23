@@ -276,8 +276,8 @@ ambiguous_pause() {
       const events = fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(JSON.parse);
       const reply = events.slice(events.findIndex(e => e.type === "question") + 1).find(e => e.type === "answer");
       if (!reply) process.exit(1);
-      console.log(Math.max(0, Math.ceil((Date.parse(reply.received_at) - Date.now()) / 1000 + speechPause(reply))));
-    ' "$verify/standup.js" 2>/dev/null); then
+      console.log(Math.max(0, Math.ceil((Date.parse(reply.received_at) - Date.now()) / 1000 + speechPause(reply, process.argv[2]))));
+    ' "$verify/standup.js" "$mode" 2>/dev/null); then
       while (( seconds-- > 0 )); do sleep 1; unsafe_since "$from" "$expected_kind" && return 1; done
       return 0
     fi

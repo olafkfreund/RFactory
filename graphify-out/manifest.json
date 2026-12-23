@@ -4410,21 +4410,21 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.js": {
-    "mtime": 1798050799.427614,
-    "seen": 1798050890.3950405,
-    "ast_hash": "01d3ad46f4a96d29786634ccd2393df1",
+    "mtime": 1798051254.8138506,
+    "seen": 1798051360.2290425,
+    "ast_hash": "7128537eac34f9440267f3e841231739",
     "semantic_hash": ""
   },
   "desktop/verify/standup.sh": {
-    "mtime": 1798050746.2394693,
-    "seen": 1798050890.3950434,
-    "ast_hash": "39694e220b313ba31e27ae0ea1c87f5c",
+    "mtime": 1798051244.9439917,
+    "seen": 1798051360.2290473,
+    "ast_hash": "e8573b4ff07f1c9b70f155d9587ea2f6",
     "semantic_hash": ""
   },
   "desktop/verify/standup.test.js": {
-    "mtime": 1798050784.9883778,
-    "seen": 1798050890.395046,
-    "ast_hash": "d3bbaacbb2d58a1ed75334af741e29d4",
+    "mtime": 1798051254.8140838,
+    "seen": 1798051360.2290509,
+    "ast_hash": "aebccf5d63986ad1165ac228b9079762",
     "semantic_hash": ""
   },
   "intent/2026-12-23-57-synthetic-standup.md": {
@@ -4458,9 +4458,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-23-173-audio-pace.md": {
-    "mtime": 1798050767.9437814,
-    "seen": 1798050890.3961074,
-    "ast_hash": "0ad6d79e650f8d813175765747c24f32",
+    "mtime": 1798051353.26138,
+    "seen": 1798051360.2305446,
+    "ast_hash": "558bcb9eede7579afd589adf0dd8cb5c",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {

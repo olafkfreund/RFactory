@@ -335,6 +335,10 @@ test('an audio note matches on content; captions still needs runbook', () => {
   const heard = text => ({ note: ([q]) => [q, notes({ ...action, text })] });
   assert.equal(fixture({ mode: 'audio', changes: heard('Update the Remba by Friday.') }).state.note.state, 'done');
   assert.equal(fixture({ mode: 'audio', changes: heard('Fix the pager.') }).state.note.reason, 'no new action item');
+  // review: one generic script word is not enough
+  for (const text of ['Update the sprint board.', 'Dev to update the screenshots.', 'Upgrade steps by Friday.', 'Itemize the backlog.'])
+    assert.equal(fixture({ mode: 'audio', changes: heard(text) }).state.note.reason, 'no new action item', text);
+  assert.equal(fixture({ mode: 'audio', changes: heard('Update the run book.') }).state.note.state, 'done');
   assert.equal(fixture({ changes: heard('Update the Remba by Friday.') }).state.note.reason, 'no new action item');
   assert.equal(fixture({ changes: heard('Update the runbook by Friday.') }).state.note.state, 'done');
 });

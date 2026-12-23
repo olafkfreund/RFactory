@@ -73,11 +73,14 @@ const COMMON = new Set(['which', 'what', 'those', 'this', 'that', 'have', 'many'
   'factory', 'card', 'cards']);
 const content = text => new Set(normalize(text).split(' ').filter(word => word.length >= 4 && !COMMON.has(word)));
 // a script word also counts when the transcript splits it ("back log") or cuts its ending ("block" for "blocked")
-const sharesContent = (heard, script) => {
+const sharedWords = (heard, script) => {
   const words = [...content(heard)];
   const joined = normalize(heard).replaceAll(' ', '');
-  return [...content(script)].some(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said)));
+  return [...content(script)].filter(word => joined.includes(word) || words.some(said => said.length >= 4 && word.startsWith(said))).length;
 };
+const sharesContent = (heard, script) => sharedWords(heard, script) > 0;
+// #173: an audio note keeps two of "update", "runbook", "friday": one generic word (the guests' "update") is no signal
+const noteHeard = (heard, script) => sharedWords(heard, script.split(':').pop()) >= 2;
 const time = value => new Date(value).getTime();
 const pending = { state: 'pending' };
 const done = (pause = 0) => ({ state: 'done', pause });
@@ -124,7 +127,7 @@ function evaluate(turn, events, { askedAt, now, readerAlive = true, notesBefore 
         if (event.type !== 'notes' || !inTime(event, waits.turn)) continue;
         const note = event.set?.notes?.find(item => item.id && !notesBefore.includes(item.id) &&
           // #173: audio writes "runbook" as "Remba"; there the note needs a content word of its script
-          item.kind === 'action' && (mode === 'audio' ? sharesContent(item.text, turn.text) : /\brunbook\b/i.test(item.text)));
+          item.kind === 'action' && (mode === 'audio' ? noteHeard(item.text, turn.text) : /\brunbook\b/i.test(item.text)));
         if (note) {
           result.note = note;
           return finish(settle(event));
