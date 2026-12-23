@@ -331,6 +331,52 @@ test('an investigation write is never sent when the connection arrives after its
   assert.equal(s.calls.length, 0);
 });
 
+for (const [method, args] of [
+  ['createInvestigationCard', ['why', 2]],
+  ['investigate', ['FCT-20', { request: 'why' }]],
+]) {
+  test(`pre-send check for ${method} runs after the connection is ready`, async (t) => {
+    const s = setup(t);
+    let connect;
+    const writer = createCfactoryWriter({ writeKeyFile: s.file, redactor: s.redactor,
+      connectClient: () => new Promise(resolve => { connect = resolve; }) });
+    let live = true;
+    const check = t.mock.fn(() => live);
+    const pending = writer[method](...args, check);
+    await Promise.resolve();
+    assert.equal(check.mock.callCount(), 0);
+    live = false;
+    connect({ callTool: () => { s.calls.push(method); return reply({}); } });
+    const result = await pending;
+    assert.equal(s.calls.length, 0);
+    assert.deepEqual(result, { error: 'not-sent' });
+    assert.equal(check.mock.callCount(), 1);
+  });
+}
+
+test('pre-send check requires true and keeps the connection after refusing or throwing', async (t) => {
+  const s = setup(t);
+  const connectClient = t.mock.fn(() => ({
+    callTool: request => { s.calls.push(request); return reply({ run_id: 'r1' }); },
+  }));
+  const writer = createCfactoryWriter({ writeKeyFile: s.file, redactor: s.redactor, connectClient });
+  for (const check of [() => { throw new Error('check failed'); }, () => 1]) {
+    const result = await writer.investigate('FCT-20', {}, check);
+    assert.equal(s.calls.length, 0);
+    assert.deepEqual(result, { error: 'not-sent' });
+  }
+  assert.deepEqual(await writer.investigate('FCT-20', {}, () => true), { run_id: 'r1' });
+  assert.equal(s.calls.length, 1);
+  assert.equal(connectClient.mock.callCount(), 1);
+});
+
+test('pre-send check is optional for lease and Stop requests', async (t) => {
+  const s = setup(t, reply({}));
+  await s.writer.renewLease('FCT-20', 'r1');
+  await s.writer.stopInvestigation('FCT-20', 'r1');
+  assert.deepEqual(s.calls.map(call => call.name), ['cfactory_investigation_lease', 'cfactory_investigation_stop']);
+});
+
 const description = '  first\n\tsecond  ';
 const linked = { ...before, issue_ref: 'org/repo#5' };
 const toolList = type => ({ tools: ['cfactory_update_card', 'cfactory_create_card'].map(name =>
