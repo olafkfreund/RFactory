@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 27
 spec: spec/2026-12-23-27-agent-meetings.md
 coders:
