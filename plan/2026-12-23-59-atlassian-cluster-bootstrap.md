@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 59
 spec: spec/2026-12-23-59-atlassian-cluster-bootstrap.md
 coders:
