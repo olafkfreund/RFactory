@@ -110,9 +110,18 @@ are ordinary action rows.
 
 ## Deviations
 
-None yet.
+- `coders:` names Codex for steps 1 and 2, but run `17d913ea-a4db-4ce3-96b1-3825e8aab27b` failed with `quota_exhausted` ("the codex subscription is out of quota; try later or use another backend") and changed no files. The manager did both steps.
 
 ## Evidence
+
+- 1: `node --test core/test/cfactory-write.test.js` → tests 38, pass 38, fail 0
+- 2: `node --test web/test/actions.test.js web/test/agents.test.js web/test/grants.test.js` → tests 209, pass 209, fail 0
+- 2 red: `node --test --test-timeout=15000 --test-force-exit --test-name-pattern='revoke stops the build the grant started' web/test/actions.test.js` with `web/actions.js` from `origin/main`, in a scratch copy → tests 1, pass 0, fail 1 (AssertionError, not strictly deep-equal)
+- 3: `grep -n stage_stop_enabled README.md docs/operator-guide.md docs/user-guide.md` → one matching line each (README.md:273, operator-guide.md:50, user-guide.md:111)
+- O1: steps 1 and 2 tests above pass
+- O2: step 2 `revoke` race and failure tests pass (in the 209)
+- O3: step 2 `revoke` negative tests pass (in the 209)
+- Full suites: `npm --prefix core test` → tests 742, pass 741, fail 0, skipped 1; `npm --prefix web test` (chromium set) → tests 950, pass 950, fail 0
 
 ## Review triage
 
@@ -120,3 +129,4 @@ None yet.
 - codex-plan r1 F1 [blocker] a run without a run_id or from another repository could be skipped silently => fixed (step 2: validate before any silent branch)
 - codex-plan r1 F2 [blocker] a revision_mismatch retry could leave the row executing => fixed (step 2: an appended row is always closed)
 - codex-plan r1 F3 revoked grant records were never removed and in-flight writes were not tracked => fixed (step 2: capture the record at claim, delete on revoke)
+- agy-diff r1: 0 findings
