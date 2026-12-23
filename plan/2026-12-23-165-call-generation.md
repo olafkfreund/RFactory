@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 165
 spec: spec/2026-12-23-165-call-generation.md
 coders:
