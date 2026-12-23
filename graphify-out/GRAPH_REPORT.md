@@ -1,7 +1,7 @@
 # Graph Report - 26-w6  (2026-12-23)
 
 ## Corpus Check
-- 559 files · ~944,807 words
+- 559 files · ~944,943 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `97a62c01`
+- Built from commit: `933a9681`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -465,16 +465,16 @@
 10. `run()` - 37 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Steps` --references--> `projectId()`  [INFERRED]
-  plan/2026-12-12-113-test-watch.md → core/src/rfactory-client.js
-- `Tests` --references--> `projectId()`  [INFERRED]
-  plan/2026-12-12-113-test-watch.md → core/src/rfactory-client.js
-- `4. Grant manager (`web/grants.js`)` --references--> `projectId()`  [INFERRED]
-  spec/2026-11-26-22-elevated-call-pairing.md → core/src/rfactory-client.js
-- `Verification` --references--> `projectId()`  [INFERRED]
-  spec/2026-12-12-22-elevated-slice2.md → core/src/rfactory-client.js
 - `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
   plan/2026-11-17-3-agent-workspace.md → web/actions.js
+- `Steps` --references--> `refuseElevation()`  [INFERRED]
+  plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Design` --references--> `checkElevation()`  [INFERRED]
+  spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Constraints` --references--> `makeRedactor()`  [INFERRED]
+  intent/2026-12-12-2-next-source.md → core/src/redact.js
+- `Constraints` --references--> `makeRedactor()`  [INFERRED]
+  intent/2026-12-12-60-removal-runbook.md → core/src/redact.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2110,16 +2110,16 @@ Nodes (4): anchors, file, sha256, f16
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `rfb.js`, `browser.js`?**
-  _High betweenness centrality (0.115) - this node is a cross-community bridge._
+  _High betweenness centrality (0.083) - this node is a cross-community bridge._
 - **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _35 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
-- **Why does `portraits` connect `portraits` to `anchors`, `anchors`, `anchors`, `anchors`, `scope.test.js`, `anchors`, `anchors`, `loadScope`, `anchors`, `anchors`, `spike hello-call.test.js`, `anchors`, `anchors`, `anchors`, `anchors`, `web/call.js`, `mesh`, `eyes`?**
-  _High betweenness centrality (0.048) - this node is a cross-community bridge._
+- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `rfactory-meetings.test.js`, `rfactory-standup.js`, `ref_node_http`, `cardMeeting`, `cfactory-write.js`, `redact.js`, `gemini.test.js`, `cli.test.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `logSafeWindow`, `claude-cli.test.js`, `lookups.test.js`, `Plan: redact credentials that wrap across log lines`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `createGateway`, `e2e-inventory.js`, `spike hello-call.test.js`, `e2e-remove.js`, `ref_node_fs`, `cfactory.js`, `resolveListen`, `Plan: Refuse a spoken request that carries a wrapped credential`, `bot run()`, `mapCard`, `redact.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `cfactory.test.js`, `scope.test.js`, `server.js`, `allowlist.js`, `loadScope`?**
+  _High betweenness centrality (0.036) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0896551724137931 - nodes in this community are weakly interconnected._
-- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `rfactory-meetings.test.js`, `rfactory-standup.js`, `ref_node_http`, `cardMeeting`, `cfactory-write.js`, `redact.js`, `gemini.test.js`, `cli.test.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `logSafeWindow`, `claude-cli.test.js`, `lookups.test.js`, `Plan: redact credentials that wrap across log lines`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `createGateway`, `e2e-inventory.js`, `spike hello-call.test.js`, `e2e-remove.js`, `ref_node_fs`, `cfactory.js`, `resolveListen`, `Plan: Refuse a spoken request that carries a wrapped credential`, `bot run()`, `mapCard`, `redact.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `cfactory.test.js`, `scope.test.js`, `server.js`, `allowlist.js`, `loadScope`?**
-  _High betweenness centrality (0.041) - this node is a cross-community bridge._
+- **Why does `RFB` connect `RFB` to `._updateClip`, `rfb.js`, `Display`, `Debug`, `RSAAESAuthenticationState`, `Cursor`, `._handleMouse`, `browser.js`?**
+  _High betweenness centrality (0.023) - this node is a cross-community bridge._
 - **Should `runner.js` be split into smaller, more focused modules?**
   _Cohesion score 0.12681159420289856 - nodes in this community are weakly interconnected._
