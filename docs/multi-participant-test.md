@@ -179,7 +179,7 @@ The commands start with "please". Meet's captions can lose the first word of a f
 
 **What the script does in the call.** It acts as the approver on the call page's routes:
 
-- It approves the board share, waits for it to run, then stops it.
+- It approves each board share (the board and the issue list), waits for it to run, then stops it.
 - It rejects the card proposal, so nothing is created.
 - After the call it discards the notes, as the standup does.
 
