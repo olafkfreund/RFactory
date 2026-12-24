@@ -263,7 +263,8 @@ esac
 // Standup forks these local fakes through the same entry points as a live run.
 function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok: true, generation: 7 }, statusGeneration = 7,
   busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false,
-  actionsOff = false, decisionFail = '', leaveExtra = [], seedWavs = [], runs = 1 } = {}) {
+  actionsOff = false, decisionFail = '', leaveExtra = [], seedWavs = [], runs = 1,
+  screen = 'Factory (AI) · CFactory board · read-only · as of 12:00', noOcr = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
@@ -275,6 +276,11 @@ function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok
   const target = path.join(verify, 'standup.sh');
   if (fs.existsSync(script)) fs.copyFileSync(script, target);
   exe('chrome', '#!/bin/sh\n');
+  // #187: the fake screenshots are text, so the fake OCR tools only pass it on
+  exe('magick', '#!/bin/sh\ncat "$1"\n');
+  exe('tesseract', '#!/bin/sh\ncat\n');
+  // the real tools share a PATH directory with bash, so hide one from `command -v` instead
+  if (noOcr) exe('no-ocr.sh', 'command() { [[ $1 == -v && $2 == tesseract ]] && return 1; builtin command "$@"; }\n');
   const log = path.join(dir, 'calls');
   exe('curl', `#!${process.execPath}
 const fs = require('node:fs');
@@ -357,6 +363,7 @@ if (script.endsWith('/callevents.js')) {
   const guest = path.basename(work);
   record('guest ' + guest + ' ' + process.pid + ' ' + work);
   if (${JSON.stringify(missing)}.includes(guest)) process.exit(1);
+  fs.writeFileSync(path.join(work, 'view.png'), ${JSON.stringify(screen)});
   console.log('in-call');
   const { turns } = require(path.join(path.dirname(script), 'standup.js'));
   const spoken = turns(10, 'platform', [guest], process.env.VERIFY_SCENARIO || 'standup');
@@ -417,7 +424,8 @@ esac
         CHROME_PATH: path.join(dir, 'chrome'), TMPDIR: dir, VERIFY_TTS_IMAGE: 'dummy-image',
         VERIFY_WAV_DIR: cacheAudio ? wavDir : '', VERIFY_AUDIO_ONLY: '', VERIFY_KEEP: '', VERIFY_LISTEN: 'platform', VERIFY_SETTLE: '0',
         VERIFY_GUEST_STAGGER: '0', VERIFY_ANSWER_WAIT: '1', VERIFY_TURN_WAIT: '2',
-        VERIFY_JOIN_WAIT: '4', VERIFY_STOP_WAIT: '4', ...env }, encoding: 'utf8', timeout: 25000,
+        VERIFY_JOIN_WAIT: '4', VERIFY_STOP_WAIT: '4', ...(noOcr ? { BASH_ENV: path.join(dir, 'no-ocr.sh') } : {}), ...env },
+      encoding: 'utf8', timeout: 25000,
     }) : spawnSync(target, args);
     const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
     const wavs = fs.existsSync(wavDir) ? fs.readdirSync(wavDir, { recursive: true }).filter(file => file.endsWith('.wav')).sort() : [];
@@ -1351,8 +1359,36 @@ test('loopback web and both E2E streams bypass proxies and ignore redirect and v
 // #57 demo scenario
 const demoEnv = { VERIFY_SCENARIO: 'demo' };
 const decisionsOf = result => result.log.filter(line => /^POST \/api\/(shares|actions)\//.test(line));
+// #187: VERIFY_KEEP gets the share.png of each guest that was read
+function keptShares(options) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-keep-'));
+  const keep = path.join(temp, 'keep');
+  try {
+    const result = standup({ ...options, env: { ...demoEnv, ...options?.env, VERIFY_KEEP: keep } });
+    const shares = fs.existsSync(keep) ? fs.readdirSync(keep).filter(file => file.endsWith('-share.png')) : [];
+    return { ...result, shares };
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+const stopCall = 'POST /api/shares/stop?project=dummy-project {"id":"share-1"}';
+
+test('standup demo fails share-visible when no screenshot shows the board', () => {
+  const result = keptShares({ screen: 'You are presenting', env: { VERIFY_SHARE_WAIT: '0' } });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^FAIL standup-share-visible: no guest screenshot showed the board$/m);
+  assert.ok(result.shares.includes('p1-share.png'));
+  assert.ok(decisionsOf(result).includes(stopCall));
+});
+
+test('standup demo without tesseract reports share-visible NOT CHECKED', () => {
+  const result = standup({ env: demoEnv, noOcr: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^NOT CHECKED standup-share-visible: tesseract and magick are needed/m);
+  assert.ok(decisionsOf(result).includes(stopCall));
+});
+
 test('standup demo approves and stops the share and rejects the card by default', () => {
-  const result = standup({ env: demoEnv });
+  const result = keptShares();
+  assert.deepEqual(result.shares, ['p1-share.png']);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(decisionsOf(result), [
     `POST /api/shares/share-1/approve?project=dummy-project {"hash":"${'a'.repeat(64)}"}`,
@@ -1363,7 +1399,7 @@ test('standup demo approves and stops the share and rejects the card by default'
   assert.ok(result.log.includes('GET /api/actions?project=dummy-project '));
   for (const line of ['PASS standup-share-started', 'PASS standup-share-stopped', 'PASS standup-issues-proposed',
     'PASS standup-issues-started', 'PASS standup-issues-stopped', 'PASS standup-card-decided', 'PASS standup-decision',
-    'PASS standup-unexpected', 'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) {
+    'PASS standup-share-visible', 'PASS standup-unexpected', 'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) {
     assert.match(result.stdout, new RegExp(`^${line.replace(/[.;=]/g, '\\$&')}$`, 'm'));
   }
   assert.ok(result.log.includes(standupDiscard));
@@ -1391,6 +1427,10 @@ test('standup refuses an unknown scenario and keeps the default scenario free of
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr + bad.stdout, /invalid VERIFY_SCENARIO/);
   assert.equal(bad.log.length, 0);
+  const repo = standup({ env: { VERIFY_STANDUP_CARD_REPO: 'web\tapp' } });
+  assert.notEqual(repo.status, 0);
+  assert.match(repo.stderr + repo.stdout, /invalid VERIFY_STANDUP_CARD_REPO/);
+  assert.equal(repo.log.length, 0);
   const plain = standup();
   assert.ok(!plain.log.some(line => /\/api\/(actions|shares)/.test(line)), plain.log.join('\n'));
 });

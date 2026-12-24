@@ -928,3 +928,38 @@ test('#190 harness command turns classify as said, with "please" lost and with t
   // why the lead-in is "please" and not "could you": a lost "could" leaves a question
   assert.deepEqual(captionsHeard('Hey Factory, you share the board?'), [['question', 'you share the board?']]);
 });
+
+// Two caption texts of one block, each left quiet long enough to dispatch.
+function quietThen(first, second) {
+  const clock = fakeClock();
+  const out = [];
+  const { heard } = createHearing({ clock, captionsMode: true, recoverCaptionMoves: true,
+    onAddressed: ({ kind, text }) => out.push([kind, text]) });
+  for (const text of [first, second]) {
+    heard({ id: 'a', speaker: 'Dev', text: `Hey Factory, ${text}` });
+    clock.tick(1500);
+  }
+  return out;
+}
+
+test('#192 a quiet partial caption does not block the completed request', () => {
+  for (const [first, second, expected] of [
+    ['share', 'share the board.', [['question', 'share'], ['share', 'share the board.']]],
+    ['share the', 'share the board.', [['question', 'share the'], ['share', 'share the board.']]],
+    ['can you', 'can you share the board.', [['question', 'can you'], ['share', 'can you share the board.']]],
+    ['create', 'create a card for the timeout', [['action', 'create'], ['action', 'create a card for the timeout']]],
+    ['put', 'put the board up', [['action', 'put'], ['share', 'put the board up']]],
+    ['move', 'move card FCT-1 to ready', [['action', 'move'], ['action', 'move card FCT-1 to ready']]],
+  ]) assert.deepEqual(quietThen(first, second), expected, first);
+});
+
+test('#192 a completed request is still not replayed', () => {
+  for (const [first, second] of [
+    ['share the board', 'share the board please'],
+    ['leave', 'leave please'],
+    ['standup', 'standup please'],
+    ['share the board.', 'share'],
+    ['what is blocked?', 'what is blocked? We can cover it in standup.'],
+    ["show me what's blocked?", "show me what's blocked? Maybe check the board."],
+  ]) assert.equal(quietThen(first, second).length, 1, first);
+});

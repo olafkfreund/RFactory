@@ -127,10 +127,14 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
           // A fragment can grow into a watch or stop. Each complete request dispatches once per slot.
+          // #192: a quiet partial is not the request, so a longer text may still follow it.
+          const open = !/[.!?…]/.test(addressed);
+          const word = open && (kind === 'question' || kind === 'action') && !/\s/.test(addressed);
+          const cut = open && kind === 'question';
           const canDispatch = watch
             ? !slot.watched && block.origin === origin
             : kind === 'stop' ? !slot.stopped
-              : key ? slot.cardKey !== key : !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+              : key ? slot.cardKey !== key : !slot.history.some((seen) => seen.n.startsWith(n) || n.startsWith(seen.n) && !(seen.word || seen.cut && kind !== 'question'));
           // A final edit to the leave that closed watch intake must not interrupt its farewell.
           const replayedLeave = kind === 'leave' && slot.leaveOrigin && slot.leaveOrigin !== origin;
           if (!correctionsOnly && accepted && n && canDispatchMove && canDispatch && !replayedLeave) {
@@ -140,8 +144,8 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             if (key) {
               slot.cardKey = key;
               slot.identity ??= {};
-            } else slot.history.push(n);
-            if (move) slot.moved = true;
+            } else slot.history.push({ n, word, cut });
+            if (move && !word) slot.moved = true;
             const ask = ASK_PROVIDER.exec(addressed);
             const second = SECOND_OPINION.exec(addressed);
             const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : /^open/i.test(ask[1]) ? 'openai' : 'google', text: ask[2] }

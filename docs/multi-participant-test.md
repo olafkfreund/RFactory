@@ -135,7 +135,8 @@ Report once per mode (`platform`, `audio`), or write `not run`.
 | `VERIFY_WAV_DIR` | Keeps the audio, in a subdirectory named after the script (its lines, voices and speeds). The same script reuses it, so a second run needs no container. A changed script makes new audio ([#190](https://github.com/olafkfreund/RFactory/issues/190)). |
 | `VERIFY_AUDIO_ONLY=1` | Makes and checks the audio, then exits without contacting the server. |
 | `VERIFY_LISTEN` | `platform` (Meet captions, the default) or `audio` (own transcription). One mode per run. |
-| `VERIFY_KEEP` | A directory that does not exist yet. The events, the run log and the guests' logs are copied there. |
+| `VERIFY_KEEP` | A directory that does not exist yet. The events, the run log, the guests' logs and, from a demo run, the `share.png` screenshots that were read are copied there. |
+| `VERIFY_SHARE_WAIT` | Demo only: seconds to wait for a guest's screenshot to show the shared board before the share is stopped (default 30). Keep it well below `VERIFY_TURN_WAIT` (95), or `share-stopped` fails. |
 
 **The run.**
 
@@ -171,7 +172,7 @@ The report has no question or answer text. The kept events do: they hold board t
 | `share` | Ben | "Hey Factory, please share the board." |
 | `issues` | Chloe | "Hey Factory, please show us the issue list." |
 | `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
-| `card` | Elin | "Hey Factory, please create a card for the login timeout." |
+| `card` | Elin | "Hey Factory, please create a card for the login timeout in `<repo>`." |
 | `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
 | `leave` | Ana | "Hey Factory, goodbye." |
 
@@ -194,18 +195,20 @@ If the run stops early, ending the call stops the share and expires the pending 
 
 **Before the run.**
 
-- Use a test project with one repository. In a project with several repositories, the bot asks which repository the card is for, and no proposal is made.
+- Set `VERIFY_STANDUP_CARD_REPO` to a repository of the test project: the last segment of its path, or its spoken form. Set it for the `VERIFY_AUDIO_ONLY=1` run too. Without it, the project must have one repository. A refused request appears in the events as `action refused (400): Which repository: …`.
 - The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses its own cache under `$VERIFY_WAV_DIR/demo`. Make it once first:
 
 ```sh
-VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6
-VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
+VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6
+VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
 ```
 
 **The report.** It uses the same words as the standup report. The demo adds these lines:
 
 - `share-heard`, `share-speaker`, `share-proposed`, `share-started`, `share-stopped`: the board share from proposal to stop.
   - A share that cannot run is `NOT CHECKED` with the server's reason: sharing turned off, no shared view, or another viewer still open.
+- `share-visible`: before the share is stopped, the script reads each guest's screenshot of the call with `magick` and `tesseract` and looks for the board's banner (`CFactory board · read-only`).
+  - `PASS`: one guest's screenshot shows the banner. `FAIL`: none does within `VERIFY_SHARE_WAIT`. `NOT CHECKED`: `tesseract` or `magick` is not installed. `SKIP`: the share never ran.
 - `issues-heard`, `issues-speaker`, `issues-proposed`, `issues-started`, `issues-stopped`: the issue-list request, a second share of the same board.
 - `decision-heard`, `decision-speaker`, `decision`: a new note of kind `decision`.
 - `card-heard`, `card-speaker`, `card-proposed`, `card-decided`: the `create_card` proposal and the script's decision.
@@ -214,7 +217,6 @@ VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
 
 **Known gaps.** These are reported as `NOT CHECKED`:
 
-- `share-visible`: the guests cannot see the shared screen, so nobody checks what the call shows.
 - `card-cleanup`: RFactory has no card delete.
 
 The demo does not ask the bot to plan or run the new card. That would start paid work in CFactory.
