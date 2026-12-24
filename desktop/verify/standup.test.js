@@ -533,7 +533,7 @@ const shareFlow = [share('share-updated', 'proposed'), share('share-pending', 'p
 const cardFlow = (state = 'rejected', extra = {}) => [act('action-pending', 'pending', { hash: actionHash }), act('action-updated', state, extra)];
 const decision = (turn, kind, id, verb, ok = true) => ({ rec: 'decision', turn, kind, id, verb, ok });
 
-function demo({ mode = 'platform', changes = {}, createCard = false, features = {}, decisions, tail = [], missing = [] } = {}) {
+function demo({ mode = 'platform', changes = {}, createCard = false, features = {}, decisions, tail = [], missing = [], view = true } = {}) {
   const options = { scenario: 'demo', createCard, features };
   const script = lib.turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id), 'demo');
   const events = [];
@@ -558,6 +558,7 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
     events.push(...window);
     log.push({ rec: 'turn', id: turn.id, cursor, asked_at, end_cursor: events.length, ended_at });
     if (turn.id === 'share' && !decisions) log.push(decision('share', 'shares', shareId, 'approve'), decision('share', 'shares', shareId, 'stop'));
+    if (turn.id === 'share' && view !== 'none') log.push({ rec: 'share-view', seen: view });
     if (turn.id === 'card' && !decisions) log.push(decision('card', 'actions', actionId, createCard ? 'approve' : 'reject'));
     state[turn.id] = lib.turnState(turn, window, { mode, askedAt: asked_at, now: ended_at, notesBefore, seenBefore, ...options });
   }
@@ -567,6 +568,12 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
     { rec: 'discard', set: 'set', ok: true });
   return { report: lib.judge(events, log, mode, options).join('\n'), state, events, log };
 }
+
+test('demo share-visible judges the share-view record', () => {
+  for (const [view, line] of [[false, 'FAIL standup-share-visible: no guest screenshot showed the board'],
+    [null, "NOT CHECKED standup-share-visible: tesseract and magick are needed to read the guests' screenshots"],
+    ['none', 'SKIP standup-share-visible']]) includes(demo({ view }).report, line);
+});
 
 for (const mode of ['platform', 'audio']) {
   test(`demo turn list and real hearing kinds in ${mode}`, () => {
@@ -599,7 +606,7 @@ for (const mode of ['platform', 'audio']) {
     for (const line of ['PASS standup-share-heard', 'PASS standup-share-proposed', 'PASS standup-share-started',
       'PASS standup-share-stopped', 'PASS standup-issues-answered', 'PASS standup-decision', 'PASS standup-card-proposed',
       'PASS standup-card-decided', 'PASS standup-note', 'PASS standup-leave', 'PASS standup-unexpected',
-      'NOT CHECKED standup-share-visible: the guests cannot see the shared screen',
+      'PASS standup-share-visible',
       'NOT CHECKED standup-share-issue-list: no issue-list share view; the request is answered as a question',
       'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) includes(report, line);
     includes(report, mode === 'audio' ? 'NOT CHECKED standup-share-speaker: audio has no speaker attribution' : 'PASS standup-share-speaker');
@@ -713,7 +720,9 @@ test('demo CLI: scenario switch and decide', t => {
   const run = (env, ...args) => spawnSync(process.execPath, [require.resolve('./standup.js'), ...args], {
     encoding: 'utf8', env: { ...process.env, VERIFY_PROJECT_ID: 'disposable', ...env } });
   assert.equal(run({ VERIFY_SCENARIO: 'bogus' }, 'manifest', '6', 'platform').status, 2);
-  assert.match(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, please create a card for the login timeout\.$/m);
+  assert.match(run({ VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CARD_REPO: '' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, please create a card for the login timeout\.$/m);
+  assert.match(run({ VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CARD_REPO: 'web app' }, 'manifest', '6', 'platform').stdout,
+    /^card\t[^\t]+\t[\d.]+\tHey Factory, please create a card for the login timeout in web app\.$/m);
   assert.doesNotMatch(run({}, 'manifest', '6', 'platform').stdout, /^card\t/m);
   const events = path.join(dir, 'events.jsonl'), log = path.join(dir, 'run.jsonl');
   fs.writeFileSync(events, [{ type: 'question', kind: 'action' }, ...cardFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');

@@ -510,7 +510,7 @@ test('project create asks for a repository, then hashes and writes the named tar
     return { action: 'create_card', args: { title: 'New', ...(selected ? { repository_id: selected } : {}) } };
   }, rebind: async () => binding });
   await f.manager.recover(); await f.manager.startCall(1, { binding, view: projectView(f) });
-  assert.equal((await f.manager.request('create New', 'Caller')).text, 'Which repository: first or second?');
+  assert.equal((await f.manager.request('create New', 'Caller')).text, 'Which repository: first or second? Say the request again with its name.');
   assert.deepEqual(f.manager.list().pending, []);
   selected = 2;
   const action = (await f.manager.request('create New in second', 'Caller')).action;
@@ -1219,7 +1219,7 @@ test('request forwards captionsMode and multi-repository create_card without rep
   for (const utterance of ['create New in unknown repo', 'create New in first or second']) {
     const response = await f.manager.request(utterance, 'Caller', { captionsMode: true });
     assert.equal(response.status, 400);
-    assert.equal(response.text, 'Which repository: first or second?');
+    assert.equal(response.text, 'Which repository: first or second? Say the request again with its name.');
     assert.deepEqual(f.manager.list().pending, []);
   }
   await f.manager.request('create New', 'Caller');

@@ -29,7 +29,7 @@ test('all eight actions accept their specified arguments', () => {
 test('project create selects an allowed repository, asks when ambiguous, and never rewrites a foreign id', () => {
   const repositories = [{ id: 1, path: 'owner/first' }, { id: 2, path: 'owner/second' }];
   const check = (args, selected = repositories) => validate(proposal('create_card', args), { ...context, repositories: selected });
-  assert.equal(check({ title: 'New' }).reason, 'Which repository: first or second?');
+  assert.equal(check({ title: 'New' }).reason, 'Which repository: first or second? Say the request again with its name.');
   assert.deepEqual(check({ title: 'New', repository_id: 2 }).payload.args, { title: 'New', repository_id: 2 });
   assert.equal(check({ title: 'New', repository_id: 3 }).ok, false);
   assert.equal(check({ title: 'New', repository_id: 2 }, repositories.slice(0, 1)).ok, false);
