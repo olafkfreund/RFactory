@@ -916,7 +916,7 @@ function quietThen(first, second) {
   const { heard } = createHearing({ clock, captionsMode: true, recoverCaptionMoves: true,
     onAddressed: ({ kind, text }) => out.push([kind, text]) });
   for (const text of [first, second]) {
-    heard({ slot: 1, speaker: 'Dev', text: `Hey Factory, ${text}` });
+    heard({ id: 'a', speaker: 'Dev', text: `Hey Factory, ${text}` });
     clock.tick(1500);
   }
   return out;

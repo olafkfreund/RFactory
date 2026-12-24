@@ -165,3 +165,5 @@ None yet.
 - agy-plan r1 F1 blocker a punctuated question followed by standup/board talk replays as a command => fixed (plan revised)
 - agy-plan r1 F2 hearing.js line numbers off by one => rejected: `grep -n` gives `const canDispatch` 129, `slot.history.some` 132, `slot.history.push` 142, `slot.moved = true` 143, as the plan says
 - agy-plan r1 F3 `can you` row missing from the first test => fixed (plan revised)
+- agy-diff r1: 1 findings
+- agy-diff r1 F1 quietThen passes slot instead of id, so both captions share one block only by accident => fixed (the test passes id: 'a')
