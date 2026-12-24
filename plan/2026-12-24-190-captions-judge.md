@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 190
 tiers:
   1: "standard — a new branch in the heard check of `evaluate()` (desktop/verify/standup.js:225-231) that makes captions note turns less strict; pinned by positive and negative regression tests in desktop/verify/standup.test.js"
