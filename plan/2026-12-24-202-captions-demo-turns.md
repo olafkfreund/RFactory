@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 202
 tiers:
   1: "light — one judge branch in desktop/verify/standup.js plus test edits, existing node --test check"
