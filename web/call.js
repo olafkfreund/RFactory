@@ -606,22 +606,24 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
   }
 
   async function requestAction(c, item, generation) {
-    let text;
+    let text, result;
     try {
       if (item.kind === 'stop') {
-        if (!actions) text = "Stopping work isn't available here.";
-        else {
+        if (!actions) {
+          result = { status: 403, text: "Stopping work isn't available here." };
+          text = result.text;
+        } else {
           const callGeneration = callCount;
           const snap = await c.view.snapshot();
           if (call !== c || c.generation !== generation || c.stopping) return;
-          const result = await actions.submit({ action: 'stop_stage', args: item.target }, item.speaker, {
+          result = await actions.submit({ action: 'stop_stage', args: item.target }, item.speaker, {
             generation: callGeneration, snapshotKeys: new Set(snap.items.map(item => item.id)),
             defaultRepositoryOnly: false, stageStop: true,
           });
           text = result.text;
         }
       } else {
-        const result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
+        result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
           : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
         if (result.question) return answer(c, { ...item, kind: 'question' }, generation);
         text = result.text;
@@ -632,6 +634,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       text = "Sorry, I can't do that right now.";
     }
     if (c.generation !== generation || c.stopping) return;
+    if (!item.desktop && result?.status >= 400) logFor(c, `action refused (${result.status}): ${text}`);
     await queueSpeech(c, text, generation);
   }
 

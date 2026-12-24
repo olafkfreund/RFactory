@@ -6,6 +6,7 @@
 # Set VERIFY_AUDIO_ONLY=1 to prepare and check the WAVs without contacting the call server.
 # VERIFY_SCENARIO=demo runs the share, notes and card scenario; VERIFY_STANDUP_CREATE_CARD=1 approves its card only when
 # VERIFY_STANDUP_DISPOSABLE_PROJECT equals VERIFY_PROJECT_ID (docs/multi-participant-test.md, "Demo scenario").
+# VERIFY_STANDUP_CARD_REPO names the repository in the demo card line; needed when the project has several.
 set -euo pipefail
 umask 077
 # shellcheck source=desktop/verify/lib.sh disable=SC1091
@@ -29,6 +30,8 @@ n=${1:-6} mode=${VERIFY_LISTEN:-platform}
 scenario=${VERIFY_SCENARIO:-standup}
 [[ $scenario == standup || $scenario == demo ]] || die 'invalid VERIFY_SCENARIO'
 export VERIFY_SCENARIO=$scenario
+# it goes into a tab-separated manifest line
+[[ ${VERIFY_STANDUP_CARD_REPO:-} =~ ^[A-Za-z0-9._\ -]{0,100}$ ]] || die 'invalid VERIFY_STANDUP_CARD_REPO'
 if [[ ${VERIFY_STANDUP_CREATE_CARD:-} == 1 ]] && [[ $scenario != demo || -z ${VERIFY_PROJECT_ID:-} ||
     ${VERIFY_STANDUP_DISPOSABLE_PROJECT:-} != "$VERIFY_PROJECT_ID" ]]; then
   die 'VERIFY_STANDUP_CREATE_CARD needs VERIFY_SCENARIO=demo and VERIFY_STANDUP_DISPOSABLE_PROJECT=VERIFY_PROJECT_ID'

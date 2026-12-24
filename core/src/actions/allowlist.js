@@ -48,7 +48,7 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories, stage
     if (!repositories && !Number.isInteger(scope?.source?.repository_id)) return refuse();
     if (!bounded(args.title, 1, 200)) return refuse();
     if (repositories?.length > 1 && !Object.hasOwn(args, 'repository_id')) return { ok: false,
-      reason: `Which repository: ${repositories.map((repo) => repo.path.split('/').at(-1)).join(' or ')}?` };
+      reason: `Which repository: ${repositories.map((repo) => repo.path.split('/').at(-1)).join(' or ')}? Say the request again with its name.` };
   } else if (!bounded(args.card_key, 1, 128) ||
       !(snapshotKeys instanceof Set ? snapshotKeys.has(args.card_key) : snapshotKeys?.includes(args.card_key))) return refuse();
   if ((action === 'update_card' && Object.keys(args).length === 1) ||
