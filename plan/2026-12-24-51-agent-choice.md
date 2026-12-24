@@ -296,6 +296,8 @@ Removing the key alone also turns the choice off.
 - Step 4: " It reports <agent>." is left out when CFactory reports the requested agent and also a warning about it; "did not confirm Codex ... It reports codex." would contradict itself.
 - Step 2: `toString`, `constructor` and `__proto__` get "That coding agent is not available for this project."; nothing is echoed.
 
+- Step 5: `checkBeforeSend` also re-checks the lifetime of a proposal that names an agent, because tool discovery now runs before its send (agy-diff r1 F1).
+
 ## Evidence
 
 - 1 red: `cd core && node --test test/scope.test.js` → 65 pass, 1 fail
@@ -307,12 +309,14 @@ Removing the key alone also turns the choice off.
 - 4: `cd core && node --test test/cfactory-write.test.js` → 43 pass, 0 fail
 - 5 red: `cd web && node --test test/actions.test.js test/agents.test.js` → 218 pass, 6 fail
 - 5: `cd web && node --test test/actions.test.js test/agents.test.js` → 224 pass, 0 fail
+- 5 red: `cd web && node --test --test-name-pattern='chosen agent expires' test/actions.test.js` → 0 pass, 1 fail (sent after expiry)
+- 5: `cd web && node --test test/actions.test.js test/agents.test.js` → 225 pass, 0 fail
 - 6: `cd web && node --test test/agents.test.js test/agent-tools.test.js` → 57 pass, 0 fail (the added read-back failed before the filter change)
 - 7: `cd core && node --test test/hearing.test.js test/claude-cli.test.js` → 86 pass, 0 fail
 - 7: `node prompt-check.js` (session scratchpad; real action prompt, cards FCT-12 and FCT-13) → "Build FCT-12 with Codex": code_card agent codex; "use Gemini to build FCT-12": code_card agent antigravity; "run FCT-12 with Claude": run_card agent claude; "add a card titled Codex support": create_card, title "Codex support", no agent
 - 8: `grep -c build_agents docs/operator-guide.md` → 1
 - 9: `cd core && node --test` → 787 tests, 786 pass, 0 fail
-- 9: `cd web && node --test` → 989 tests, 987 pass, 0 fail
+- 9: `cd web && node --test` → 990 tests, 988 pass, 0 fail
 - O1: `cd web && node --test test/actions.test.js` → card names the agent and approval sends it, for run_card and code_card with all three agents; typed/spoken wake and the prompt check under 7
 - O2: `cd core && node --test` and `cd web && node --test` → no list, elevated off, unlisted and unknown agents refused with nothing sent; no agent unchanged
 - O3: `cd core && node --test test/cfactory-write.test.js` → a tool schema without `agent` gives agent-unsupported and no call
@@ -324,3 +328,5 @@ Removing the key alone also turns the choice off.
 - agy-plan r1 F1 [blocker] A failed approval re-check gives 'refused', not 'expired', for code_card and run_card (web/actions.js:741) => fixed (step 5: condition at line 741 and its test)
 - agy-plan r1 F2 The agent_used check runs only when stage.stage is 'code', so it can fail open => fixed (step 4: fails closed except a run_card plan stage; noted as a tightening under Approved decisions)
 - agy-plan r1 F3 Prototype keys could match in an AGENT_NAMES lookup => fixed (step 2: Object.hasOwn lookup and tests; step 4 test)
+- agy-diff r1: 1 findings
+- agy-diff r1 F1 A spoken proposal that names an agent can expire during tool discovery and still be sent => fixed (web/actions.js)

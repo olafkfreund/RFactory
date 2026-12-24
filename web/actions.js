@@ -625,7 +625,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       return reply(403, NEEDS_ELEVATION);
     if (!entry || typeof hash !== 'string' || preview(entry, email).hash !== hash || entry.state !== 'pending') return reply(409, 'This action is no longer pending.');
     const checkBeforeSend = entry.agentLive || entry.requiresElevation ? () => {
-      if (entry.agentLive && !withinLifetime(entry)) return { ok: false, reason: 'action-expired' };
+      if ((entry.agentLive || entry.payload.args.agent) && !withinLifetime(entry)) return { ok: false, reason: 'action-expired' };
       return entry.requiresElevation ? checkElevation(entry.grantCtx, entry.payload.grant_id) : { ok: true };
     } : undefined;
     const approvalGrant = checkBeforeSend?.();

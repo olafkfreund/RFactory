@@ -1331,6 +1331,26 @@ test('a stop expires while tool discovery is pending without sending', async t =
   assertStopSpeech(f, 'This action has expired.');
 });
 
+test('a build with a chosen agent expires while tool discovery is pending without sending', async t => {
+  for (const action of ['run_card', 'code_card']) {
+    const { writer, connected } = deferredWriter(t);
+    const discovery = deferred(), tools = deferred(), calls = [];
+    connected.resolve({
+      listTools() { discovery.resolve(); return tools.promise; },
+      callTool(...args) { calls.push(args); },
+    });
+    const f = await agentFixture(action, { writer });
+    const { action: item } = await f.request();
+    const approval = approve(f, item);
+    await discovery.promise;
+    f.clock.t = Date.parse(item.expires_at);
+    tools.resolve({ tools: [{ name: `cfactory_${action}`, inputSchema: { properties: { agent: { type: 'string' } } } }] });
+    const result = await approval;
+    assert.deepEqual([result.status, f.entries.at(-1).state], [409, 'expired']);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test('a late stop result still belongs to the originating call generation', async () => {
   const sent = deferred(), response = deferred();
   const f = await stopFixture({ writer: { apply() { sent.resolve(); return response.promise; } } });

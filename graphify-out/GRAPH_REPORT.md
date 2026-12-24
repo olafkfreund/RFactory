@@ -1,7 +1,7 @@
 # Graph Report - 51-w13  (2026-12-24)
 
 ## Corpus Check
-- 629 files · ~1,089,060 words
+- 629 files · ~1,089,261 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9577dccf`
+- Built from commit: `33023b18`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -531,14 +531,14 @@
 ## Surprising Connections (you probably didn't know these)
 - `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
   plan/2026-11-17-3-agent-workspace.md → web/actions.js
-- `Steps` --references--> `refuseElevation()`  [INFERRED]
-  plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
 - `Design` --references--> `checkElevation()`  [INFERRED]
   spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
-- `Steps` --references--> `createHearing()`  [INFERRED]
-  plan/2026-12-24-192-partial-caption.md → core/src/call/hearing.js
-- `3. Tests` --references--> `createHearing()`  [INFERRED]
-  spec/2026-11-26-62-bot-name-factory.md → core/src/call/hearing.js
+- `Why` --references--> `publishDenial()`  [INFERRED]
+  plan/2026-12-23-158-reject-durable.md → web/actions.js
+- `Risks` --references--> `publishDenial()`  [INFERRED]
+  spec/2026-12-23-157-call-scoped-results.md → web/actions.js
+- `Steps` --references--> `refuseElevation()`  [INFERRED]
+  plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2438,16 +2438,16 @@ Nodes (3): readRows(), push(), receiveLine()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `Keyboard`, `rfb.js`?**
-  _High betweenness centrality (0.072) - this node is a cross-community bridge._
+  _High betweenness centrality (0.085) - this node is a cross-community bridge._
 - **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _38 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `redact.js` to `test/call.test.js`, `cfactory-write.js`, `Steps`, `ref_node_http`, `run.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `Steps`, `cfactory.js`, `claude-cli.test.js`, `brain.test.js`, `lookups.test.js`, `rfactory-standup.js`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `e2e-inventory.js`, `ref_node_fs`, `e2e-remove.js`, `Plan: say why a spoken card request made no proposal (#196)`, `Plan: Refuse a spoken request that carries a wrapped credential`, `gemini.test.js`, `bot run()`, `compareAfter`, `test/standup.test.js`, `gateway.test.js`, `cfactory.test.js`, `items.test.js`, `cardMeeting`, `Plan: redact credentials that wrap across log lines`, `allowlist.js`, `loadScope`?**
-  _High betweenness centrality (0.039) - this node is a cross-community bridge._
+  _High betweenness centrality (0.043) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.08712121212121213 - nodes in this community are weakly interconnected._
-- **Why does `portraits` connect `portraits` to `anchors`, `web/call.js`, `anchors`, `anchors`, `anchors`, `anchors`, `anchors`, `anchors`, `anchors`, `anchors`, `ref_node_fs`, `run.js`, `anchors`, `anchors`, `anchors`, `loadScope`, `eyes`, `mesh`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+- **Why does `checkFacts()` connect `checkFacts` to `claude-cli.test.js`, `test/standup.test.js`, `brain.test.js`, `join`, `rfactory-standup.js`, `mapCard`, `Design`, `createCallManager`, `Plan: the bot hears the call itself (its own speech-to-text)`, `speech.test.js`, `Plan: Phase 1a, a text standup in the web UI`, `Plan: Review and standup from the board (#28, slice 1)`, `server.js`, `review.js`?**
+  _High betweenness centrality (0.033) - this node is a cross-community bridge._
 - **Should `web/call.js` be split into smaller, more focused modules?**
   _Cohesion score 0.05641025641025641 - nodes in this community are weakly interconnected._

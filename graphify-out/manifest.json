@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1798126542.0877922,
-    "seen": 1798126648.496076,
-    "ast_hash": "368be77bda53d58b3e72a54601c177a3",
+    "mtime": 1798126898.65036,
+    "seen": 1798126958.1229184,
+    "ast_hash": "8f993f45f052e57fb738a41065dec273",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -870,9 +870,9 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1798126549.7139761,
-    "seen": 1798126648.4962833,
-    "ast_hash": "b5cc81c8f29c4cacf0776ec73c981318",
+    "mtime": 1798126898.0940964,
+    "seen": 1798126958.1231413,
+    "ast_hash": "63a5ae5e931f4805a48a81bcb2018839",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
@@ -4716,9 +4716,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-24-51-agent-choice.md": {
-    "mtime": 1798126726.72131,
-    "seen": 1798126734.1158588,
-    "ast_hash": "4a4d94c5e1cb63c84c1ef1fa8c48228c",
+    "mtime": 1798126951.996337,
+    "seen": 1798126958.1240714,
+    "ast_hash": "0f4cee9deae544bb345b2eb3ad167811",
     "semantic_hash": ""
   },
   "spec/2026-12-24-51-agent-choice.md": {
