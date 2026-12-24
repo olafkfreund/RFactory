@@ -171,7 +171,7 @@ The report has no question or answer text. The kept events do: they hold board t
 | `share` | Ben | "Hey Factory, please share the board." |
 | `issues` | Chloe | "Hey Factory, show us the issue list." |
 | `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
-| `card` | Elin | "Hey Factory, please create a card for the login timeout." |
+| `card` | Elin | "Hey Factory, please create a card for the login timeout in `<repo>`." |
 | `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
 | `leave` | Ana | "Hey Factory, goodbye." |
 
@@ -194,12 +194,12 @@ If the run stops early, ending the call stops the share and expires the pending 
 
 **Before the run.**
 
-- Use a test project with one repository. In a project with several repositories, the bot asks which repository the card is for, and no proposal is made.
+- Set `VERIFY_STANDUP_CARD_REPO` to a repository of the test project: the last segment of its path, or its spoken form. Set it for the `VERIFY_AUDIO_ONLY=1` run too. Without it, the project must have one repository. A refused request appears in the events as `action refused (400): Which repository: …`.
 - The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses its own cache under `$VERIFY_WAV_DIR/demo`. Make it once first:
 
 ```sh
-VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6
-VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
+VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_AUDIO_ONLY=1 VERIFY_SCENARIO=demo desktop/verify/standup.sh 6
+VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
 ```
 
 **The report.** It uses the same words as the standup report. The demo adds these lines:

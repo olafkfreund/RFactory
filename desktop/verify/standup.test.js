@@ -713,7 +713,9 @@ test('demo CLI: scenario switch and decide', t => {
   const run = (env, ...args) => spawnSync(process.execPath, [require.resolve('./standup.js'), ...args], {
     encoding: 'utf8', env: { ...process.env, VERIFY_PROJECT_ID: 'disposable', ...env } });
   assert.equal(run({ VERIFY_SCENARIO: 'bogus' }, 'manifest', '6', 'platform').status, 2);
-  assert.match(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, please create a card for the login timeout\.$/m);
+  assert.match(run({ VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CARD_REPO: '' }, 'manifest', '6', 'platform').stdout, /^card\ten_US-joe-medium\t[\d.]+\tHey Factory, please create a card for the login timeout\.$/m);
+  assert.match(run({ VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CARD_REPO: 'web app' }, 'manifest', '6', 'platform').stdout,
+    /^card\t[^\t]+\t[\d.]+\tHey Factory, please create a card for the login timeout in web app\.$/m);
   assert.doesNotMatch(run({}, 'manifest', '6', 'platform').stdout, /^card\t/m);
   const events = path.join(dir, 'events.jsonl'), log = path.join(dir, 'run.jsonl');
   fs.writeFileSync(events, [{ type: 'question', kind: 'action' }, ...cardFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');

@@ -1386,6 +1386,10 @@ test('standup refuses an unknown scenario and keeps the default scenario free of
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr + bad.stdout, /invalid VERIFY_SCENARIO/);
   assert.equal(bad.log.length, 0);
+  const repo = standup({ env: { VERIFY_STANDUP_CARD_REPO: 'web\tapp' } });
+  assert.notEqual(repo.status, 0);
+  assert.match(repo.stderr + repo.stdout, /invalid VERIFY_STANDUP_CARD_REPO/);
+  assert.equal(repo.log.length, 0);
   const plain = standup();
   assert.ok(!plain.log.some(line => /\/api\/(actions|shares)/.test(line)), plain.log.join('\n'));
 });

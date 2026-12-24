@@ -53,9 +53,13 @@ function turns(n, mode, joined, scenario = 'standup') {
   if (!present.length) return [];
   if (scenario === 'demo') {
     const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines];
-    return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => ({
-      id, guest: guests.find(guest => guest.id === guestId), kind, wav: id, text: kind === 'update' ? phrase : wake + phrase,
-      ...(note ? { note } : {}) }));
+    // a project with several repositories refuses a card request that names none
+    const repo = process.env.VERIFY_STANDUP_CARD_REPO;
+    return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => {
+      if (id === 'card' && repo) phrase = phrase.replace(/\.$/, () => ` in ${repo}.`);
+      return { id, guest: guests.find(guest => guest.id === guestId), kind, wav: id,
+        text: kind === 'update' ? phrase : wake + phrase, ...(note ? { note } : {}) };
+    });
   }
   const script = [];
   function add(guest, id, kind, phrase) {
