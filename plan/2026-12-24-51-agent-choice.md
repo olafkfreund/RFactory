@@ -59,6 +59,10 @@ reviewers:
   Both are documented, not handled.
 - A request that names no agent behaves exactly as today.
 
+One tightening of the approved spec (plan review): the unused-agent check fails
+closed. The spec compares `agent_used` only when the reply's stage is `code`;
+this plan compares it on every dispatched reply except a `run_card` plan stage.
+
 ## Done when
 
 | Outcome | Proven by | When |
@@ -109,7 +113,11 @@ failure as `- <n> red:` in Evidence, then change the code.
      three known values, else "That coding agent is not available for this
      project." (never echo an unknown value).
    The returned `payload.args` keeps `agent`. Define the one map of value to
-   display name here and export it (`AGENT_NAMES`). Tests in
+   display name here and export it (`AGENT_NAMES`). Every lookup of a value in
+   it, here and in steps 3 and 4, is `typeof value === 'string' &&
+   Object.hasOwn(AGENT_NAMES, value)`, so `toString`, `constructor` and
+   `__proto__` count as unknown. Test each of the three here: the generic
+   refusal, with nothing echoed. Tests in
    `core/test/actions.test.js`: each refusal, each allowed value on both actions,
    no `projectId`, and a proposal without `agent` unchanged.
    → verify by `cd core && node --test test/actions.test.js`
@@ -140,21 +148,28 @@ failure as `- <n> red:` in Evidence, then change the code.
      binding and grant checks (lines 190-195) stay last, just before the send.
    - In the `STAGES` branch of `classify` (lines 245-253): with `args.agent` set
      and `stage.ok` true, return `agentUnused: true` when any of:
-     `stage.stage === 'code' && stage.agent_used !== args.agent` (a missing
-     `agent_used` included); `stage.dispatched` false; `stage.warnings` has a
+     `stage.dispatched && !(action === 'run_card' && stage.stage === 'plan') &&
+     stage.agent_used !== args.agent` (a missing `agent_used`, and a missing or
+     unexpected `stage.stage`, included); `stage.dispatched` false; `stage.warnings` has a
      string starting `agent ${args.agent} `. The outcome is unchanged. The detail
-     is, when dispatched, "A build started, but CFactory did not confirm Codex.
-     Check the board.", adding " It reports claude." only when `agent_used` is
-     one of the three known values; when not dispatched, "Nothing new was
+     is, when dispatched and `stage.stage === 'code'`, "A build started, but
+     CFactory did not confirm Codex. Check the board."; for any other dispatched
+     stage, "CFactory did not confirm Codex. Check the board." Add " It reports
+     claude." only when `agent_used` is one of the three known values
+     (`Object.hasOwn`, as in step 2). When not dispatched, "Nothing new was
      started, so Codex was not used."
-   - A dispatched plan stage with none of these is not flagged.
+   - A `run_card` plan stage that is dispatched, with no such warning, is not
+     flagged.
    - 422 `agent_unavailable` and `invalid_agent` already come back `failed` with
      the upstream reason: tests only.
    Tests in `core/test/cfactory-write.test.js` (`setup` at line 85 takes
    `listTools`): schema without `agent` gives `agent-unsupported` and no
    `callTool`; `agent` is sent; matching `agent_used` not flagged; different and
-   missing flagged; not dispatched flagged; "ignored" warning flagged; plan stage
-   not flagged; 422 reason and `invalid_agent` give `failed` with the text.
+   missing flagged; a dispatched `code_card` reply with no or an unknown
+   `stage.stage` flagged; a `run_card` reply that dispatches `test` with no
+   warning flagged; `agent_used` of `constructor`, `toString` or `__proto__`
+   flagged and not echoed; not dispatched flagged; "ignored" warning flagged;
+   `run_card` plan stage not flagged; 422 reason and `invalid_agent` give `failed` with the text.
    → verify by `cd core && node --test test/cfactory-write.test.js`
    Deps: 2
    Traps: CFactory's reply text is untrusted: only known agent values go into the
@@ -169,6 +184,11 @@ failure as `- <n> red:` in Evidence, then change the code.
      no `code`, or `before?.stage_runs?.code?.status === 'dispatched'`.
    - Approval re-check (`validate` at line 738): pass
      `projectId: entry.binding?.projectId ?? entry.project_id`.
+   - Line 741 sets a failed re-check to `expired` only for a description and
+     `refused` otherwise. Make the condition
+     `entry.payload.args.description || entry.payload.args.agent ? 'expired' :
+     'refused'`, so a card with an agent that no longer passes the re-check
+     expires.
    - Spoken sentence (lines 828-838): when `result?.agentUnused`, the sentence is
      `detail`, replacing "starts ..." and "already finished".
    - `submitAgent` (lines 356-376) needs no change: it goes through `submit`.
@@ -177,7 +197,9 @@ failure as `- <n> red:` in Evidence, then change the code.
    actions and all three agents, the card text names the agent, approval passes
    `args.agent` to the writer and the hashes differ between agents; no list,
    elevated off, unlisted, unknown and wrong action refused with their reason and
-   nothing sent; a list changed before approval expires the card; a done or
+   nothing sent; an agent removed from `build_agents` before approval, for
+   `code_card` and for `run_card`, leaves the action `expired` (not `refused`),
+   replies 409 "This action has expired." and calls no writer; a done or
    dispatched code stage refused at proposal; no `branch-write` grant still
    refused; `agentUnused` gives the detail as sentence and history detail, with
    no "work started" or "starts a build"; `agent-unsupported` and a 422 failure
@@ -276,3 +298,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] A failed approval re-check gives 'refused', not 'expired', for code_card and run_card (web/actions.js:741) => fixed (step 5: condition at line 741 and its test)
+- agy-plan r1 F2 The agent_used check runs only when stage.stage is 'code', so it can fail open => fixed (step 4: fails closed except a run_card plan stage; noted as a tightening under Approved decisions)
+- agy-plan r1 F3 Prototype keys could match in an AGENT_NAMES lookup => fixed (step 2: Object.hasOwn lookup and tests; step 4 test)
