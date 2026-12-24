@@ -150,6 +150,15 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test core/test/hearing.test.js` → red first: 56 tests, 55 pass, 1 fail (`#192 a quiet partial caption does not block the completed request`); after the change: 56 pass, 0 fail (baseline 54 pass)
+- 1: `grep -rn "\.history\b" core/src web/*.js` → no reader of `slot.history` outside the dispatch check and push in `core/src/call/hearing.js`
+- 1: `cd core && node --test` → 737 tests, 732 pass, 4 fail; baseline 735 tests, 730 pass, 4 fail, same four (`linear`, `rfactory-meetings`, `rfactory-notes`, `rfactory`)
+- 1: `cd web && node --test` → 777 tests, 769 pass, 8 fail, the same counts as the baseline; a later rerun could not load modules because the shared `web/node_modules` had been emptied from outside this task
+- 1: `graphify update .` → code graph updated
+- O1: `node --test core/test/hearing.test.js` → pass, the `share`, `share the` and `can you` rows
+- O2: `node --test core/test/hearing.test.js` → pass, the `create`, `put` and `move` rows
+- O3: `node --test core/test/hearing.test.js` → pass, `#192 a completed request is still not replayed` and the existing hearing tests
+
 ## Review triage
 
 - agy-plan r1: 3 findings
