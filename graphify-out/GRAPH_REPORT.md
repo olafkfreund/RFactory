@@ -1,7 +1,7 @@
 # Graph Report - 202-w12  (2026-12-24)
 
 ## Corpus Check
-- 622 files · ~1,072,700 words
+- 622 files · ~1,072,832 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `7820e7ef`
+- Built from commit: `a2b41ab6`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -510,16 +510,16 @@
 10. `run()` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Steps` --references--> `createHearing()`  [INFERRED]
-  plan/2026-12-24-192-partial-caption.md → core/src/call/hearing.js
-- `3. Tests` --references--> `createHearing()`  [INFERRED]
-  spec/2026-11-26-62-bot-name-factory.md → core/src/call/hearing.js
-- `2. Hearing a note` --references--> `createHearing()`  [INFERRED]
-  spec/2026-11-27-58-standup-notes.md → core/src/call/hearing.js
-- `Verification` --references--> `createHearing()`  [INFERRED]
-  spec/2026-12-23-57-synthetic-standup.md → core/src/call/hearing.js
-- `When a turn fails` --references--> `turns()`  [INFERRED]
-  plan/2026-12-23-57-synthetic-standup.md → desktop/verify/standup.js
+- `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
+  plan/2026-11-17-3-agent-workspace.md → web/actions.js
+- `Steps` --references--> `refuseElevation()`  [INFERRED]
+  plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Design` --references--> `checkElevation()`  [INFERRED]
+  spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `4. Status rules (`core/src/items.js`, new `mapJira`)` --references--> `mapJira()`  [INFERRED]
+  spec/2026-11-27-59-jira-confluence.md → core/src/items.js
+- `Scope and access` --references--> `composeStandalone()`  [INFERRED]
+  spec/2026-12-12-2-local-git.md → web/server.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2331,7 +2331,7 @@ Cohesion: 0.50
 Nodes (4): deferred(), lookupCall(), lookupCueCall(), untilAborted()
 
 ## Knowledge Gaps
-- **38 isolated node(s):** `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY`, `VERIFY_CA`, `VERIFY_NODE_CLI` (+33 more)
+- **38 isolated node(s):** `BEATS`, `PODUID`, `RUNNER_URL`, `VERIFY_CA`, `VERIFY_CERT` (+33 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 4052 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **33 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -2339,16 +2339,16 @@ Nodes (4): deferred(), lookupCall(), lookupCueCall(), untilAborted()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `browser.js`, `rfb.js`?**
-  _High betweenness centrality (0.065) - this node is a cross-community bridge._
-- **What connects `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY` to the rest of the system?**
+  _High betweenness centrality (0.078) - this node is a cross-community bridge._
+- **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _38 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `ref_node_fs`, `setup`, `cfactory-write.js`, `rfactory-meetings.test.js`, `redact.js`, `boundedJson`, `openai-responses.test.js`, `server.js`, `scoped`, `core/test/notes.test.js`, `cfactory-write.test.js`, `cfactory.js`, `rfactory-standup.js`, `brain.test.js`, `lookups.test.js`, `rfactory-notes.test.js`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `rfactory.test.js`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `claude-cli.test.js`, `e2e-inventory.js`, `spike hello-call.test.js`, `e2e-remove.js`, `Plan: Refuse a spoken request that carries a wrapped credential`, `gemini.test.js`, `Plan: Phase 1a, a text standup in the web UI`, `bot run()`, `test/standup.test.js`, `gateway.test.js`, `resolveListen`, `redact.test.js`, `cfactory.test.js`, `createApp`, `cardMeeting`, `allowlist.js`, `loadScope`?**
-  _High betweenness centrality (0.046) - this node is a cross-community bridge._
+  _High betweenness centrality (0.039) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0907258064516129 - nodes in this community are weakly interconnected._
-- **Why does `loadScope()` connect `loadScope` to `web/call.js`, `Design`, `linear.js`, `ref_node_fs`, `server.js`, `scoped`, `rfactory-standup.js`, `brain.test.js`, `lookups.test.js`, `Steps`, `Steps`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `Intent: Require elevation for card edits that can start a build`, `Design`, `Plan: `e2e-*` cleanup, first slice: the read-only inventory script`, `Plan: Release the speech queue when a lookup cue is cancelled`, `meeting-browser.test.js`, `Spec: Atlassian bindings can be bootstrapped into the cluster`, `gemini.test.js`, `Plan: Phase 1a, a text standup in the web UI`, `makeRedactor`, `bot run()`, `gateway.test.js`, `Plan: Revoke stops the builds the grant started`, `refuseKeyEnv`, `createApp`, `Design`, `How the bot hears`?**
-  _High betweenness centrality (0.029) - this node is a cross-community bridge._
+- **Why does `Display` connect `Display` to `Debug`, `createShareManager`, `rfb.js`, `RFB`?**
+  _High betweenness centrality (0.027) - this node is a cross-community bridge._
 - **Should `web/call.js` be split into smaller, more focused modules?**
   _Cohesion score 0.07661290322580645 - nodes in this community are weakly interconnected._

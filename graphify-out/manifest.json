@@ -4680,9 +4680,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-24-202-captions-demo-turns.md": {
-    "mtime": 1798104713.6282322,
-    "seen": 1798104929.5765772,
-    "ast_hash": "402e3a3e8526a9c1eed87ecf1e6d2798",
+    "mtime": 1798105065.5388873,
+    "seen": 1798105077.6040323,
+    "ast_hash": "8dc46fa22b33b5c83d4397dfc5c161c2",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {
