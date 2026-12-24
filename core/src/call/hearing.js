@@ -167,7 +167,10 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
       if (settled) dispatch();
       else {
         if (block.slots.some((slot) => slot.cardKey)) dispatch(true);
-        block.timer = clock.setTimeout(dispatch, quietMs);
+        // #197: an unpunctuated leave may be a cut "stop the build", and leaving cannot be undone
+        const last = text.split(new RegExp(pattern)).at(-1).replace(/^[\s,.:;!?…–—-]+/, '');
+        const held = pattern === CAPTION_WAKE && LEAVE.test(last) && !/[.!?…;]/.test(last);
+        block.timer = clock.setTimeout(dispatch, held ? quietMs * 3 : quietMs);
       }
     } else block.slots.forEach(invalidate);
   }

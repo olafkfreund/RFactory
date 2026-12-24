@@ -2621,7 +2621,7 @@ test('an earlier call\'s farewell, Leave timer and STT cannot stop or log into t
     await flush();
     await endCall(f);
     await f.manager.start('link', { listen: 'platform' }); // this one asks to leave, then ends first
-    await f.heard('bye', 'Factory, leave');
+    await f.heard('bye', 'Factory, leave.');
     await endCall(f);
     await f.manager.start('link', { listen: 'platform' });
     const from = f.events.length;
