@@ -3206,7 +3206,7 @@ function stageStopCall(t, options = {}) {
   const submissions = [], requests = [], generations = [], speech = [], questions = [];
   const actions = options.noManager ? undefined : {
     subscribe() {}, startCall(generation) { generations.push(generation); }, endCall() {},
-    async request(...args) { requests.push(args); return { text: 'Ordinary action.' }; },
+    async request(...args) { requests.push(args); return await options.ordinary?.() || { text: 'Ordinary action.' }; },
     async submit(...args) { submissions.push(args); return await options.reply || { text: 'Stop proposal ready.' }; },
   };
   const f = setup({ listen: 'platform',
@@ -3270,6 +3270,45 @@ test('ending the call while its stop reply is pending drops the speech', async t
   reply.resolve({ text: 'Stale stop reply.' });
   await flush();
   assert.ok(!f.speech.includes('Stale stop reply.'));
+});
+
+test('a refused spoken request is spoken and logged; an accepted one logs nothing', async t => {
+  const replies = [{ status: 400, text: 'Which repository: alpha or beta?' }, { status: 202, text: 'Proposal ready.' }];
+  const f = stageStopCall(t, { ordinary: () => replies.shift() });
+  await f.start();
+  await f.heard('a1', 'Factory, create a card called Login'); await speakAll(f);
+  await f.heard('a2', 'Factory, create a card called Logout'); await speakAll(f);
+  assert.ok(f.speech.includes('Which repository: alpha or beta?'));
+  assert.ok(f.speech.includes('Proposal ready.'));
+  assert.deepEqual(f.events.filter(e => e.type === 'log' && e.message.startsWith('action ')).map(e => e.message),
+    ['action refused (400): Which repository: alpha or beta?']);
+  await endCall(f);
+});
+
+for (const noManager of [false, true]) {
+  test(`a refused stop request is logged${noManager ? ' without a manager' : ''}`, async t => {
+    const f = stageStopCall(t, { noManager, reply: { status: 409, text: 'Nothing to stop.' } });
+    await f.start();
+    await f.heard('stop', stopRequest);
+    assert.ok(f.events.some(e => e.type === 'log' && e.message === (noManager
+      ? "action refused (403): Stopping work isn't available here."
+      : 'action refused (409): Nothing to stop.')));
+    await endCall(f);
+  });
+}
+
+test('a refusal that resolves after the call has left is not logged', async t => {
+  const reply = deferred();
+  const f = stageStopCall(t, { ordinary: () => reply.promise });
+  await f.start();
+  await f.heard('a1', 'Factory, create a card called Login');
+  assert.equal(f.requests.length, 1);
+  await endCall(f);
+  await f.start('Beta');
+  reply.resolve({ status: 400, text: 'Which repository: alpha or beta?' });
+  await flush();
+  assert.ok(!JSON.stringify(f.events).includes('action refused'));
+  await endCall(f);
 });
 
 test('a replacement call during the stop snapshot cannot receive the old proposal', async t => {

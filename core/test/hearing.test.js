@@ -413,8 +413,19 @@ test('settled turns wake only at opening positions', () => {
   }
 });
 
+// #202 demo7: Meet captioned "goodbye." as "by goodbye?"; "by"/"bye" only lead in to a whole goodbye
+test('"bye" forms leave; "stand by" and "bye the way" do not', () => {
+  for (const [text, leaves] of [['Factory, by goodbye?', true], ['Factory, bye.', true], ['Factory, stand by.', false],
+    ['Factory, bye the way, what is blocked?', false]]) {
+    const { clock, addressed, heard } = setup();
+    heard('a', text);
+    clock.tick(1500);
+    assert.equal(addressed[0]?.kind === 'leave', leaves, text);
+  }
+});
+
 test('leave commands take precedence over standup and question; standup forms route', () => {
-  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'good bye', 'good-bye', 'stop', 'you can go']) {
+  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'good bye', 'good-bye', 'bye', 'bye goodbye', 'by goodbye?', 'stop', 'you can go']) {
     const { clock, addressed, heard } = setup();
     heard('a', `Factory, ${command}; give a standup.`);
     clock.tick(1500);
@@ -539,6 +550,25 @@ test('share: natural board and screen requests route after leave and before acti
     clock.tick(1500);
     assert.equal(addressed[0].kind, kind, text);
   }
+});
+
+test('#186 share: the issue list names the board; talk about it keeps its kind', () => {
+  const kinds = {
+    'show us the issue list': 'share',
+    'share the issues list': 'share',
+    'bring the issue list up': 'share',
+    'put up the issue list': 'share',
+    "what's on the issue list?": 'question',
+    'show me the issues with the build': 'question',
+    'add a card to the issue list': 'action',
+  };
+  for (const [text, kind] of Object.entries(kinds)) {
+    const { clock, addressed, heard } = setup();
+    heard('a', `Factory, ${text}`);
+    clock.tick(1500);
+    assert.equal(addressed[0].kind, kind, text);
+  }
+  assert.deepEqual(captionsHeard('Factory share the issue list').map(([k]) => k), ['share']);
 });
 
 test('investigate: investigate/find out/look into/open a terminal ... and, after share and before action', () => {
@@ -896,6 +926,7 @@ test('#190 harness command turns classify as said, with "please" lost and with t
   assert.deepEqual([...new Set(commands.map(({ text }) => text))], [
     'Hey Factory, please note an action item for Dev: update the runbook by Friday.',
     'Hey Factory, please share the board.',
+    'Hey Factory, please show us the issue list.',
     'Hey Factory, please note the decision: we ship the login fix on Friday.',
     'Hey Factory, please create a card for the login timeout.',
   ]);
@@ -907,4 +938,39 @@ test('#190 harness command turns classify as said, with "please" lost and with t
   }
   // why the lead-in is "please" and not "could you": a lost "could" leaves a question
   assert.deepEqual(captionsHeard('Hey Factory, you share the board?'), [['question', 'you share the board?']]);
+});
+
+// Two caption texts of one block, each left quiet long enough to dispatch.
+function quietThen(first, second) {
+  const clock = fakeClock();
+  const out = [];
+  const { heard } = createHearing({ clock, captionsMode: true, recoverCaptionMoves: true,
+    onAddressed: ({ kind, text }) => out.push([kind, text]) });
+  for (const text of [first, second]) {
+    heard({ id: 'a', speaker: 'Dev', text: `Hey Factory, ${text}` });
+    clock.tick(1500);
+  }
+  return out;
+}
+
+test('#192 a quiet partial caption does not block the completed request', () => {
+  for (const [first, second, expected] of [
+    ['share', 'share the board.', [['question', 'share'], ['share', 'share the board.']]],
+    ['share the', 'share the board.', [['question', 'share the'], ['share', 'share the board.']]],
+    ['can you', 'can you share the board.', [['question', 'can you'], ['share', 'can you share the board.']]],
+    ['create', 'create a card for the timeout', [['action', 'create'], ['action', 'create a card for the timeout']]],
+    ['put', 'put the board up', [['action', 'put'], ['share', 'put the board up']]],
+    ['move', 'move card FCT-1 to ready', [['action', 'move'], ['action', 'move card FCT-1 to ready']]],
+  ]) assert.deepEqual(quietThen(first, second), expected, first);
+});
+
+test('#192 a completed request is still not replayed', () => {
+  for (const [first, second] of [
+    ['share the board', 'share the board please'],
+    ['leave', 'leave please'],
+    ['standup', 'standup please'],
+    ['share the board.', 'share'],
+    ['what is blocked?', 'what is blocked? We can cover it in standup.'],
+    ["show me what's blocked?", "show me what's blocked? Maybe check the board."],
+  ]) assert.equal(quietThen(first, second).length, 1, first);
 });

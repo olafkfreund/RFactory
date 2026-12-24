@@ -11,20 +11,21 @@ const SEP = /^\s*(?:[,.!?:;…–—]|-+(?:\s|$))/;
 const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 // a leave command must START the utterance and end it or a clause ("leave; give a standup" leaves,
 // "why did the build stop?" and "should we leave FCT-1 blocked?" are questions)
-const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|good[\s-]?bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
+const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|(?:by(?:e)?[\s,]+)?good[\s-]?bye|bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
 const ACTION = /^[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
 // #190: Meet's captions can drop the greeting, so in captions a bare "Factory" opening the block wakes before a command:
-// a share names the board or screen in its first sentence, a change names its object ("Factory build is red" stays silent)
+// a share names the board, screen or issue list in its first sentence, a change names its object ("Factory build is red" stays silent)
 const BARE = /^[\s"'“‘(]*factory$/i;
-const BARE_SHARE = /^[^.!?…]*\b(?:board|screen)\b/i;
+const SHARED = String.raw`(?:board|screen|issues?[\s-]+list)`;
+const BARE_SHARE = new RegExp(String.raw`^[^.!?…]*\b${SHARED}\b`, 'i');
 const BARE_ACTION = new RegExp(ACTION.source + String.raw`\s+(?:the|a|an|my|our|card|fct)\b`, 'i');
 const FCT_KEY = String.raw`fct(?:\s*-\s*|\s+)(\d+)`;
 const TEST_WATCH = new RegExp(`^tell me when the tests on ${FCT_KEY} finish[.!?…]*$`, 'i');
 const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
 const MOVE_FRAGMENT = /^(?: card)? [a-z][a-z0-9]* ?\d+(?: to)?$/;
-// a share request starts with a display verb and names the board or screen
-const SHARE = /^(?=[\s\S]*\b(?:board|screen)\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:show|display|share|bring(?:\s+up|\s+(?:the|your)\s+(?:board|screen)\s+up)|pull\s+up|put(?:\s+(?:the|your)\s+(?:board|screen))?\s+up)\b/i;
+// a share request starts with a display verb and names the board, screen or issue list (#186)
+const SHARE = new RegExp(String.raw`^(?=[\s\S]*\b${SHARED}\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:show|display|share|bring(?:\s+up|\s+(?:the|your)\s+${SHARED}\s+up)|pull\s+up|put(?:\s+(?:the|your)\s+${SHARED})?\s+up)\b`, 'i');
 // an investigation request starts with investigate / find out / look into / "open a terminal ... and ..."
 const INVESTIGATE = /^[\s,.:;-]*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:investigate|find out|look into|open an? terminal\b.*\band\b)/i;
 const STANDUP = /\bstand[ -]?up\b/i;
@@ -126,10 +127,14 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const canDispatchMove = !move || (!slot.moved && !MOVE_FRAGMENT.test(n.slice(move[0].length)));
           // Remember dispatched text only. An incomplete move may be completed after the quiet window.
           // A fragment can grow into a watch or stop. Each complete request dispatches once per slot.
+          // #192: a quiet partial is not the request, so a longer text may still follow it.
+          const open = !/[.!?…]/.test(addressed);
+          const word = open && (kind === 'question' || kind === 'action') && !/\s/.test(addressed);
+          const cut = open && kind === 'question';
           const canDispatch = watch
             ? !slot.watched && block.origin === origin
             : kind === 'stop' ? !slot.stopped
-              : key ? slot.cardKey !== key : !slot.history.some((seen) => n.startsWith(seen) || seen.startsWith(n));
+              : key ? slot.cardKey !== key : !slot.history.some((seen) => seen.n.startsWith(n) || n.startsWith(seen.n) && !(seen.word || seen.cut && kind !== 'question'));
           // A final edit to the leave that closed watch intake must not interrupt its farewell.
           const replayedLeave = kind === 'leave' && slot.leaveOrigin && slot.leaveOrigin !== origin;
           if (!correctionsOnly && accepted && n && canDispatchMove && canDispatch && !replayedLeave) {
@@ -139,8 +144,8 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             if (key) {
               slot.cardKey = key;
               slot.identity ??= {};
-            } else slot.history.push(n);
-            if (move) slot.moved = true;
+            } else slot.history.push({ n, word, cut });
+            if (move && !word) slot.moved = true;
             const ask = ASK_PROVIDER.exec(addressed);
             const second = SECOND_OPINION.exec(addressed);
             const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : /^open/i.test(ask[1]) ? 'openai' : 'google', text: ask[2] }

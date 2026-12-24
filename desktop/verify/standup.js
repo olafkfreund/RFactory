@@ -27,7 +27,7 @@ const scenarios = ['standup', 'demo'];
 const demoLines = [
   ['p1-update', 'p1', 'update', updates[0]],
   ['share', 'p2', 'share', 'please share the board.'],
-  ['issues', 'p3', 'ask', 'show us the issue list.'],
+  ['issues', 'p3', 'share', 'please show us the issue list.'],
   ['decision', 'p4', 'note', 'please note the decision: we ship the login fix on Friday.',
     { kind: 'decision', pattern: /\blogin\b/i, words: 'ship login friday' }],
   ['card', 'p5', 'action', 'please create a card for the login timeout.'],
@@ -53,9 +53,13 @@ function turns(n, mode, joined, scenario = 'standup') {
   if (!present.length) return [];
   if (scenario === 'demo') {
     const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines];
-    return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => ({
-      id, guest: guests.find(guest => guest.id === guestId), kind, wav: id, text: kind === 'update' ? phrase : wake + phrase,
-      ...(note ? { note } : {}) }));
+    // a project with several repositories refuses a card request that names none
+    const repo = process.env.VERIFY_STANDUP_CARD_REPO?.trim();
+    return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => {
+      if (id === 'card' && repo) phrase = phrase.replace(/\.$/, () => ` in ${repo}.`);
+      return { id, guest: guests.find(guest => guest.id === guestId), kind, wav: id,
+        text: kind === 'update' ? phrase : wake + phrase, ...(note ? { note } : {}) };
+    });
   }
   const script = [];
   function add(guest, id, kind, phrase) {
@@ -230,9 +234,12 @@ function evaluate(turn, events, options, waits) {
     // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
     // question, one shared content word, so a late transcript of another turn cannot pass
     (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
-      // #190: Meet's captions change words; a note turn needs its own note pattern, the rest the exact text
+      // #190/#202: Meet's captions change words; a note turn needs its own note pattern, the card turn "card ... login",
+      // a leave turn only its kind (the product's anchored LEAVE match), the rest the exact text
       // (the "please" lead-in may be lost, which is what it is there for)
       : turn.kind === 'note' ? !noteSpec(turn).pattern.test(question.text)
+        : turn.kind === 'action' ? !/\bcard\b.*\blogin\b/i.test(question.text)
+        : turn.kind === 'leave' ? false
         : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
@@ -330,10 +337,11 @@ function reportRun(events, runLog, mode, waits, options = {}) {
     return record && index >= record.cursor && index < record.end_cursor;
   }), options);
   const actionsOff = off(options, 'actions');
+  const shareChecks = turn => ['proposed', 'started', 'stopped'].map(step => `${turn.id}-${step}`);
   const checksFor = turn => turn.id === 'warmup' ? ['warmup']
     : turn.kind === 'update' ? [`${turn.id}-no-wake`]
       : [`${turn.id}-heard`, `${turn.id}-speaker`,
-        ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : turn.kind === 'share' ? ['share-proposed', 'share-started', 'share-stopped']
+        ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : turn.kind === 'share' ? shareChecks(turn)
           : turn.kind === 'action' ? (actionsOff ? ['card-answered'] : ['card-proposed', 'card-decided']) : [turn.id]),
         ...(turn.id === 'note' ? ['note-owner'] : [])];
   let card;
@@ -395,27 +403,28 @@ function reportRun(events, runLog, mode, waits, options = {}) {
       } else if (turn.kind === 'share') {
         const after = question ? window.slice(window.indexOf(question) + 1) : [];
         const { pending, running, end, unavailable } = shareFlow(after);
-        if (!question) for (const name of ['share-proposed', 'share-started', 'share-stopped']) report('SKIP', name);
+        const [proposed, started, stopped] = shareChecks(turn);
+        if (!question) for (const name of shareChecks(turn)) report('SKIP', name);
         else if (!pending) {
           const why = off(options, 'shares') ? 'sharing is turned off on this deployment'
             : unavailable ? unavailable.share?.reason || 'share unavailable'
               : end?.share?.state === 'expired' ? 'no shared view: the proposal expired at once' : undefined;
-          if (why) report('NOT CHECKED', 'share-proposed', why);
-          else check(false, 'share-proposed', reason);
-          report('SKIP', 'share-started');
-          report('SKIP', 'share-stopped');
+          if (why) report('NOT CHECKED', proposed, why);
+          else check(false, proposed, reason);
+          report('SKIP', started);
+          report('SKIP', stopped);
         } else {
-          report('PASS', 'share-proposed');
+          report('PASS', proposed);
           const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'shares' && item.id === pending.share.id &&
             item.verb === 'approve');
-          if (approved?.ok === false) check(false, 'share-started', 'decision call failed');
-          else if (running) check(true, 'share-started');
-          else if (unavailable) report('NOT CHECKED', 'share-started', unavailable.share?.reason || 'share unavailable');
-          else check(false, 'share-started', end ? `share ${end.share.state}` : reason);
+          if (approved?.ok === false) check(false, started, 'decision call failed');
+          else if (running) check(true, started);
+          else if (unavailable) report('NOT CHECKED', started, unavailable.share?.reason || 'share unavailable');
+          else check(false, started, end ? `share ${end.share.state}` : reason);
           const stop = runLog.find(item => item.rec === 'decision' && item.kind === 'shares' && item.id === pending.share.id &&
             item.verb === 'stop');
-          if (!running) report('SKIP', 'share-stopped');
-          else check(end?.share?.state === 'stopped', 'share-stopped',
+          if (!running) report('SKIP', stopped);
+          else check(end?.share?.state === 'stopped', stopped,
             stop?.ok === false ? 'decision call failed' : end ? `share ${end.share.state}` : reason);
         }
       } else if (turn.kind === 'action' && actionsOff) {
@@ -454,8 +463,10 @@ function reportRun(events, runLog, mode, waits, options = {}) {
   if (sawBotSpeech && audibleChecked) check(!audibleFailure, 'audible', audibleFailure);
   else report('NOT CHECKED', 'audible', sawBotSpeech ? 'no answered turn' : 'stream has no end-of-speech event');
   if (scenario === 'demo') {
-    report('NOT CHECKED', 'share-visible', 'the guests cannot see the shared screen');
-    report('NOT CHECKED', 'share-issue-list', 'no issue-list share view; the request is answered as a question');
+    const seen = runLog.find(item => item.rec === 'share-view')?.seen;
+    if (seen === undefined) report('SKIP', 'share-visible');
+    else if (seen === null) report('NOT CHECKED', 'share-visible', "tesseract and magick are needed to read the guests' screenshots");
+    else check(seen === true, 'share-visible', 'no guest screenshot showed the board');
     // the key comes from the stream, or from the approve reply when the stream missed it
     const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.verb === 'approve' && item.ok === true);
     const key = [card?.action?.card?.card_key, approved?.card].find(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(item));
