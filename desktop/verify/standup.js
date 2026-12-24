@@ -177,6 +177,9 @@ function decide(turn, events, decisions = [], { createCard = false } = {}) {
   return null;
 }
 
+// the note a note turn must add, and the words that prove which note turn was heard
+const noteSpec = turn => turn.note ?? { kind: 'action', pattern: /\brunbook\b/i, words: turn.text };
+
 function evaluate(turn, events, options, waits) {
   const { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform', seenBefore = [], createCard = false } = options;
   // with changes off the server answers a card request as a question (web/call.js, question.kind rewrite)
@@ -227,8 +230,10 @@ function evaluate(turn, events, options, waits) {
     // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
     // question, one shared content word, so a late transcript of another turn cannot pass
     (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
-      // #190: the "please" lead-in may be lost by the captions, which is what it is there for
-      : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
+      // #190: Meet's captions change words; a note turn needs its own note pattern, the rest the exact text
+      // (the "please" lead-in may be lost, which is what it is there for)
+      : turn.kind === 'note' ? !noteSpec(turn).pattern.test(question.text)
+        : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;
   if (terminal && (turn.kind !== 'leave' || terminal.state !== 'stopped')) return finish(failed('call ended'));
@@ -242,7 +247,7 @@ function evaluate(turn, events, options, waits) {
     } else if (turn.kind === 'note') {
       for (const event of after) {
         if (event.type !== 'notes' || !inTime(event, waits.turn)) continue;
-        const spec = turn.note ?? { kind: 'action', pattern: /\brunbook\b/i, words: turn.text };
+        const spec = noteSpec(turn);
         const note = event.set?.notes?.find(item => item.id && !notesBefore.includes(item.id) &&
           // #173: audio writes "runbook" as "Remba"; there the note needs a content word of its script
           item.kind === spec.kind && (mode === 'audio' ? noteHeard(item.text, spec.words) : spec.pattern.test(item.text)));

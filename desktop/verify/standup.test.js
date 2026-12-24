@@ -134,10 +134,27 @@ test('a question before asked is counted', () => {
 
 // #190: Meet's captions can drop the first word of a fresh request; the "please" lead-in exists to be lost
 test('a captions command heard without its leading "please" passes; other text stays ambiguous', () => {
-  const lost = fixture({ changes: { note: ([q, ...rest]) => [{ ...q, text: 'NOTE AN ACTION ITEM FOR DEV UPDATE THE RUNBOOK BY FRIDAY' }, ...rest] } });
-  assert.equal(lost.state.note.state, 'done');
-  const other = fixture({ changes: { note: ([q, ...rest]) => [{ ...q, text: 'AN ACTION ITEM FOR DEV UPDATE THE RUNBOOK BY FRIDAY' }, ...rest] } });
-  assert.deepEqual(other.state.note, { state: 'failed', reason: 'ambiguous' });
+  const heardAs = text => ([q, ...rest]) => [{ ...q, text }, ...rest];
+  const lost = demo({ changes: { share: heardAs('SHARE THE BOARD'), card: heardAs('CREATE A CARD FOR THE LOGIN TIMEOUT') } });
+  assert.equal(lost.state.share.state, 'done');
+  assert.equal(lost.state.card.state, 'done');
+  const other = demo({ changes: { share: heardAs('THE BOARD'), card: heardAs('please create a card for the logging timeout.'),
+    leave: heardAs('good bye') } });
+  for (const id of ['share', 'card', 'leave']) assert.deepEqual(other.state[id], { state: 'failed', reason: 'ambiguous' }, id);
+});
+
+// #190 r17/demo4: Meet's captions change a word; a captions note turn passes on its kind and its own note pattern
+test('a captions note turn heard with a word changed passes on its own pattern; others stay exact', () => {
+  const heardAs = text => ([q, ...rest]) => [{ ...q, text }, ...rest];
+  const r17 = fixture({ changes: { note: heardAs('please note that an action item for Dev update the runbook by Friday.') } });
+  assert.equal(r17.state.note.state, 'done');
+  for (const text of ['PLEASE NOTE THE WEATHER IS NICE', 'please note the decision we ship the login fix on Friday.']) {
+    assert.deepEqual(fixture({ changes: { note: heardAs(text) } }).state.note, { state: 'failed', reason: 'ambiguous' }, text);
+  }
+  const demo4 = demo({ changes: { decision: heardAs('please note the decision we ship to login fix on Friday.') } });
+  assert.equal(demo4.state.decision.state, 'done');
+  const share = demo({ changes: { share: heardAs('please share the bored.') } });
+  assert.deepEqual(share.state.share, { state: 'failed', reason: 'ambiguous' });
 });
 
 // #170: audio transcripts are not exact; audio matches the heard question on its kind only

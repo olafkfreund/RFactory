@@ -69,9 +69,14 @@ Revert the PR. The captions heard check goes back to exact text.
 
 ## Deviations
 
-None yet.
+After the agy diff review, the lost-"please" test moved from the standup `note` turn (which now passes on its pattern alone) to the demo `share` and `card` turns, with inexact `share`, `card` and `leave` negatives. `graphify update .` rewrote graphify-out/ (covered by `files:`).
 
 ## Evidence
+
+- 1 red: `node --test desktop/verify/standup.test.js` → tests 63, pass 61, fail 2 (the reworked #190 lost-"please" test and the new note-pattern test)
+- 1: `node --test desktop/verify/standup.test.js` → tests 63, pass 63, fail 0; `node --test desktop/verify/*.test.js` → tests 169, pass 169, fail 0
+- O1: `node --test desktop/verify/standup.test.js` → "a captions note turn heard with a word changed passes on its own pattern; others stay exact" passes (r17 string on `note`, demo4 string on `decision`)
+- O2: `node --test desktop/verify/standup.test.js` → weather and late-decision captions stay ambiguous on `note`; inexact share, card and leave stay ambiguous; with the lost-"please" branch removed the lost-"please" test fails (mutation check)
 
 ## Review triage
 
@@ -80,3 +85,6 @@ None yet.
 - agy-plan r1 F2 a late decision caption can pass the action-item note turn through the shared word "friday" => fixed (plan: the proof is the turn's own note pattern, runbook vs login, with a negative test)
 - agy-plan r1 F3 test the demo4 string on the demo `decision` turn via `demo()`, not on the standup note turn => fixed (plan step 1)
 - agy-plan r1 F4 wrong function name and line refs (`judge` vs `evaluate()`); `body()` need not strip the wake => fixed (plan Design and step 1; `body()` dropped)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the lost-"please" test no longer reaches the "please" branch (the note turn passes on its pattern) and its title is stale => fixed (lost-"please" cases on demo share and card; mutation check fails without the branch)
+- agy-diff r1 F2 O2's inexact leave and card are not tested => fixed ("good bye" and "logging timeout" negatives)
