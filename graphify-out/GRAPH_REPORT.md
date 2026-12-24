@@ -1,7 +1,7 @@
 # Graph Report - 187-w12  (2026-12-24)
 
 ## Corpus Check
-- 618 files · ~1,066,211 words
+- 618 files · ~1,066,299 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0dba2f26`
+- Built from commit: `eca386cc`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -506,20 +506,20 @@
 6. `createActionManager()` - 48 edges
 7. `createLifecycle()` - 46 edges
 8. `createInvestigationManager()` - 42 edges
-9. `run()` - 40 edges
-10. `checkFacts()` - 40 edges
+9. `checkFacts()` - 40 edges
+10. `run()` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `When a turn fails` --references--> `turns()`  [INFERRED]
-  spec/2026-12-23-57-synthetic-standup.md → desktop/verify/standup.js
-- `Design` --references--> `evaluate()`  [INFERRED]
-  plan/2026-12-24-190-captions-judge.md → desktop/verify/standup.js
-- `Design` --references--> `reportRun()`  [INFERRED]
-  plan/2026-12-23-169-standup-note-access.md → desktop/verify/standup.js
 - `Steps` --references--> `demo()`  [INFERRED]
   plan/2026-12-24-187-guest-view.md → desktop/verify/standup.test.js
-- `Alternatives rejected` --references--> `afterJoin()`  [INFERRED]
-  spec/2026-11-27-56-first-question-captions.md → bot/run.js
+- `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
+  plan/2026-11-17-3-agent-workspace.md → web/actions.js
+- `Design` --references--> `checkElevation()`  [INFERRED]
+  spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
+- `Design` --references--> `prunedNotesFixture()`  [INFERRED]
+  plan/2026-12-23-59-notes-prune-e2e.md → web/test/notes.test.js
+- `4. Status rules (`core/src/items.js`, new `mapJira`)` --references--> `mapJira()`  [INFERRED]
+  spec/2026-11-27-59-jira-confluence.md → core/src/items.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2331,7 +2331,7 @@ Cohesion: 0.67
 Nodes (3): cap(), collect(), walk()
 
 ## Knowledge Gaps
-- **38 isolated node(s):** `VERIFY_SCENARIO`, `guests`, `VERIFY_PROBE_IMAGE`, `VERIFY_CERT`, `VERIFY_KEY` (+33 more)
+- **38 isolated node(s):** `BEATS`, `PODUID`, `RUNNER_URL`, `VERIFY_CA`, `VERIFY_CERT` (+33 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 4008 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **33 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -2339,16 +2339,16 @@ Nodes (3): cap(), collect(), walk()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `browser.js`, `rfb.js`?**
-  _High betweenness centrality (0.106) - this node is a cross-community bridge._
-- **What connects `VERIFY_SCENARIO`, `guests`, `VERIFY_PROBE_IMAGE` to the rest of the system?**
+  _High betweenness centrality (0.061) - this node is a cross-community bridge._
+- **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _38 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `ref_node_path`, `Plan: Refuse a spoken request that carries a wrapped credential`, `cfactory-write.js`, `rfactory-meetings.test.js`, `redact.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `gateway.test.js`, `cfactory.js`, `rfactory-standup.js`, `brain.test.js`, `lookups.test.js`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `e2e-inventory.js`, `spike hello-call.test.js`, `Plan: redact credentials that wrap across log lines`, `Steps`, `compareAfter`, `e2e-remove.js`, `gemini.test.js`, `logSafeWindow`, `bot run()`, `Steps`, `test/standup.test.js`, `createGateway`, `resolveListen`, `redact.test.js`, `cfactory.test.js`, `allowlist.js`, `loadScope`?**
-  _High betweenness centrality (0.037) - this node is a cross-community bridge._
+  _High betweenness centrality (0.046) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.09686609686609686 - nodes in this community are weakly interconnected._
 - **Why does `loadScope()` connect `loadScope` to `avatar-renderer.test.js`, `linear.js`, `ref_node_path`, `Steps`, `refuseKeyEnv`, `server.js`, `Spec: Atlassian bindings can be bootstrapped into the cluster`, `gateway.test.js`, `cfactory.js`, `rfactory-standup.js`, `readme.test.js`, `brain.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `makeRedactor`, `Plan: `e2e-*` cleanup, first slice: the read-only inventory script`, `Intent: Require elevation for card edits that can start a build`, `Design`, `Spec: an MCP server for agents, slice A: read RFactory with a read key`, `Steps`, `createRecord`, `effects.js`, `gemini.test.js`, `actions.js`, `bot run()`, `Design`, `How the bot hears`, `Steps`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
+  _High betweenness centrality (0.030) - this node is a cross-community bridge._
 - **Should `web/call.js` be split into smaller, more focused modules?**
   _Cohesion score 0.059743954480796585 - nodes in this community are weakly interconnected._
