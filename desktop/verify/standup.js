@@ -454,7 +454,10 @@ function reportRun(events, runLog, mode, waits, options = {}) {
   if (sawBotSpeech && audibleChecked) check(!audibleFailure, 'audible', audibleFailure);
   else report('NOT CHECKED', 'audible', sawBotSpeech ? 'no answered turn' : 'stream has no end-of-speech event');
   if (scenario === 'demo') {
-    report('NOT CHECKED', 'share-visible', 'the guests cannot see the shared screen');
+    const seen = runLog.find(item => item.rec === 'share-view')?.seen;
+    if (seen === undefined) report('SKIP', 'share-visible');
+    else if (seen === null) report('NOT CHECKED', 'share-visible', "tesseract and magick are needed to read the guests' screenshots");
+    else check(seen === true, 'share-visible', 'no guest screenshot showed the board');
     report('NOT CHECKED', 'share-issue-list', 'no issue-list share view; the request is answered as a question');
     // the key comes from the stream, or from the approve reply when the stream missed it
     const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.verb === 'approve' && item.ok === true);
