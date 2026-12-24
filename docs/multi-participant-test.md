@@ -174,6 +174,7 @@ The report has no question or answer text. The kept events do: they hold board t
 | `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
 | `card` | Elin | "Hey Factory, please create a card for the login timeout in `<repo>`." |
 | `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
+| `cleanup` | Elin | "Hey Factory, please delete the card about the login timeout." (only when both card keys below are set) |
 | `leave` | Ana | "Hey Factory, goodbye." |
 
 The commands start with "please". Meet's captions can lose the first word of a fresh request ([#190](https://github.com/olafkfreund/RFactory/issues/190)): if that word is "please", the request still works, and the captions judge accepts it.
@@ -191,11 +192,11 @@ If the run stops early, ending the call stops the share and expires the pending 
 - `VERIFY_STANDUP_CREATE_CARD=1`;
 - `VERIFY_STANDUP_DISPOSABLE_PROJECT` with the same value as `VERIFY_PROJECT_ID`.
 
-`VERIFY_STANDUP_CREATE_CARD=1` without the matching project stops the script before the call. RFactory cannot delete a card. The report prints the new key (`standup-card-key`) and `NOT CHECKED standup-card-cleanup: … delete <key> in CFactory`. Delete that card by hand after the run.
+`VERIFY_STANDUP_CREATE_CARD=1` without the matching project stops the script before the call. With both set, the `cleanup` turn asks to delete the card again. The script approves that delete only for the key it created itself, and rejects any other. The report prints the new key (`standup-card-key`) and `card-cleanup`.
 
 **Before the run.**
 
-- Set `VERIFY_STANDUP_CARD_REPO` to a repository of the test project: the last segment of its path, or its spoken form. Set it for the `VERIFY_AUDIO_ONLY=1` run too. Without it, the project must have one repository. A refused request appears in the events as `action refused (400): Which repository: …`.
+- Set `VERIFY_STANDUP_CARD_REPO` to a repository of the test project: the last segment of its path, or its spoken form. Set it for the `VERIFY_AUDIO_ONLY=1` run too, and set the two card keys there as well if the run will create a card (the `cleanup` line has its own audio). Without it, the project must have one repository. A refused request appears in the events as `action refused (400): Which repository: …`.
 - The demo lines have their own audio. With `VERIFY_WAV_DIR` set, the demo uses its own cache under `$VERIFY_WAV_DIR/demo`. Make it once first:
 
 ```sh
@@ -214,9 +215,10 @@ VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_SCENARIO=demo xvfb-run -a desktop/veri
 - `card-heard`, `card-speaker`, `card-proposed`, `card-decided`: the `create_card` proposal and the script's decision.
   - When changes are turned off on the deployment (`GET /api/actions` is 404), the server answers the request as a question. The report then shows `card-answered`, and `card-proposed` and `card-decided` are `NOT CHECKED`.
 - `card-created`: `NOT CHECKED` unless the card gate is on.
-
-**Known gaps.** These are reported as `NOT CHECKED`:
-
-- `card-cleanup`: RFactory has no card delete.
+- `cleanup-heard`, `cleanup-speaker`, `cleanup-proposed`, `cleanup-decided`: the `delete_card` proposal and the script's decision, only with the card gate on.
+- `card-cleanup`: only when a card was created.
+  - `PASS`: the delete is `done`.
+  - `FAIL ... delete <key> in CFactory`: it is not; delete that card by hand.
+  - `NOT CHECKED`: the create or delete result is uncertain, or the new card's key is unknown; check the board and delete the card by hand.
 
 The demo does not ask the bot to plan or run the new card. That would start paid work in CFactory.

@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
-const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
 const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { agreedCardDescription, closeEvidence } = require('@rfactory/core/src/notes.js');
 const { CARD_KEY } = require('./reads.js');
@@ -13,7 +13,8 @@ const UNSAFE_DISPLAY = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u;
 const PENDING_LIMIT = 5;
 const AGREED_HISTORY_LIMIT = 100;
 const LIFETIME = 10 * 60 * 1000;
-const ELEVATED_ACTIONS = new Set(['code_card', 'run_card']);
+const ELEVATED_ACTIONS = new Set(['code_card', 'run_card', 'delete_card']);
+const busy = (key) => `${key} has a stage running or queued. Nothing was deleted.`;
 const ELEVATED_SCOPE = 'branch-write';
 const NEEDS_ELEVATION = 'Needs elevation: active branch-write grant required.';
 const DESTINATION_CHANGED = 'The issue or repository destination could not be verified. Make a fresh proposal.';
@@ -357,6 +358,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     const agentLive = () => callGeneration !== undefined && generation === callGeneration &&
       target?.binding?.projectId === project && target.grantCtx?.isLive() === true;
     if (!agentLive()) return reply(409, 'The call has ended.');
+    if (proposal?.action === 'delete_card') return reply(400, "I can't do that."); // call speech only
     if (!hasAllowedFields(proposal, target.binding.repositories)) return reply(400, "I can't do that.");
     if (Object.values(proposal.args).flat().some(value => typeof value === 'string' && UNSAFE_DISPLAY.test(value)))
       return reply(400, 'Invalid display character.');
@@ -437,6 +439,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       before = found.card;
       if (repositories && !repositories.some((repo) => repo.id === found.repositoryId)) return reply(400, "I can't do that.");
       repositoryId = found.repositoryId;
+      if (action === 'delete_card' && cardBusy(before)) return reply(409, busy(card_key));
       if (action === 'stop_stage') {
         stop = stopIdentity(found, args, scope.source.repository_id);
         if (!stop) return reply(409, `Nothing is queued or running for that stage on ${card_key}.`);
@@ -712,7 +715,11 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           const changed = stopping
             ? canonical(stopIdentity(found, entry.payload.args, scope.source.repository_id)) !== canonical(entry.payload.stop)
             : found.card.updated_at !== entry.payload.card_updated_at;
-          if (found.error || !found.inRepository || changed ||
+          if (entry.payload.action === 'delete_card' && !found.error && found.inRepository &&
+              (!entry.binding || found.repositoryId === entry.payload.repository_id) && cardBusy(found.card)) {
+            state = 'refused';
+            refusalDetail = busy(entry.payload.card_key);
+          } else if (found.error || !found.inRepository || changed ||
               (entry.payload.args.description && (found.card.card_key !== entry.payload.card_key ||
                 found.card.description !== entry.payload.prior_description || found.card.issue_ref !== entry.payload.issue_ref)) ||
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
@@ -766,7 +773,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           } else result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation);
         }
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.', started: null }; }
-        if (grantRecord) trackStarted(grantRecord, entry, result?.started);
+        // a delete starts no work; an uncertain one must not give Revoke a card to stop
+        if (grantRecord && entry.payload.action !== 'delete_card') trackStarted(grantRecord, entry, result?.started);
         if (stopping) {
           const { state, status, detail, reason } = stopResult(entry.payload, result);
           const item = await finish(entry, state, { approved_by: base.approved_by, detail, ...(reason ? { reason } : {}) });
@@ -823,7 +831,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             ? `${target} starts ${entry.payload.effects.stages.map((name) => ({ plan: 'planning', code: 'a build', test: 'tests' })[name]).join(', then ')}.`
             : `${target} changed and work started.`
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
-              : state === 'done' ? `${target} changed.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
+              : state === 'done' ? `${target} ${entry.payload.action === 'delete_card' ? 'was deleted' : 'changed'}.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
       if (stageStopping || (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed')))
         sentence = detail;
       else if (entry.payload.args.description && result?.card?.github_sync_error)

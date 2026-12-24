@@ -19,6 +19,7 @@ const TOOLS = Object.freeze({
   code_card: 'cfactory_code_card',
   test_card: 'cfactory_test_card',
   stop_stage: 'cfactory_stop_card_stage',
+  delete_card: 'cfactory_delete_card',
 });
 const STAGES = new Set(['run_card', 'plan_card', 'code_card', 'test_card']);
 const STOP_OUTCOMES = new Map([['stopped', 'stopped'], ['stop_accepted', 'stop accepted'], ['refused', 'refused']]);
@@ -219,6 +220,14 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
             ['repository_id', 'card_key', 'stage', 'run_id'].some(key => !Object.hasOwn(result, key) || result[key] !== toolArgs[key]))
           return uncertain;
         return { outcome, reason: STOP_REASONS.has(result.reason) ? result.reason : undefined, card: null };
+      }
+      if (action === 'delete_card') {
+        // an error wins over deleted; only an explicit confirmation for this key is done
+        if (typeof result.error === 'string')
+          return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: safe(result.error), card: null };
+        return result.deleted === true && result.card_key === args.card_key
+          ? { outcome: 'done', detail: 'Card deleted.', card: null }
+          : { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
       }
       const started = startedFrom(result, args);
       const classify = () => {
