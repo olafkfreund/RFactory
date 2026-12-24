@@ -32,28 +32,39 @@ is lost: the bot answers "share" and never proposes the share.
 
 ## Design
 
-The dedupe history of a slot keeps `{ n, kind, word }` instead of the string.
-`word` is true when the dispatched text is one word with no end punctuation
-and its kind is `question` or `action`. A longer text that starts with a
+The dedupe history of a slot keeps `{ n, word, cut }` instead of the string.
+Both flags need the dispatched text to have no sentence punctuation
+(`.!?…`). `word` is set when it is also one word of kind `question` or
+`action`; `cut` when its kind is `question`. A longer text that starts with a
 remembered one is dispatched, not suppressed, when that entry:
 
-- is such a lone word, or
-- is a `question` and the longer text is now a command (any other kind).
+- is such a lone word (`word`), or
+- is a cut question (`cut`) and the longer text is now a command (any other
+  kind).
 
 Every other case is suppressed as today: an equal text, a shorter text, growth
-of a command, and a question growing into a longer question after its second
-word. A lone word also does not set `slot.moved`, so "move" cannot use up the
-slot's one caption move.
+of a command, a punctuated question followed by more talk (so a later
+"standup" or "board" in the same block does not replay it), and a question
+growing into a longer question. A lone word also does not set `slot.moved`, so
+"move" cannot use up the slot's one caption move.
 
 The first, partial dispatch still happens, so the bot may answer the fragment
 and then act on the full request. `web/call.js` needs no change: it queues the
 second request, and a newer question already aborts the running lookup
-(`web/call.js:833`).
+(`web/call.js:833`). A second reply (to the fragment, then to the completed
+request) is accepted.
 
-A read-only probe of a patched copy showed: share/share the/can you, then the
-board: question then share. put, move, create, what, then the full line: both
-dispatched. "share the board" then "... please", and "leave" then "leave
-please": one dispatch.
+Out of scope:
+
+- A multi-word truncated question ("what is the") keeps the truncated answer.
+- A partial "stop" of "stop the build" matching `LEAVE` is a different rule
+  that predates this issue; a separate issue will be filed.
+
+A probe of a patched copy (in a scratch directory) showed: share/share the/can
+you, then the board: question then share. put, move, create, then the full
+line: both dispatched. "share the board" then "... please", "leave" then
+"leave please", "standup" then "standup please", and "what is blocked?" or
+"show me what's blocked?" followed by standup or board talk: one dispatch.
 
 Alternatives rejected:
 
@@ -73,11 +84,9 @@ Risks:
 - The bot can now speak twice (the fragment answer, then the real one). A
   fragment `action` ("create") followed by the full one gives two proposals;
   each still needs the usual confirmation.
-- Still lost: a
-  multi-word question cut mid-sentence ("what is the") keeps the truncated
-  answer.
-- Not covered: a partial "stop" of "stop the build" matches `LEAVE` at once
-  and the bot leaves. It is a different rule and predates this issue.
+- A complete question that the captions left unpunctuated, followed by talk
+  that reads as a command ("show me what's blocked maybe check the board"), is
+  still dispatched a second time: it cannot be told from a cut request.
 
 ## Done when
 
@@ -91,21 +100,27 @@ Risks:
 
 1. `core/src/call/hearing.js:126-143` and `core/test/hearing.test.js` (append
    at the end): write the two tests first and see the first one fail, then:
-   - before `const canDispatch` (line 129):
-     `const word = (kind === 'question' || kind === 'action') && /^[^\s.!?…]+$/.test(addressed);`
-     with a one-line `// #192:` comment saying a quiet partial is not the request;
+   - before `const canDispatch` (line 129), with a one-line `// #192:` comment
+     saying a quiet partial is not the request:
+     `const open = !/[.!?…]/.test(addressed);`
+     `const word = open && (kind === 'question' || kind === 'action') && !/\s/.test(addressed);`
+     `const cut = open && kind === 'question';`
    - line 132, the non-watch, non-stop, non-key branch:
-     `!slot.history.some((seen) => seen.n.startsWith(n) || n.startsWith(seen.n) && !(seen.word || seen.kind === 'question' && kind !== 'question'))`;
-   - line 142: `slot.history.push({ n, kind, word })`;
+     `!slot.history.some((seen) => seen.n.startsWith(n) || n.startsWith(seen.n) && !(seen.word || seen.cut && kind !== 'question'))`;
+   - line 142: `slot.history.push({ n, word, cut })`;
    - line 143: `if (move && !word) slot.moved = true;`
    Tests: build `createHearing` with `captionsMode: true`,
    `recoverCaptionMoves: true` and the file's `fakeClock`, tick 1500 between
    the two texts of one block. First test rows (assert `[kind, text]` of both
-   dispatches): `share` → `share the board.`, `share the` → same, `create` →
+   dispatches): `share` → `share the board.`, `share the` → same, `can you` →
+   `can you share the board.`, `create` →
    `create a card for the timeout`, `put` → `put the board up`, `move` →
    `move card FCT-1 to ready`. Second test rows (assert one dispatch):
    `share the board` → `share the board please`, `leave` → `leave please`,
-   `standup` → `standup please`, `share the board.` → `share`. Then run
+   `standup` → `standup please`, `share the board.` → `share`,
+   `what is blocked?` → `what is blocked? We can cover it in standup.`,
+   `show me what's blocked?` → `show me what's blocked? Maybe check the board.`.
+   Then run
    `graphify update .` → verify by `node --test core/test/hearing.test.js`
    (all pass).
    Deps: none
@@ -136,3 +151,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 blocker a punctuated question followed by standup/board talk replays as a command => fixed (plan revised)
+- agy-plan r1 F2 hearing.js line numbers off by one => rejected: `grep -n` gives `const canDispatch` 129, `slot.history.some` 132, `slot.history.push` 142, `slot.moved = true` 143, as the plan says
+- agy-plan r1 F3 `can you` row missing from the first test => fixed (plan revised)
