@@ -413,6 +413,40 @@ test('settled turns wake only at opening positions', () => {
   }
 });
 
+// #197: a cut "stop the build" must not end the call; an unpunctuated leave waits three quiet windows for the rest
+test('#197 a partial leave caption waits for its completion; a finished one leaves at once', () => {
+  const start = () => {
+    const clock = fakeClock();
+    const kinds = [];
+    const { heard } = createHearing({ clock, captionsMode: true, stageStop: true, onAddressed: ({ kind }) => kinds.push(kind) });
+    return { clock, kinds, hear: (text, more = {}) => heard({ id: 'a', speaker: 'Dev', text, ...more }) };
+  };
+  for (const [first, second, kind] of [['stop', 'stop the build on FCT-12.', 'stop'],
+    ['leave', 'leave FCT-1 blocked?', 'question'], ['you can go', 'you can go through the board?', 'question']]) {
+    const { clock, kinds, hear } = start();
+    hear(`Hey Factory, ${first}`);
+    clock.tick(1500);
+    assert.deepEqual(kinds, [], first);
+    hear(`Hey Factory, ${second}`);
+    clock.tick(1500);
+    assert.deepEqual(kinds, [kind], second);
+  }
+  for (const form of ['stop', 'bye', 'go away']) {
+    const { clock, kinds, hear } = start();
+    hear(`Factory, ${form}`);
+    clock.tick(4499);
+    assert.deepEqual(kinds, [], form);
+    clock.tick(1);
+    assert.deepEqual(kinds, ['leave'], form);
+  }
+  for (const [text, more] of [['Factory, stop.', {}], ['Factory, stop', { source: 'audio' }]]) {
+    const { clock, kinds, hear } = start();
+    hear(text, more);
+    clock.tick(1500);
+    assert.deepEqual(kinds, ['leave'], text);
+  }
+});
+
 // #202 demo7: Meet captioned "goodbye." as "by goodbye?"; "by"/"bye" only lead in to a whole goodbye
 test('"bye" forms leave; "stand by" and "bye the way" do not', () => {
   for (const [text, leaves] of [['Factory, by goodbye?', true], ['Factory, bye.', true], ['Factory, stand by.', false],
@@ -948,7 +982,7 @@ function quietThen(first, second) {
     onAddressed: ({ kind, text }) => out.push([kind, text]) });
   for (const text of [first, second]) {
     heard({ id: 'a', speaker: 'Dev', text: `Hey Factory, ${text}` });
-    clock.tick(1500);
+    clock.tick(4500);
   }
   return out;
 }
