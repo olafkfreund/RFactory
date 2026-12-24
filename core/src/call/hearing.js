@@ -11,7 +11,7 @@ const SEP = /^\s*(?:[,.!?:;…–—]|-+(?:\s|$))/;
 const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
 // a leave command must START the utterance and end it or a clause ("leave; give a standup" leaves,
 // "why did the build stop?" and "should we leave FCT-1 blocked?" are questions)
-const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|good[\s-]?bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
+const LEAVE = /^[\s,.:;-]*(?:please\s+)?(?:leave(?: the call)?|go away|(?:by(?:e)?[\s,]+)?good[\s-]?bye|bye|stop|you can go)(?:\s+(?:please|now|thanks|thank you))*\s*(?:[.!?;]|$)/i;
 // a change request must START with a change verb (optionally "please" / "can you"); "run the standup" stays a standup
 const ACTION = /^[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:create|make|add|update|change|rename|move|put|re-?prioriti[sz]e|prioriti[sz]e|run|start|build|plan|test|resume)\b(?!\s+(?:the\s+|a\s+|my\s+)?stand[ -]?up\b)/i;
 // #190: Meet's captions can drop the greeting, so in captions a bare "Factory" opening the block wakes before a command:

@@ -74,4 +74,13 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test desktop/verify/standup.test.js` → 65 pass, 0 fail
+- 1 red: `node --test desktop/verify/standup.test.js` with the old standup.js → 64 pass, 1 fail
+- 2: `cd core && node --test test/hearing.test.js` → 58 pass, 0 fail
+- 2 red: `cd core && node --test test/hearing.test.js` with the old hearing.js → 56 pass, 2 fail
+- O1: `node --test desktop/verify/standup.test.js` → 65 pass, 0 fail (demo7 card string passes; logging and no-card strings stay ambiguous)
+- O2: `node --test desktop/verify/standup.test.js` → 65 pass, 0 fail (by goodbye? and good bye pass as leave)
+- O3: `cd core && node --test test/hearing.test.js` → 58 pass, 0 fail
+- Tests: `cd core && node --test` → 769 pass, 0 fail; `node --test desktop/verify/*.test.js` → 173 pass, 0 fail
+
 ## Review triage
