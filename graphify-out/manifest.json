@@ -78,15 +78,15 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1798123830.46614,
-    "seen": 1798126324.819016,
-    "ast_hash": "dd9569d86769725d5c3b2232da01ede1",
+    "mtime": 1798126467.5856006,
+    "seen": 1798126648.4955785,
+    "ast_hash": "3dc183a7f9cf839237a158d3649ea7da",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
-    "mtime": 1798123830.46614,
-    "seen": 1798126324.8190188,
-    "ast_hash": "ee149aaf82e21e19ee02a95f06553213",
+    "mtime": 1798126467.5858703,
+    "seen": 1798126648.4955816,
+    "ast_hash": "bf69eb79005874876511efce44bf12c4",
     "semantic_hash": ""
   },
   "core/src/brains/claude-cli.js": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "core/src/call/hearing.js": {
-    "mtime": 1798126318.2582424,
-    "seen": 1798126324.8190384,
-    "ast_hash": "3850dc649f5335976e11de0b6df24c85",
+    "mtime": 1798126580.9904475,
+    "seen": 1798126648.4956007,
+    "ast_hash": "5f20bd01497207198b63a235a5e9b89e",
     "semantic_hash": ""
   },
   "core/src/call/speech.js": {
@@ -156,9 +156,9 @@
     "semantic_hash": "e66632c1c801a7287fc155e9c1089d8c"
   },
   "core/src/scope.js": {
-    "mtime": 1798121158.751535,
-    "seen": 1798126324.8190742,
-    "ast_hash": "cf0972e983aaba3b773bb6d4572b4c21",
+    "mtime": 1798126387.6897056,
+    "seen": 1798126648.4956374,
+    "ast_hash": "62ca9832191944ce2e0b3460c17ff7db",
     "semantic_hash": ""
   },
   "core/src/share/board.js": {
@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1798123830.46614,
-    "seen": 1798126324.8190787,
-    "ast_hash": "f0bc8300406e62ce2faf5a90c34610d8",
+    "mtime": 1798126726.7208276,
+    "seen": 1798126734.114261,
+    "ast_hash": "9015332287382f45808b1e096bfe48dd",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1798123830.4671402,
-    "seen": 1798126324.8191128,
-    "ast_hash": "99a7c6b6f7b02ba68a98a8e2ea88964d",
+    "mtime": 1798126424.8775012,
+    "seen": 1798126648.4956844,
+    "ast_hash": "4482f7112e516702c3eeeda188c5abc6",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "core/test/cfactory-write.test.js": {
-    "mtime": 1798123830.4671402,
-    "seen": 1798126324.8191223,
-    "ast_hash": "155e2ac58c255e78dda5886cb7dc1aff",
+    "mtime": 1798126726.7210755,
+    "seen": 1798126734.11431,
+    "ast_hash": "9baf6b0cdc4f91cf95fee44997fb15b3",
     "semantic_hash": ""
   },
   "core/test/cfactory.test.js": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "core/test/claude-cli.test.js": {
-    "mtime": 1798121158.7531126,
-    "seen": 1798126324.8191273,
-    "ast_hash": "dafe5c6158c61130f98ece08e0ce5a48",
+    "mtime": 1798126574.9922748,
+    "seen": 1798126648.495699,
+    "ast_hash": "4648b8d1477de05e8b14b072157575f3",
     "semantic_hash": ""
   },
   "core/test/cli.test.js": {
@@ -276,9 +276,9 @@
     "semantic_hash": "4b1abd4cfef945500e8211589f1b5bd3"
   },
   "core/test/hearing.test.js": {
-    "mtime": 1798126318.2582424,
-    "seen": 1798126324.819174,
-    "ast_hash": "b5d578da82f14389cf43868ea2ab2b3f",
+    "mtime": 1798126574.990275,
+    "seen": 1798126648.495748,
+    "ast_hash": "066b93130e3b80253f9eb50c120659ee",
     "semantic_hash": ""
   },
   "core/test/items.test.js": {
@@ -306,9 +306,9 @@
     "semantic_hash": "f4d3808ed1f9824f4674abe3a2c5a141"
   },
   "core/test/scope.test.js": {
-    "mtime": 1798121158.760213,
-    "seen": 1798126324.8192215,
-    "ast_hash": "093a2123a4e6cf4ada1128b52fca1f2c",
+    "mtime": 1798126393.6073976,
+    "seen": 1798126648.4957988,
+    "ast_hash": "b12e3e2552ed20579656ad3a9dcc6fd9",
     "semantic_hash": ""
   },
   "core/test/speech.test.js": {
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1798123830.4781404,
-    "seen": 1798126324.8195202,
-    "ast_hash": "bab2fd680b6d5408d3665328db4532c9",
+    "mtime": 1798126542.0877922,
+    "seen": 1798126648.496076,
+    "ast_hash": "368be77bda53d58b3e72a54601c177a3",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -870,9 +870,9 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1798123830.4791403,
-    "seen": 1798126324.8197062,
-    "ast_hash": "0901ed62855375793c6385033d9e9f9e",
+    "mtime": 1798126549.7139761,
+    "seen": 1798126648.4962833,
+    "ast_hash": "b5cc81c8f29c4cacf0776ec73c981318",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
@@ -1026,9 +1026,9 @@
     "semantic_hash": ""
   },
   "core/src/brains/claude-action-system-prompt.txt": {
-    "mtime": 1798123830.46614,
-    "seen": 1798126324.8199942,
-    "ast_hash": "fa0c8f000bb87fb5f18abd2b4aff6888",
+    "mtime": 1798126580.993045,
+    "seen": 1798126648.4966044,
+    "ast_hash": "980b77859b67045323e9df0a239ad234",
     "semantic_hash": ""
   },
   "core/src/brains/claude-desktop-system-prompt.txt": {
@@ -1842,9 +1842,9 @@
     "semantic_hash": ""
   },
   "web/agent-tools.js": {
-    "mtime": 1798121158.803685,
-    "seen": 1798126324.8195229,
-    "ast_hash": "b8b9047f29547a460ece7598936075bd",
+    "mtime": 1798126559.2115467,
+    "seen": 1798126648.4960783,
+    "ast_hash": "cad96387318eab773ac37d04a0370350",
     "semantic_hash": ""
   },
   "web/reads.js": {
@@ -1860,9 +1860,9 @@
     "semantic_hash": ""
   },
   "web/test/agents.test.js": {
-    "mtime": 1798121158.8103843,
-    "seen": 1798126324.8197107,
-    "ast_hash": "0637e3e5420d9e2cb099dc54636f3b71",
+    "mtime": 1798126557.9648023,
+    "seen": 1798126648.496288,
+    "ast_hash": "d29c28962c3bd6999f73bf0fd931f16a",
     "semantic_hash": ""
   },
   "intent/2026-11-27-27-mcp-server.md": {
@@ -2190,9 +2190,9 @@
     "semantic_hash": ""
   },
   "docs/operator-guide.md": {
-    "mtime": 1798121158.7698104,
-    "seen": 1798126324.8200262,
-    "ast_hash": "f356715501692f85371e9bad8722b1f4",
+    "mtime": 1798126635.8877175,
+    "seen": 1798126648.496638,
+    "ast_hash": "4b39b083356ae26b0974a0bb6fea88d3",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
@@ -4716,9 +4716,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-24-51-agent-choice.md": {
-    "mtime": 1798126316.701224,
-    "seen": 1798126324.820522,
-    "ast_hash": "c202454e14ad89c24a92bdef01e031c7",
+    "mtime": 1798126726.72131,
+    "seen": 1798126734.1158588,
+    "ast_hash": "4a4d94c5e1cb63c84c1ef1fa8c48228c",
     "semantic_hash": ""
   },
   "spec/2026-12-24-51-agent-choice.md": {

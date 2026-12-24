@@ -600,3 +600,66 @@ test('a delete is never done unless CFactory confirms it for that key', async (t
     assert.equal(s.calls.length, 1);
   }
 });
+
+const listAgent = (type = 'string') => async () => ({ tools: ['cfactory_run_card', 'cfactory_code_card']
+  .map((name) => ({ name, inputSchema: { properties: { agent: { type } } } })) });
+const stagedAgent = (stage) => reply({ stage: { dispatched: true, ok: true, stage: 'code', ...stage }, card });
+const build = async (t, stage, action = 'code_card') =>
+  setup(t, stagedAgent(stage), listAgent()).writer.apply(action, { card_key: 'FCT-9', agent: 'codex' }, before);
+
+test('an agent is sent only to a CFactory whose tool lists it', async (t) => {
+  for (const action of ['run_card', 'code_card']) {
+    for (const listTools of [async () => ({ tools: [] }), listAgent(null), listAgent('number'),
+      async () => ({ tools: [{ name: `cfactory_${action}`, inputSchema: { properties: {} } }] })]) {
+      const s = setup(t, stagedAgent({ agent_used: 'codex' }), listTools);
+      const result = await s.writer.apply(action, { card_key: 'FCT-9', agent: 'codex' }, before);
+      assert.deepEqual([result.outcome, result.reason, result.detail, result.card], ['failed', 'agent-unsupported',
+        'This CFactory cannot choose a coding agent. Nothing was sent.', null]);
+      assert.deepEqual(s.calls, []);
+    }
+    for (const type of ['string', ['string', 'null']]) {
+      const s = setup(t, stagedAgent({ agent_used: 'codex' }), listAgent(type));
+      const result = await s.writer.apply(action, { card_key: 'FCT-9', agent: 'codex' }, before);
+      assert.deepEqual(s.calls, [{ name: `cfactory_${action}`, arguments: { card_key: 'FCT-9', agent: 'codex' } }]);
+      assert.deepEqual([result.outcome, result.detail, result.agentUnused], ['done (started)', 'Work started.', undefined]);
+    }
+  }
+});
+
+test('an unused or unconfirmed agent is said, with the outcome unchanged', async (t) => {
+  const unconfirmed = 'A build started, but CFactory did not confirm Codex. Check the board.';
+  const other = 'CFactory did not confirm Codex. Check the board.';
+  const cases = [
+    [{ agent_used: 'claude' }, `${unconfirmed} It reports claude.`],
+    [{}, unconfirmed],
+    [{ agent_used: 'gpt' }, unconfirmed],
+    [{ agent_used: 'constructor' }, unconfirmed],
+    [{ agent_used: 'toString' }, unconfirmed],
+    [{ agent_used: '__proto__' }, unconfirmed],
+    [{ agent_used: 'codex', warnings: ['agent codex ignored: no login'] }, unconfirmed],
+    [{ stage: undefined }, other],
+    [{ stage: 'deploy' }, other],
+    [{ stage: 'test' }, other, 'run_card'],
+    [{ stage: 'plan' }, other, 'code_card'],
+    [{ stage: 'plan', warnings: ['agent codex ignored'] }, other, 'run_card'],
+  ];
+  for (const [stage, detail, action] of cases) {
+    const result = await build(t, stage, action);
+    assert.deepEqual([result.outcome, result.agentUnused, result.detail], ['done (started)', true, detail], JSON.stringify(stage));
+  }
+  const skipped = await build(t, { dispatched: false, reason: 'already dispatched' });
+  assert.deepEqual([skipped.outcome, skipped.agentUnused, skipped.detail],
+    ['already done', true, 'Nothing new was started, so Codex was not used.']);
+  const plan = await build(t, { stage: 'plan', warnings: ['stage was skipped'] }, 'run_card');
+  assert.deepEqual([plan.agentUnused, plan.detail], [undefined, 'Work started.']);
+  const failed = await build(t, { ok: false, dispatched: false, reason: 'dispatch failed' });
+  assert.deepEqual([failed.outcome, failed.agentUnused, failed.detail], ['failed', undefined, 'dispatch failed']);
+});
+
+test('CFactory refusing the agent fails with its reason', async (t) => {
+  for (const reason of ['agent_unavailable', 'invalid_agent']) {
+    const s = setup(t, reply({ error: `refused: ${reason}`, reason }), listAgent());
+    const result = await s.writer.apply('code_card', { card_key: 'FCT-9', agent: 'codex' }, before);
+    assert.deepEqual([result.outcome, result.detail, result.agentUnused], ['failed', `refused: ${reason}`, undefined]);
+  }
+});

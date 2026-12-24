@@ -1,4 +1,5 @@
 'use strict';
+const { agentName } = require('./allowlist.js');
 
 const STAGE = { plan_card: 'plan', code_card: 'code', test_card: 'test' };
 const SERVICE = { plan: 'PFactory', code: 'AIFactory', test: 'TFactory' };
@@ -72,9 +73,10 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     reprioritise_card: 'Reprioritise', run_card: 'Run', plan_card: 'Plan',
     code_card: 'Build', test_card: 'Test' }[action];
   const movement = action === 'move_card' ? ` from ${cardBefore.status} to ${args.status}` : '';
+  const agent = agentName(args.agent) && stages.includes('code') ? ` with ${agentName(args.agent)}` : '';
   const work = startsWork ? action === 'run_card'
-    ? `This starts ${stages.map((name) => ({ plan: 'planning', code: 'a build', test: 'tests' })[name]).join(', then ')}.`
-    : `This starts ${stage === 'plan' ? 'planning' : stage === 'test' ? 'testing' : 'a build'} in ${SERVICE[stage]}.` : '';
+    ? `This starts ${stages.map((name) => ({ plan: 'planning', code: `a build${agent}`, test: 'tests' })[name]).join(', then ')}.`
+    : `This starts ${stage === 'plan' ? 'planning' : stage === 'test' ? 'testing' : 'a build'} in ${SERVICE[stage]}${agent}.` : '';
   const issue = Object.hasOwn(args, 'description') ? descriptionDestination(args, cardBefore, creationTarget) : github ? `${action === 'create_card' ? 'This opens or updates' : 'This updates'} its GitHub issue.` : '';
   return { startsWork, stages, github, text: [`${verb} ${label}${movement}.`, work, resumesBuild && 'A build follows successful planning.', issue].filter(Boolean).join(' ') };
 }

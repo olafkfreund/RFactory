@@ -209,7 +209,7 @@ const writeAgents = ['writer', 'another'].map((name, i) => ({
   name, scope: 'write', projects: [ALPHA], key: 'rfk_' + String(i).repeat(32),
 }));
 
-async function proposals(t, { grants, writer, onAppend, view, stageStop, allowedProjects = [ALPHA, BETA], repositories = [{ id: 2, path: 'o/a' }] } = {}) {
+async function proposals(t, { grants, writer, onAppend, view, stageStop, allowedProjects = [ALPHA, BETA], repositories = [{ id: 2, path: 'o/a' }], buildAgents } = {}) {
   const rows = [], writes = [], events = [], reads = [];
   const call = { running: true, project: { id: ALPHA }, generation: 1, grantStatus: () => ({ grant: null }) };
   const ctx = { sessionId: 'session', linkHash: 'hash', projectId: ALPHA, inCall: true, isLive: () => call.running };
@@ -217,7 +217,8 @@ async function proposals(t, { grants, writer, onAppend, view, stageStop, allowed
   view ??= { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
     getCard: async () => ({ inRepository: true, repositoryId: 2, card: cards.cards[0] }) };
   const actions = require('../actions.js').createActionManager({ enabled: true, redactor, roles, grants,
-    scope: { ...scope, writes_enabled: true, elevated_builds_enabled: !!grants, stage_stop_enabled: stageStop }, rebind: async () => binding,
+    scope: { ...scope, writes_enabled: true, elevated_builds_enabled: !!grants, stage_stop_enabled: stageStop,
+      projects: { allow: [{ id: ALPHA, ...(buildAgents && { build_agents: buildAgents }) }] } }, rebind: async () => binding,
     brain: { propose: async () => create },
     writer: writer || { apply: async (...args) => { writes.push(args); return { outcome: 'done' }; } },
     record: { unfinished: () => [], append: async row => { await onAppend?.(row); rows.push(row); } } });
@@ -300,6 +301,27 @@ test('MCP proposal follows the call grant', async t => {
     assert.equal((await f.approve(item)).status, 403);
     assert.equal(attempts, action === 'run_card' ? 1 : 0);
   }
+});
+
+test('an MCP agent may name a listed coding agent; it still needs a grant and page approval', async t => {
+  const grants = require('../grants.js').createGrantManager({ clock: { now: () => 1000 },
+    roles, record: { append: async () => {} }, schedule: { match: () => ({ id: 'slot', ends_at: 10000 }) } });
+  const f = await proposals(t, { grants, buildAgents: ['codex'] });
+  const build = (agent) => ({ action: 'code_card', args: { card_key: 'AF-1', agent } });
+  assert.deepEqual(await f.propose(build('codex')), { error: 'action-refused' }); // no grant
+  const { code } = await grants.requestCode(APPROVER, { ...f.ctx, scope: 'branch-write' });
+  await grants.verifyCode(APPROVER, { ...f.ctx, code });
+  assert.deepEqual(await f.propose(build('claude')), { error: 'bad-request' });
+  assert.deepEqual(f.actions.list().pending, []);
+  assert.equal((await f.propose(build('codex'))).state, 'pending');
+  const [item] = await f.queue();
+  assert.match(item.effects.text, /with Codex/);
+  const [seen] = (await answer(tool(f.client, 'approvals', { project: ALPHA }))).actions.pending;
+  assert.equal(seen.args.agent, 'codex');
+  assert.match(seen.effects.text, /with Codex/);
+  assert.equal(f.writes.length, 0);
+  assert.equal((await f.approve(item)).status, 200);
+  assert.deepEqual(f.writes[0].slice(0, 2), ['code_card', { card_key: 'AF-1', agent: 'codex' }]);
 });
 
 test('MCP proposal stops before send when the call ends during connect', async t => {

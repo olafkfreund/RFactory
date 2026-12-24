@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
+const { agentName } = require('../actions/allowlist.js');
 const { makeRedactor } = require('../redact.js');
 const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
 
@@ -185,6 +186,12 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
                 if (!verified) return { outcome: 'refused', reason: 'destination-changed' };
               }
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
+            } else if (args.agent) {
+              const { tools } = await c.listTools();
+              const type = tools.find(tool => tool.name === TOOLS[action])?.inputSchema?.properties?.agent?.type;
+              if (!(type === 'string' || (Array.isArray(type) && type.includes('string'))))
+                return { outcome: 'failed', reason: 'agent-unsupported', detail: 'This CFactory cannot choose a coding agent. Nothing was sent.', card: null };
+              if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             }
             // The binding check runs after the slower description checks, so nothing awaits between it and the send.
             if (bindingCheck && (!await bindingCheck() || Date.now() >= deadline)) return { outcome: 'refused' };
@@ -246,11 +253,22 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
           if (!result.stage || typeof result.stage.ok !== 'boolean' || typeof result.stage.dispatched !== 'boolean')
             return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
           const { stage } = result;
-          return {
+          const classified = {
             outcome: !stage.ok ? 'failed' : stage.dispatched ? 'done (started)' : 'already done',
             detail: safe(stage.reason || (stage.dispatched ? 'Work started.' : 'Work did not start.')),
             card: safe(result.card),
           };
+          // Fails closed: only a confirmed agent_used (or a run's plan stage, which builds later) counts as used.
+          const unused = args.agent && stage.ok && (!stage.dispatched ||
+            (!(action === 'run_card' && stage.stage === 'plan') && stage.agent_used !== args.agent) ||
+            (Array.isArray(stage.warnings) && stage.warnings.some((w) => typeof w === 'string' && w.startsWith(`agent ${args.agent} `))));
+          if (!unused) return classified;
+          // CFactory's reply is untrusted: only known agent values reach the detail.
+          const name = agentName(args.agent);
+          const detail = !stage.dispatched ? `Nothing new was started, so ${name} was not used.`
+            : `${stage.stage === 'code' ? 'A build started, but ' : ''}CFactory did not confirm ${name}. Check the board.` +
+              (stage.agent_used !== args.agent && agentName(stage.agent_used) ? ` It reports ${stage.agent_used}.` : '');
+          return { ...classified, detail, agentUnused: true };
         }
         if (typeof result.card_key !== 'string')
           return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };

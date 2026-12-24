@@ -8,10 +8,13 @@ const FIELDS = {
   update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
   move_card: ['card_key', 'status'],
   reprioritise_card: ['card_key', 'priority'],
-  run_card: ['card_key'], plan_card: ['card_key'], code_card: ['card_key'], test_card: ['card_key'],
+  run_card: ['card_key', 'agent'], plan_card: ['card_key'], code_card: ['card_key', 'agent'], test_card: ['card_key'],
   stop_stage: ['card_key', 'stage'],
   delete_card: ['card_key'],
 };
+const AGENT_NAMES = Object.freeze({ claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity (Gemini)' });
+// the display name of a known agent only, so 'toString' or '__proto__' never matches
+const agentName = (value) => typeof value === 'string' && Object.hasOwn(AGENT_NAMES, value) ? AGENT_NAMES[value] : undefined;
 const INVESTIGATION_LIMITS = Object.freeze({ minutes: 30, tokens: 2000000, turns: 200 });
 const INVESTIGATION_FIELDS = ['id', 'kind', 'repo', 'sha', 'request', 'test_command', 'limits', 'show_log', 'proposed_by', 'proposed_at', 'expires_at'];
 const TIERS = new Set(['low', 'medium', 'hard']);
@@ -39,8 +42,10 @@ function hasAllowedFields(proposal, repositories, stageStop) {
     (repositories && action === 'create_card' && key === 'repository_id'));
 }
 
-function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop }) {
+function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop, projectId }) {
   const refuse = () => ({ ok: false, reason: "I can't do that." });
+  if (plain(proposal) && plain(proposal.args) && Object.hasOwn(proposal.args, 'agent') &&
+      !['run_card', 'code_card'].includes(proposal.action)) return { ok: false, reason: 'Only a build or a run can choose a coding agent.' };
   if (!hasAllowedFields(proposal, repositories, stageStop)) return refuse();
   const { action, args } = proposal;
   if (action === 'create_card') {
@@ -57,6 +62,14 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories, stage
       (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority')) ||
       (action === 'stop_stage' && (!Object.hasOwn(args, 'card_key') || !Object.hasOwn(args, 'stage') ||
         !['plan', 'code', 'test'].includes(args.stage)))) return refuse();
+  if (Object.hasOwn(args, 'agent')) {
+    const allowed = scope?.elevated_builds_enabled === true &&
+      scope.projects?.allow?.find((project) => project.id === projectId)?.build_agents;
+    if (!allowed) return { ok: false, reason: 'Choosing a coding agent is not turned on for this project.' };
+    const name = agentName(args.agent);
+    if (!name || !allowed.includes(args.agent)) return { ok: false,
+      reason: `${name || 'That coding agent'} is not available for this project.` };
+  }
   for (const [key, value] of Object.entries(args)) {
     if (key === 'description' && (!bounded(value, 1, 4096) || !value.trim() || !previewableText(value, redactor))) return refuse();
     if (key === 'title' && !bounded(value, 1, 200)) return refuse();
@@ -122,4 +135,4 @@ function investigationTermsText(payload) {
   return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns.`;
 }
 
-module.exports = { previewableText, hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText, investigationTermsText };
+module.exports = { AGENT_NAMES, agentName, previewableText, hasAllowedFields, validate, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate, investigationApprovalText, investigationTermsText };

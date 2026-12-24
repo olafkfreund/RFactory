@@ -387,7 +387,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     let repositories = target?.binding?.repositories;
     if (defaultRepositoryOnly) repositories = repositories?.filter((repo) => repo.id === scope.source.repository_id);
     const checked = validate(proposal, { scope, snapshotKeys, redactor, repositories,
-      stageStop: stageStop === true && scope.stage_stop_enabled === true });
+      stageStop: stageStop === true && scope.stage_stop_enabled === true,
+      projectId: target?.binding?.projectId ?? target?.projectId }); // the call's project, never the proposal's
     if (!checked.ok) return reply(400, checked.reason);
     const { action, args } = checked.payload;
     const card_key = args.card_key || null;
@@ -468,6 +469,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         return reply(409, DESTINATION_CHANGED);
     }
     const effects = deriveEffects(action, args, before, creationTarget);
+    if (args.agent && (!effects.stages.includes('code') || before?.stage_runs?.code?.status === 'dispatched'))
+      return reply(409, `There is no new build on ${card_key} to choose an agent for.`);
     const repositoryPath = repositories?.find((repo) => repo.id === repositoryId).path;
     if (agentLive && (UNSAFE_DISPLAY.test(effects.text) || UNSAFE_DISPLAY.test(repositoryPath)))
       return reply(400, 'Invalid display character.');
@@ -736,9 +739,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const proposal = { action: entry.payload.action, args: { ...entry.payload.args } };
         if (proposal.action === 'create_card' && !entry.binding) delete proposal.args.repository_id;
         const checked = validate(proposal, { scope, snapshotKeys, redactor,
-          repositories: entry.binding ? [repository] : undefined, stageStop: stopping && scope.stage_stop_enabled === true });
+          repositories: entry.binding ? [repository] : undefined, stageStop: stopping && scope.stage_stop_enabled === true,
+          projectId: entry.binding?.projectId ?? entry.project_id });
         if (!checked.ok || canonical(checked.payload.args) !== canonical(entry.payload.args) ||
-            (!stopping && canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects))) state = entry.payload.args.description ? 'expired' : 'refused';
+            (!stopping && canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects))) state = entry.payload.args.description || entry.payload.args.agent ? 'expired' : 'refused';
       }
       const dispatchGrant = checkBeforeSend?.();
       if (dispatchGrant?.reason === 'action-expired') state = 'expired';
@@ -832,7 +836,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
             : `${target} changed and work started.`
             : state === 'done, start failed' ? `${target} changed, but work did not start.`
               : state === 'done' ? `${target} ${entry.payload.action === 'delete_card' ? 'was deleted' : 'changed'}.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
-      if (stageStopping || (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed')))
+      if (stageStopping || result?.agentUnused || (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed')))
         sentence = detail;
       else if (entry.payload.args.description && result?.card?.github_sync_error)
         sentence = state === 'done' ? detail : `${sentence} ${detail}`;

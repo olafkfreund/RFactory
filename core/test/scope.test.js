@@ -682,6 +682,24 @@ test('projects.allow: 1 to 50 unique project ids, nothing else', () => {
   } finally { f.cleanup(); }
 });
 
+test('projects.allow build_agents: a non-empty list of known agents, without needing elevated builds', () => {
+  const f = fixture();
+  try {
+    const id = 'repo:2';
+    for (const build_agents of [['claude'], ['codex', 'antigravity'], ['claude', 'codex', 'antigravity']]) {
+      f.scope.projects = { allow: [{ id, build_agents }] };
+      assert.deepEqual(f.load(), f.scope);
+      f.scope.elevated_builds_enabled = false;
+      assert.deepEqual(f.load(), f.scope);
+      delete f.scope.elevated_builds_enabled;
+    }
+    for (const build_agents of [[], ['codex', 'codex'], ['gemini'], ['Codex'], ['toString'], [1], [['codex']], 'codex', {}, null]) {
+      f.scope.projects = { allow: [{ id, build_agents }] };
+      assert.throws(() => f.load(), /invalid-projects/, JSON.stringify({ build_agents }));
+    }
+  } finally { f.cleanup(); }
+});
+
 test('MCP write key scope is accepted', () => {
   const f = fixture();
   try {

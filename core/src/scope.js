@@ -288,7 +288,10 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     const allow = scope.projects?.allow;
     if (!onlyKey(scope.projects, 'allow') || !Array.isArray(allow) || allow.length < 1 || allow.length > 50 ||
         !allow.every((p) => p && !Array.isArray(p) && Object.keys(p).every((key) =>
-          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes', 'hearing_capture'].includes(key)) && typeof p.id === 'string' &&
+          ['id', 'github_read', 'jira_read', 'jira_write', 'providers', 'confluence_notes', 'hearing_capture', 'build_agents'].includes(key)) && typeof p.id === 'string' &&
+          (!Object.hasOwn(p, 'build_agents') || (Array.isArray(p.build_agents) && p.build_agents.length > 0 &&
+            new Set(p.build_agents).size === p.build_agents.length &&
+            p.build_agents.every((agent) => ['claude', 'codex', 'antigravity'].includes(agent)))) &&
           (!Object.hasOwn(p, 'hearing_capture') || typeof p.hearing_capture === 'boolean') &&
           /^(repo:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(p.id)) ||
         new Set(allow.map((p) => p.id)).size !== allow.length) throw new Error('invalid-projects');
