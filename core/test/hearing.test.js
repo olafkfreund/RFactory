@@ -1008,3 +1008,24 @@ test('#192 a completed request is still not replayed', () => {
     ["show me what's blocked?", "show me what's blocked? Maybe check the board."],
   ]) assert.equal(quietThen(first, second).length, 1, first);
 });
+
+test('#188 delete, remove and archive requests are actions; talk about a delete stays a question', () => {
+  for (const [text, kind] of Object.entries({
+    'delete card FCT 12': 'action',
+    'remove the card about the login timeout': 'action',
+    'archive FCT-12': 'action',
+    'please delete the card about the login timeout.': 'action',
+    'why did you delete that card?': 'question',
+  })) {
+    const { clock, addressed, heard } = setup();
+    heard('a', `Factory, ${text}`);
+    clock.tick(1500);
+    assert.equal(addressed[0]?.kind, kind, text);
+  }
+  const clock = fakeClock();
+  const addressed = [];
+  const { heard } = createHearing({ clock, captionsMode: true, onAddressed: (item) => addressed.push(item) });
+  heard({ id: 'a', speaker: 'Owner', text: 'Factory delete the card about the login timeout.' });
+  clock.tick(1500);
+  assert.equal(addressed[0]?.kind, 'action');
+});

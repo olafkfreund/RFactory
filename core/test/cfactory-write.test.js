@@ -280,8 +280,8 @@ test('failed connection sends nothing and a later action reconnects', async (t) 
 
 test('never-allowed actions throw before any tool call', async (t) => {
   const s = setup(t);
-  for (const action of ['delete_card', 'import_cards', 'sync_card_github',
-    'connect_git', 'set_credential', 'install_repository', 'cfactory_get_card']) {
+  for (const action of ['import_cards', 'sync_card_github',
+    'connect_git', 'set_credential', 'install_repository', 'cfactory_get_card', 'cfactory_delete_card']) {
     await assert.rejects(s.writer.apply(action, {}, before), /write-action-not-allowed/);
   }
   assert.equal(s.calls.length, 0);
@@ -294,7 +294,7 @@ test('key shape is checked and key never appears in output, errors or redaction'
   assert.ok(!JSON.stringify(result).includes(KEY));
   assert.ok(!s.redactor.logSafe(`problem ${KEY}`).includes(KEY));
   assert.ok(!JSON.stringify(s.redactor.toModel({ value: KEY })).includes(KEY));
-  await assert.rejects(s.writer.apply('delete_card', {}, before), (error) => !error.message.includes(KEY));
+  await assert.rejects(s.writer.apply('import_cards', {}, before), (error) => !error.message.includes(KEY));
   fs.writeFileSync(s.file, 'invalid', { mode: 0o600 });
   assert.throws(() => createCfactoryWriter({ writeKeyFile: s.file, redactor: makeRedactor([]) }), /invalid-write-key/);
 });
@@ -575,4 +575,28 @@ test('started is null after a lost reply and absent before the send and on stop'
   assert.equal('started' in refusedLocally, false);
   const stop = setup(t, reply(stopped), listStop);
   assert.equal('started' in await stop.writer.apply('stop_stage', stopArgs), false);
+});
+
+test('delete sends only the card key once and reports the confirmed delete', async (t) => {
+  const s = setup(t, reply({ card_key: 'FCT-9', deleted: true }));
+  const result = await s.writer.apply('delete_card', { card_key: 'FCT-9' }, before);
+  assert.deepEqual(s.calls, [{ name: 'cfactory_delete_card', arguments: { card_key: 'FCT-9' } }]);
+  assert.deepEqual(result, { outcome: 'done', detail: 'Card deleted.', card: null });
+});
+
+test('a delete is never done unless CFactory confirms it for that key', async (t) => {
+  const failed = [{ error: 'card not found' }, { error: 'forbidden', card_key: 'FCT-9', deleted: true }];
+  const uncertain = [{ card_key: 'FCT-8', deleted: true }, { card_key: 'FCT-9', deleted: 'true' }, { card_key: 'FCT-9' },
+    { deleted: true }, { error: 'Internal error' }, {}, []];
+  const cases = [...failed.map((value) => [reply(value), 'failed']), ...uncertain.map((value) => [reply(value), 'uncertain']),
+    [{ isError: true, content: [{ type: 'text', text: '{"card_key":"FCT-9","deleted":true}' }] }, 'uncertain'],
+    [{ content: [{ type: 'text', text: 'deleted' }] }, 'uncertain'],
+    [() => new Promise(() => {}), 'uncertain']];
+  for (const [response, outcome] of cases) {
+    const s = setup(t, response);
+    const result = await s.writer.apply('delete_card', { card_key: 'FCT-9' }, before);
+    assert.equal(result.outcome, outcome, JSON.stringify(response));
+    assert.equal(result.card, null);
+    assert.equal(s.calls.length, 1);
+  }
 });
