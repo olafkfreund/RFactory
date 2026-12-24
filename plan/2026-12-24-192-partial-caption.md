@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 192
 tiers:
   1: "standard — a local change to the per-slot dedupe in the hearing, with regression tests"
