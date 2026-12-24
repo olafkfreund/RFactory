@@ -49,9 +49,12 @@ starts.
 - After `deriveEffects`, a proposal with `agent` is refused (409, "There is no
   new build on FCT-12 to choose an agent for.") when `effects.stages` has no
   `code`, or the card's code stage is already `dispatched`.
-- `submitAgent` (MCP agent keys) refuses any proposal with `agent` with 403,
-  which `web/agent-tools.js` already maps to `action-refused`. Agent keys cannot
-  name an agent (owner question 1). `web/agent-tools.js` does not change.
+- MCP agent keys that may propose actions may name an agent too (owner decision,
+  2026-12-24). `submitAgent` goes through the same `submit`, so the project list,
+  the elevation grant, the refusals above and page approval all apply unchanged.
+  `propose_action` already takes a free `args` object, so its input schema does
+  not change; the `action` output filter in `web/agent-tools.js` gains
+  `args.agent`, so the proposing agent sees what is pending.
 - The spoken sentence after approval uses the sink's detail when the sink flags
   `agentUnused`, in place of "starts a build" or "already finished".
 
@@ -126,10 +129,10 @@ the need for a CFactory and AIFactory that take the argument, and:
   elevated builds off in an incident would stop RFactory from starting.
 - **Parse the agent from the request text in code.** A second parser beside the
   brain, for the same words.
-- **Let MCP agent keys name an agent.** The intent asks only for spoken and
-  typed requests; widening who may pick can be added later.
-- **Add `agent` to the history field filters** (`web/agent-tools.js`,
-  `core/src/rfactory-client.js`). `effects.text`, which they keep, names it.
+- **Refuse MCP agent keys that name an agent.** Safer by default, but the owner
+  chose to allow it: page approval and the project list still decide.
+- **Add `agent` to the history field filter in `core/src/rfactory-client.js`.**
+  `effects.text`, which it keeps, names it.
 
 ## Risks
 
@@ -165,9 +168,11 @@ All pre-merge checks use fake CFactory, brain and clock (`node --test`).
   typed and spoken phrasings.
 - O2: `core/test/scope.test.js`: `build_agents` accepted; empty, duplicate,
   unknown or non-array rejected. `web/test/actions.test.js`: no list, elevated
-  off, unlisted agent, unknown name, wrong action and MCP submission are each
+  off, unlisted agent, unknown name and wrong action are each
   refused with their reason and nothing is sent; a list changed before approval
-  expires the card; a request with no agent is unchanged.
+  expires the card; a request with no agent is unchanged. An MCP submission
+  naming a listed agent becomes a pending action that needs page approval, and
+  an unlisted one is refused.
 - O3: `core/test/cfactory-write.test.js`: a tool schema without `agent` gives
   `agent-unsupported` and no `callTool`. A code reply with a different or missing
   `agent_used` is flagged. `web/test/actions.test.js`: the spoken sentence and
