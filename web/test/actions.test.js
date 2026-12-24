@@ -2387,3 +2387,114 @@ test('revoke only: expiry, call end, switches off, plan_card and another grant s
   await f.revoke(second.grant_id);
   assert.deepEqual([f.sent, f.stopRows()], [[], []]);
 });
+
+const deleteProposal = { action: 'delete_card', args: { card_key: 'FCT-9' } };
+const deleted = { outcome: 'done', detail: 'Card deleted.', card: null };
+const busyText = 'FCT-9 has a stage running or queued. Nothing was deleted.';
+async function deleteFixture(options = {}) {
+  const f = setup({ propose: async () => deleteProposal, result: deleted, ...options });
+  await f.manager.recover();
+  await f.manager.startCall(1);
+  return { ...f, request: () => f.manager.request('delete FCT-9', 'Caller') };
+}
+
+test('a delete waits for approval, is sent once and says the card was deleted', async () => {
+  const f = await deleteFixture();
+  const { status, action } = await f.request();
+  assert.equal(status, 202);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await approve(f, action)).text, 'FCT-9 was deleted.');
+  assert.equal((await approve(f, action)).status, 409);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].slice(0, 2), ['delete_card', { card_key: 'FCT-9' }]);
+  assert.equal(f.entries.at(-1).state, 'done');
+});
+
+test('a delete for an unknown key or another project is refused and nothing is sent', async () => {
+  for (const options of [
+    { propose: async () => ({ action: 'delete_card', args: { card_key: 'FCT-8' } }) },
+    { getCard: async () => ({ card: {}, inRepository: false }) },
+  ]) {
+    const f = await deleteFixture(options);
+    assert.equal((await f.request()).status, 400);
+    assert.deepEqual(f.manager.list().pending, []);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('a card gone or moved out of the project after the proposal is not deleted', async () => {
+  for (const later of [() => ({ error: 'card not found' }), (card) => ({ card, inRepository: false }),
+    () => { throw new Error('gone'); }]) {
+    let gone = false;
+    const card = { card_key: 'FCT-9', title: 'Card', updated_at: '2026-11-17T11:00:00Z', stage_runs: {} };
+    const f = await deleteFixture({ getCard: async () => gone ? later(card) : { card, inRepository: true } });
+    const { action } = await f.request();
+    gone = true;
+    assert.equal((await approve(f, action)).status, 409);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('a card with an unfinished stage is not proposed for delete, or deleted if one starts later', async () => {
+  for (const status of ['queued', 'dispatched', 'stopping', 'starting', 'running']) {
+    const f = await deleteFixture();
+    f.card.stage_runs.code = { status };
+    assert.deepEqual(await f.request(), { status: 409, text: busyText }, status);
+    assert.deepEqual(f.manager.list().pending, []);
+    delete f.card.stage_runs.code;
+    const { action } = await f.request();
+    f.card.stage_runs.code = { status };
+    f.card.updated_at = '2026-11-17T11:10:00Z'; // the busy reason still wins over "expired"
+    const approved = await approve(f, action);
+    assert.deepEqual([approved.status, approved.text], [409, busyText], status);
+    assert.equal(f.entries.at(-1).state, 'refused');
+    assert.deepEqual(f.calls, []);
+  }
+  for (const stage_runs of [{ code: { status: 'done' } }, { code: { status: 'failed' } }, { test: { status: 'stopped' } }, undefined]) {
+    const f = await deleteFixture();
+    f.card.stage_runs = stage_runs;
+    const { action } = await f.request();
+    assert.equal((await approve(f, action)).status, 200);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('with elevated builds a delete needs a branch-write grant until it is sent', async () => {
+  const f = await elevationFixture('delete_card', { result: deleted });
+  assert.equal((await f.request()).status, 403);
+  await f.grant();
+  const { status, action } = await f.request();
+  assert.equal(status, 202);
+  f.expire();
+  assert.equal((await approve(f, action)).status === 200, false);
+  assert.deepEqual(f.calls, []);
+  const off = await deleteFixture();
+  assert.equal((await approve(off, (await off.request()).action)).status, 200);
+});
+
+test('an agent key may not propose a delete', async () => {
+  const f = setup();
+  await f.manager.recover();
+  await f.manager.startCall(1, { binding, grantCtx: { isLive: () => true } });
+  assert.deepEqual(await f.manager.submitAgent('agent', binding.projectId, 1, deleteProposal, () => projectView(f)),
+    { status: 400, text: "I can't do that." });
+  assert.deepEqual(f.manager.list().pending, []);
+  assert.deepEqual(f.calls, []);
+});
+
+test('an uncertain delete under a grant leaves Revoke nothing to report', async () => {
+  const stops = [];
+  const f = await elevationFixture('delete_card', { stageStop: true, writer: { apply: async (action, ...rest) => {
+    if (action !== 'delete_card') stops.push([action, ...rest]);
+    return { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null, started: null };
+  } } });
+  const { grant_id } = await f.grant();
+  const { action } = await f.request();
+  assert.equal((await approve(f, action)).text, "I'm not sure FCT-9 went through; check the board.");
+  assert.equal(f.entries.at(-1).state, 'uncertain');
+  const before = f.entries.length;
+  assert.equal((await f.grants.revoke(owner, { grantId: grant_id })).status, 200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.entries.slice(before), []);
+  assert.deepEqual(stops, []);
+});

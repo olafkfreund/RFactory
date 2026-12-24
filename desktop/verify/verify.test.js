@@ -321,8 +321,10 @@ else if (decided) {
   const id = route === '/api/shares/stop' ? JSON.parse(val('--data')).id : route.split('/')[3];
   const share = state => ({ type: 'share-updated', share: { id, view: 'board', state } });
   const act = (state, extra) => ({ type: 'action-updated', action: { id: 'act-1', action: 'create_card', state, ...extra } });
+  const del = state => ({ type: 'action-updated', action: { id: 'act-2', action: 'delete_card', card_key: 'TST-9', state } });
   const rows = route === '/api/shares/stop' ? [share('stopping'), share('stopped')]
     : route.startsWith('/api/shares/') ? [share('approved'), share('running')]
+      : route.includes('/act-2/') ? [del(route.endsWith('/reject') ? 'rejected' : 'done')]
       : route.endsWith('/reject') ? [act('rejected')] : [act('done', { card: { card_key: 'TST-9' } })];
   if (route.endsWith('/approve') && route.startsWith('/api/actions/')) reply = { text: 'done', action: { card: { card_key: 'TST-9' } } };
   fs.appendFileSync(work + '/events.jsonl', rows.map(row => JSON.stringify({ received_at: at, ...row })).join('\\n') + '\\n');
@@ -366,7 +368,7 @@ if (script.endsWith('/callevents.js')) {
   fs.writeFileSync(path.join(work, 'view.png'), ${JSON.stringify(screen)});
   console.log('in-call');
   const { turns } = require(path.join(path.dirname(script), 'standup.js'));
-  const spoken = turns(10, 'platform', [guest], process.env.VERIFY_SCENARIO || 'standup');
+  const spoken = turns(10, 'platform', [guest], process.env.VERIFY_SCENARIO || 'standup',\n    process.env.VERIFY_STANDUP_CREATE_CARD === '1');
   const actionsOff = /(?:^|,)actions=404(?:,|$)/.test(process.env.VERIFY_FEATURES || '');
   setInterval(() => {
     if (fs.existsSync(path.join(work, 'end'))) process.exit(0);
@@ -385,7 +387,7 @@ if (script.endsWith('/callevents.js')) {
         const shareId = id === 'issues' ? 'share-2' : 'share-1';
         if (turn.kind === 'share') rows.push({ type: 'share-updated', share: { id: shareId, view: 'board', state: 'proposed' } },
           { type: 'share-pending', share: { id: shareId, view: 'board', state: 'proposed', hash: 'a'.repeat(64) } });
-        if (kind === 'action') rows.push({ type: 'action-pending', action: { id: 'act-1', action: 'create_card', state: 'pending', hash: 'b'.repeat(64) } });
+        if (kind === 'action') rows.push({ type: 'action-pending', action: { ...(id === 'cleanup'\n          ? { id: 'act-2', action: 'delete_card', card_key: 'TST-9' } : { id: 'act-1', action: 'create_card' }), state: 'pending', hash: 'b'.repeat(64) } });
         if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: ${statusGeneration},
           set: { id: 'synthetic-set', notes: [id === 'decision' ? { id: 'dec', kind: 'decision', text: 'ship the login fix' }
             : { id: 'new', kind: 'action', text: 'update the runbook', owner: 'Dev' }] } });
@@ -1411,7 +1413,12 @@ test('standup demo approves the card only behind the double key', () => {
   assert.equal(gated.status, 0, gated.stdout + gated.stderr);
   assert.ok(decisionsOf(gated).some(line => line.startsWith('POST /api/actions/act-1/approve?')));
   assert.match(gated.stdout, /^standup-card-key TST-9$/m);
-  assert.match(gated.stdout, /^NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-9 in CFactory$/m);
+  assert.ok(decisionsOf(gated).some(line => line.startsWith('POST /api/actions/act-2/approve?')), decisionsOf(gated).join('\n'));
+  assert.match(gated.stdout, /^PASS standup-card-cleanup$/m);
+  const stuck = standup({ env: { ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'dummy-project' },
+    decisionFail: 'act-2/approve' });
+  assert.equal(stuck.status, 1, stuck.stdout + stuck.stderr);
+  assert.match(stuck.stdout, /^FAIL standup-card-cleanup: delete TST-9 in CFactory$/m);
   for (const env of [{ ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1' },
     { ...demoEnv, VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'real-project' },
     { VERIFY_STANDUP_CREATE_CARD: '1', VERIFY_STANDUP_DISPOSABLE_PROJECT: 'dummy-project' }]) {

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { hasAllowedFields, validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText } = require('../src/actions/allowlist.js');
-const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress } = require('../src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const context = { scope: { source: { repository_id: 2 } }, snapshotKeys: new Set(['FCT-9']), redactor: makeRedactor([]) };
@@ -82,7 +82,7 @@ test('each action refuses an invalid or out-of-bounds argument', () => {
 });
 
 test('unknown, dangerous, extra and foreign inputs are refused', () => {
-  for (const action of ['unknown', 'delete_card', 'import_cards', 'sync_card_github',
+  for (const action of ['unknown', 'import_cards', 'sync_card_github',
     'create_git_connection', 'set_git_connection_credential', 'install', 'create_git_repository',
     'cfactory_delete_card']) refused(action, { card_key: 'FCT-9' });
   refused('run_card', { card_key: 'FCT-9', extra: 1 });
@@ -379,4 +379,29 @@ test('indented PEM continuations are refused in card previews', () => {
   }
   assert.equal(previewableText('Subsystems\nAuthentication\nConfiguration\nMonitoring', redactor), true);
   assert.equal(previewableText('Implement database caching', redactor), true);
+});
+
+test('delete_card takes only the key of a card on the snapshot', () => {
+  assert.deepEqual(ok('delete_card', { card_key: 'FCT-9' }).args, { card_key: 'FCT-9' });
+  for (const args of [{ card_key: 'FCT-8' }, { card_key: 'FCT-9', title: 'x' }, {}])
+    assert.equal(validate(proposal('delete_card', args), context).ok, false, JSON.stringify(args));
+});
+
+test('delete_card effects say there is no undo and the issue stays open', () => {
+  const base = { card_key: 'FCT-12', title: 'Login timeout' };
+  const effects = deriveEffects('delete_card', { card_key: 'FCT-12' }, { ...base, issue_ref: 'owner/repo#5' });
+  assert.deepEqual(effects, { startsWork: false, stages: [], github: false,
+    text: "Delete FCT-12, 'Login timeout'. RFactory cannot undo this. The linked issue owner/repo#5 stays open." });
+  assert.equal(deriveEffects('delete_card', { card_key: 'FCT-12' }, base).text,
+    "Delete FCT-12, 'Login timeout'. RFactory cannot undo this. Any linked issue is left open.");
+});
+
+test('a card is busy unless every stage run is known to be finished', () => {
+  for (const status of ['queued', 'dispatched', 'stopping', 'starting', 'running', 'something-new', undefined])
+    assert.equal(cardBusy({ stage_runs: { plan: { status: 'done' }, code: { status } } }), true, String(status));
+  assert.equal(cardBusy({ stage_runs: { code: null } }), true);
+  for (const status of ['done', 'failed', 'stopped'])
+    assert.equal(cardBusy({ stage_runs: { code: { status } } }), false, status);
+  assert.equal(cardBusy({ stage_runs: {} }), false);
+  assert.equal(cardBusy({}), false);
 });

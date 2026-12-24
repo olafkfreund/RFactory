@@ -392,7 +392,7 @@ if (( ${#joined[@]} >= 5 )); then
       note|leave) expected_kind=$turn ;;
       decision) expected_kind=note ;;
       share|issues) [[ $scenario == demo ]] && expected_kind=share ;;
-      card) [[ $scenario == demo ]] && expected_kind=action ;;
+      card|cleanup) [[ $scenario == demo ]] && expected_kind=action ;;
     esac
     dir="$work/$id"
     cp -- "$wavs/$wav.wav" "$dir/$turn.wav"

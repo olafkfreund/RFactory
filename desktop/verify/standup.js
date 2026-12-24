@@ -32,6 +32,8 @@ const demoLines = [
     { kind: 'decision', pattern: /\blogin\b/i, words: 'ship login friday' }],
   ['card', 'p5', 'action', 'please create a card for the login timeout.'],
   ['note', 'p1', 'note', 'please note an action item for Dev: update the runbook by Friday.'],
+  // #188: removes the card the demo created; only with card creation on
+  ['cleanup', 'p5', 'action', 'please delete the card about the login timeout.'],
   ['leave', 'p1', 'leave', 'goodbye.'],
 ];
 
@@ -44,7 +46,7 @@ function participants(n = 6) {
   }));
 }
 
-function turns(n, mode, joined, scenario = 'standup') {
+function turns(n, mode, joined, scenario = 'standup', createCard = false) {
   if (!modes.includes(mode)) throw new Error('invalid mode');
   if (!scenarios.includes(scenario)) throw new Error('invalid scenario');
   const guests = participants(n);
@@ -52,7 +54,7 @@ function turns(n, mode, joined, scenario = 'standup') {
   const present = joined ? guests.filter(guest => joined.includes(guest.id)) : guests;
   if (!present.length) return [];
   if (scenario === 'demo') {
-    const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines];
+    const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines.filter(([id]) => createCard || id !== 'cleanup')];
     // a project with several repositories refuses a card request that names none
     const repo = process.env.VERIFY_STANDUP_CARD_REPO?.trim();
     return lines.filter(([, id]) => present.some(guest => guest.id === id)).map(([id, guestId, kind, phrase, note]) => {
@@ -78,8 +80,8 @@ function turns(n, mode, joined, scenario = 'standup') {
   return script;
 }
 
-function manifest(n, mode, scenario = 'standup') {
-  if (scenario === 'demo') return turns(n, mode, undefined, scenario);
+function manifest(n, mode, scenario = 'standup', createCard = false) {
+  if (scenario === 'demo') return turns(n, mode, undefined, scenario, createCard);
   // The first joined guest owns the shared turns, so prebuild each guest's WAVs.
   return [...turns(n, mode), ...participants(n).slice(1).flatMap(({ id }) =>
     turns(n, mode, [id]).filter(turn => turn.wav !== turn.id))];
@@ -156,16 +158,21 @@ function shareFlow(events) {
   return { pending, id, running, end, unavailable };
 }
 
-function cardFlow(events) {
-  const pending = events.find(event => event.type === 'action-pending' && event.action?.action === 'create_card');
+const actionOf = turn => turn.id === 'cleanup' ? 'delete_card' : 'create_card';
+// a request that starts with a delete verb, as the server's hearing reads it
+const DELETES = /^\W*(?:please\W+)?(?:(?:can|could|would|will) you\W+(?:please\W+)?)?(?:delete|remove|archive)\b/i;
+
+function cardFlow(events, action = 'create_card') {
+  const pending = events.find(event => event.type === 'action-pending' && event.action?.action === action);
   const id = pending?.action?.id;
   const end = id && events.find(event => event.type === 'action-updated' && event.action?.id === id &&
     finalCard.includes(event.action.state));
   return { pending, id, end };
 }
 
-// The next approval call a demo turn needs, or null: approve then stop the share, reject (or, behind the gate, approve) the card
-function decide(turn, events, decisions = [], { createCard = false } = {}) {
+// The next approval call a demo turn needs, or null: approve then stop the share, reject (or, behind the gate, approve) the card.
+// A delete is approved only for the key this run created.
+function decide(turn, events, decisions = [], { createCard = false, createdKey } = {}) {
   const sent = (kind, id, verb) => decisions.find(item => item.kind === kind && item.id === id && item.verb === verb);
   if (turn.kind === 'share') {
     const { pending, id, running } = shareFlow(events);
@@ -174,9 +181,10 @@ function decide(turn, events, decisions = [], { createCard = false } = {}) {
     if (!approved) return validHash(pending.share.hash) ? { kind: 'shares', id, verb: 'approve', hash: pending.share.hash } : null;
     if (approved.ok === true && running && !sent('shares', id, 'stop')) return { kind: 'shares', id, verb: 'stop' };
   } else if (turn.kind === 'action') {
-    const { pending, id } = cardFlow(events);
+    const { pending, id } = cardFlow(events, actionOf(turn));
     if (!pending || !validId(id) || !validHash(pending.action.hash) || decisions.some(item => item.kind === 'actions' && item.id === id)) return null;
-    return { kind: 'actions', id, verb: createCard ? 'approve' : 'reject', hash: pending.action.hash };
+    const approve = createCard && (turn.id !== 'cleanup' || (!!createdKey && pending.action.card_key === createdKey));
+    return { kind: 'actions', id, verb: approve ? 'approve' : 'reject', hash: pending.action.hash };
   }
   return null;
 }
@@ -230,6 +238,8 @@ function evaluate(turn, events, options, waits) {
   const question = questionsList[0];
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
+    // #188: the two action turns share their words; only the delete verb tells a late transcript apart
+    (turn.kind === 'action' && DELETES.test(question.text) !== (turn.id === 'cleanup')) ||
     (turn.kind !== 'ask' && question.kind !== turn.kind) ||
     // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
     // question, one shared content word, so a late transcript of another turn cannot pass
@@ -272,7 +282,7 @@ function evaluate(turn, events, options, waits) {
         return finish(settle(outcome));
       }
     } else if (turn.kind === 'action') {
-      const { end } = cardFlow(after);
+      const { end } = cardFlow(after, actionOf(turn));
       if (end && inTime(end, waits.turn)) {
         result.card = end;
         const wanted = createCard ? doneCard.includes(end.action.state) : end.action.state === 'rejected';
@@ -296,7 +306,7 @@ function evaluate(turn, events, options, waits) {
   if (turn.kind === 'update') return finish(pending);
   if (!result.question) return finish(timeout(heardWait, 'no question'));
   const missingWhat = { leave: 'spoken stop not confirmed', note: turn.note ? `no new ${turn.note.kind}` : 'no new action item',
-    share: 'no share outcome', action: cardFlow(events).pending ? 'no card outcome' : 'no card proposal' };
+    share: 'no share outcome', action: cardFlow(events, actionOf(turn)).pending ? 'no card outcome' : 'no card proposal' };
   return finish(timeout(turn.kind === 'leave' ? waits.leave : waits.turn, missingWhat[turn.kind] ?? 'no answer'));
 }
 
@@ -322,8 +332,8 @@ function reportRun(events, runLog, mode, waits, options = {}) {
   const guests = runLog.filter(record => record.rec === 'guest');
   const guestIds = guests.filter(record => record.joined === true).map(record => record.id);
   const n = guests.length || 6;
-  const ordered = turns(n, mode, undefined, scenario);
-  const present = new Map(turns(n, mode, guestIds, scenario).map(turn => [turn.id, turn]));
+  const ordered = turns(n, mode, undefined, scenario, options.createCard);
+  const present = new Map(turns(n, mode, guestIds, scenario, options.createCard).map(turn => [turn.id, turn]));
   const records = new Map(runLog.filter(record => record.rec === 'turn').map(record => [record.id, record]));
   const stop = runLog.findLast(record => record.rec === 'stop');
   const early = runLog.some(record => record.rec === 'reader' && record.exited_early);
@@ -342,9 +352,9 @@ function reportRun(events, runLog, mode, waits, options = {}) {
     : turn.kind === 'update' ? [`${turn.id}-no-wake`]
       : [`${turn.id}-heard`, `${turn.id}-speaker`,
         ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : turn.kind === 'share' ? shareChecks(turn)
-          : turn.kind === 'action' ? (actionsOff ? ['card-answered'] : ['card-proposed', 'card-decided']) : [turn.id]),
+          : turn.kind === 'action' ? (actionsOff ? [`${turn.id}-answered`] : [`${turn.id}-proposed`, `${turn.id}-decided`]) : [turn.id]),
         ...(turn.id === 'note' ? ['note-owner'] : [])];
-  let card;
+  let card, deleted;
   value('guests', `${guestIds.length}/${n}`);
   for (const guest of participants(n)) check(guestIds.includes(guest.id), `guest-${guest.id}`, 'guest did not join');
 
@@ -428,20 +438,21 @@ function reportRun(events, runLog, mode, waits, options = {}) {
             stop?.ok === false ? 'decision call failed' : end ? `share ${end.share.state}` : reason);
         }
       } else if (turn.kind === 'action' && actionsOff) {
-        if (question) check(ok, 'card-answered', reason);
-        else report('SKIP', 'card-answered');
-        for (const name of ['card-proposed', 'card-decided']) report('NOT CHECKED', name, 'changes are turned off on this deployment');
+        if (question) check(ok, `${turn.id}-answered`, reason);
+        else report('SKIP', `${turn.id}-answered`);
+        for (const step of ['proposed', 'decided']) report('NOT CHECKED', `${turn.id}-${step}`, 'changes are turned off on this deployment');
       } else if (turn.kind === 'action') {
-        const flow = cardFlow(question ? window.slice(window.indexOf(question) + 1) : []);
-        card = flow.end;
-        if (!question) for (const name of ['card-proposed', 'card-decided']) report('SKIP', name);
+        const flow = cardFlow(question ? window.slice(window.indexOf(question) + 1) : [], actionOf(turn));
+        if (turn.id === 'cleanup') deleted = flow.end;
+        else card = flow.end;
+        if (!question) for (const step of ['proposed', 'decided']) report('SKIP', `${turn.id}-${step}`);
         else if (!flow.pending) {
-          check(false, 'card-proposed', reason);
-          report('SKIP', 'card-decided');
+          check(false, `${turn.id}-proposed`, reason);
+          report('SKIP', `${turn.id}-decided`);
         } else {
-          report('PASS', 'card-proposed');
+          report('PASS', `${turn.id}-proposed`);
           const sent = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.id === flow.id);
-          check(ok, 'card-decided', !sent ? 'no decision sent' : sent.ok !== true ? 'decision call failed' : reason);
+          check(ok, `${turn.id}-decided`, !sent ? 'no decision sent' : sent.ok !== true ? 'decision call failed' : reason);
         }
       } else if (question) {
         check(ok, `${turn.id}-answered`, reason);
@@ -468,7 +479,7 @@ function reportRun(events, runLog, mode, waits, options = {}) {
     else if (seen === null) report('NOT CHECKED', 'share-visible', "tesseract and magick are needed to read the guests' screenshots");
     else check(seen === true, 'share-visible', 'no guest screenshot showed the board');
     // the key comes from the stream, or from the approve reply when the stream missed it
-    const approved = runLog.find(item => item.rec === 'decision' && item.kind === 'actions' && item.verb === 'approve' && item.ok === true);
+    const approved = runLog.find(item => item.rec === 'decision' && item.turn === 'card' && item.verb === 'approve' && item.ok === true);
     const key = [card?.action?.card?.card_key, approved?.card].find(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(item));
     const state = card?.action?.state;
     if (actionsOff) report('NOT CHECKED', 'card-created', 'changes are turned off on this deployment');
@@ -479,8 +490,11 @@ function reportRun(events, runLog, mode, waits, options = {}) {
     if (state === 'uncertain') {
       report('NOT CHECKED', 'card-cleanup', 'the result was uncertain; check the board for a new card and delete it in CFactory');
     } else if (doneCard.includes(state) || approved) {
-      report('NOT CHECKED', 'card-cleanup', key ? `RFactory cannot delete a card; delete ${key} in CFactory`
-        : 'RFactory cannot delete a card; find the new card on the board and delete it in CFactory');
+      const removed = deleted?.action?.state;
+      if (removed === 'done') report('PASS', 'card-cleanup');
+      else if (removed === 'uncertain') report('NOT CHECKED', 'card-cleanup', `the delete result was uncertain; check the board and delete ${key} in CFactory`);
+      else if (!key) report('NOT CHECKED', 'card-cleanup', 'find the new card on the board and delete it in CFactory');
+      else check(false, 'card-cleanup', `delete ${key} in CFactory`);
     }
   }
   for (const [name, why] of [
@@ -526,14 +540,14 @@ function main([command, ...args]) {
     waits[key] = Number(process.env[env]);
   }
   if (command === 'manifest' && args.length === 2) {
-    for (const turn of manifest(...args, scenario)) console.log([turn.wav, turn.guest.voice, turn.guest.scale, turn.text].join('\t'));
+    for (const turn of manifest(...args, scenario, createCard)) console.log([turn.wav, turn.guest.voice, turn.guest.scale, turn.text].join('\t'));
   } else if (command === 'turns' && args.length >= 3) {
     const [n, mode, ...ids] = args;
     const joined = ids.flatMap(id => id.split(/[,\s]+/).filter(Boolean));
-    for (const turn of turns(n, mode, joined, scenario)) console.log([turn.id, turn.guest.id, turn.wav].join('\t'));
+    for (const turn of turns(n, mode, joined, scenario, createCard)) console.log([turn.id, turn.guest.id, turn.wav].join('\t'));
   } else if (command === 'state' && args.length === 5) {
     const [id, file, start, askedAt, mode] = args;
-    const turn = turns(10, mode, undefined, scenario).find(item => item.id === id);
+    const turn = turns(10, mode, undefined, scenario, createCard).find(item => item.id === id);
     if (!turn || !/^\d+$/.test(start) || !Number.isFinite(time(askedAt))) throw new Error('invalid turn');
     const cursor = Number(start);
     const events = read(file, true);
@@ -544,12 +558,15 @@ function main([command, ...args]) {
     console.log(state.state === 'done' ? `done ${state.pause}` : state.reason ? `failed ${state.reason}` : state.state);
   } else if (command === 'decide' && args.length === 5 && scenario === 'demo') {
     const [id, file, start, log, mode] = args;
-    const turn = turns(10, mode, undefined, scenario).find(item => item.id === id);
+    const turn = turns(10, mode, undefined, scenario, createCard).find(item => item.id === id);
     if (!turn || !/^\d+$/.test(start)) throw new Error('invalid turn');
     const events = read(file, true);
     const cursor = Number(start);
     if (!Number.isSafeInteger(cursor) || cursor > events.length) throw new Error('invalid cursor');
-    const next = decide(turn, events.slice(cursor), read(log).filter(item => item.rec === 'decision' && item.turn === id), options);
+    const sent = read(log).filter(item => item.rec === 'decision');
+    // the card turn's approve reply names the card this run created: the only one a delete may be approved for
+    const createdKey = sent.find(item => item.turn === 'card' && item.verb === 'approve' && item.ok === true)?.card;
+    const next = decide(turn, events.slice(cursor), sent.filter(item => item.turn === id), { ...options, createdKey });
     console.log(next ? [next.verb, next.kind, next.id, ...(next.hash ? [next.hash] : [])].join(' ') : 'wait');
   } else if (command === 'access' && args.length === 2) {
     console.log(meetingAccess(...args));

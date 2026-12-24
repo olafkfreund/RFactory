@@ -539,6 +539,9 @@ const lib = require('./standup.js');
 const shareId = 'share-1', actionId = 'act-1', shareHash = 'a'.repeat(64), actionHash = 'b'.repeat(64);
 const share = (type, state, extra = {}) => ({ type, share: { id: shareId, view: 'board', state, ...extra } });
 const act = (type, state, extra = {}) => ({ type, action: { id: actionId, action: 'create_card', state, ...extra } });
+const deleteId = 'act-2';
+const del = (type, state, extra = {}) => ({ type, action: { id: deleteId, action: 'delete_card', card_key: 'TST-9', state, ...extra } });
+const deleteFlow = (state = 'done') => [del('action-pending', 'pending', { hash: actionHash }), del('action-updated', state)];
 const shareFlow = [share('share-updated', 'proposed'), share('share-pending', 'proposed', { hash: shareHash }),
   share('share-updated', 'approved'), share('share-updated', 'running'), share('share-updated', 'stopping'),
   share('share-updated', 'stopped')];
@@ -547,7 +550,7 @@ const decision = (turn, kind, id, verb, ok = true) => ({ rec: 'decision', turn, 
 
 function demo({ mode = 'platform', changes = {}, createCard = false, features = {}, decisions, tail = [], missing = [], view = true } = {}) {
   const options = { scenario: 'demo', createCard, features };
-  const script = lib.turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id), 'demo');
+  const script = lib.turns(6, mode, participants().filter(guest => !missing.includes(guest.id)).map(guest => guest.id), 'demo', createCard);
   const events = [];
   const log = participants().map(guest => ({ rec: 'guest', id: guest.id, joined: !missing.includes(guest.id) }));
   const state = {};
@@ -558,7 +561,7 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
     const kind = turn.kind === 'ask' ? 'question' : turn.kind;
     const question = { type: 'question', kind, speaker: turn.guest.name,
       text: turn.text.slice('Hey Factory, '.length).toUpperCase().replace(/[^A-Z ]/g, '') };
-    const flows = { share: shareFlow.map(event => ({ ...event, share: { ...event.share, id: shareOf(turn.id) } })), action: cardFlow(createCard ? 'done' : 'rejected', createCard ? { card: { card_key: 'TST-9' } } : {}),
+    const flows = { share: shareFlow.map(event => ({ ...event, share: { ...event.share, id: shareOf(turn.id) } })), action: turn.id === 'cleanup' ? deleteFlow() : cardFlow(createCard ? 'done' : 'rejected', createCard ? { card: { card_key: 'TST-9' } } : {}),
       ask: [answer], leave: [stopping, stopped],
       note: [notes(turn.id === 'decision' ? { id: 'dec', kind: 'decision', text: 'We ship the login fix on Friday' } : action)] };
     const normal = turn.kind === 'update' ? [] : [question, ...flows[turn.kind]];
@@ -575,7 +578,10 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
       log.push(...['approve', 'stop'].map(verb => decision(turn.id, 'shares', shareOf(turn.id), verb)));
     }
     if (turn.id === 'share' && view !== 'none') log.push({ rec: 'share-view', seen: view });
-    if (turn.id === 'card' && !decisions) log.push(decision('card', 'actions', actionId, createCard ? 'approve' : 'reject'));
+    if (turn.id === 'card' && !decisions) {
+      log.push({ ...decision('card', 'actions', actionId, createCard ? 'approve' : 'reject'), ...(createCard ? { card: 'TST-9' } : {}) });
+    }
+    if (turn.id === 'cleanup' && !decisions) log.push(decision('cleanup', 'actions', deleteId, 'approve'));
     state[turn.id] = lib.turnState(turn, window, { mode, askedAt: asked_at, now: ended_at, notesBefore, seenBefore, ...options });
   }
   if (decisions) log.push(...decisions);
@@ -596,6 +602,9 @@ for (const mode of ['platform', 'audio']) {
     const list = lib.turns(6, mode, undefined, 'demo');
     assert.deepEqual(list.map(turn => turn.id), [...(mode === 'platform' ? ['warmup'] : []),
       'p1-update', 'share', 'issues', 'decision', 'card', 'note', 'leave']);
+    const gated = lib.turns(6, mode, undefined, 'demo', true);
+    assert.deepEqual(gated.map(turn => turn.id).slice(-3), ['note', 'cleanup', 'leave']);
+    assert.deepEqual(lib.manifest(6, mode, 'demo', true), gated);
     assert.deepEqual(list.map(turn => turn.guest.id).slice(mode === 'platform' ? 1 : 0), ['p1', 'p2', 'p3', 'p4', 'p5', 'p1', 'p1']);
     assert.ok(list.every(turn => turn.wav === turn.id));
     assert.deepEqual(lib.manifest(6, mode, 'demo'), list);
@@ -605,7 +614,7 @@ for (const mode of ['platform', 'audio']) {
       const heard = [];
       const hearing = createHearing({ notes: true, stageStop: true, testWatch: true,
         captionsMode: mode === 'platform', onAddressed: item => heard.push(item.kind) });
-      for (const turn of list) {
+      for (const turn of gated) {
         const text = comma ? turn.text : turn.text.replace('Hey Factory,', 'Hey Factory');
         hearing.heard({ id: turn.wav, speaker: turn.guest.name, text, settled: true, source: mode === 'audio' ? 'audio' : 'caption' });
         const want = { update: [], ask: ['question'], share: ['share'], action: ['action'], note: ['note'], leave: ['leave'] }[turn.kind];
@@ -701,17 +710,55 @@ test('demo card failures: no proposal, a refused or uncertain result, a failed d
   includes(unwanted.report, 'FAIL standup-card-decided: card done');
 });
 
-test('demo gated card creation reports the key for cleanup', () => {
-  const { report } = demo({ createCard: true });
-  includes(report, 'PASS standup-card-decided');
-  includes(report, 'PASS standup-card-created');
-  includes(report, 'standup-card-key TST-9');
-  includes(report, 'NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-9 in CFactory');
-  // the stream missed the result: the key from the approve reply still reaches the cleanup line
-  const missed = demo({ createCard: true, decisions: [decision('card', 'actions', actionId, 'approve')].map(item => ({ ...item, card: 'TST-10' })),
+test('demo gated card creation deletes the card it created', () => {
+  const { report, state } = demo({ createCard: true });
+  assert.equal(state.cleanup.state, 'done');
+  for (const line of ['PASS standup-card-decided', 'PASS standup-card-created', 'standup-card-key TST-9',
+    'PASS standup-cleanup-heard', 'PASS standup-cleanup-proposed', 'PASS standup-cleanup-decided', 'PASS standup-card-cleanup']) includes(report, line);
+  assert.doesNotMatch(report, /^FAIL /m);
+  const failLine = 'FAIL standup-card-cleanup: delete TST-9 in CFactory';
+  for (const flow of [deleteFlow('failed'), deleteFlow('refused'), deleteFlow().slice(0, 1), []]) {
+    includes(demo({ createCard: true, changes: { cleanup: ([q]) => [q, ...flow] } }).report, failLine);
+  }
+  includes(demo({ createCard: true, changes: { cleanup: ([q]) => [q, ...deleteFlow('uncertain')] } }).report,
+    'NOT CHECKED standup-card-cleanup: the delete result was uncertain; check the board and delete TST-9 in CFactory');
+  // a failed earlier turn skips the cleanup turn: the card is still named
+  const skipped = demo({ createCard: true, changes: { note: ([q]) => [q] } }).report;
+  includes(skipped, 'SKIP standup-cleanup-proposed');
+  includes(skipped, failLine);
+  // the stream missed the create result: the key from the approve reply still reaches the cleanup line
+  const missed = demo({ createCard: true, decisions: [{ ...decision('card', 'actions', actionId, 'approve'), card: 'TST-10' }],
     changes: { card: ([q]) => [q, ...cardFlow().slice(0, 1)] } });
-  includes(missed.report, 'NOT CHECKED standup-card-cleanup: RFactory cannot delete a card; delete TST-10 in CFactory');
+  includes(missed.report, 'FAIL standup-card-cleanup: delete TST-10 in CFactory');
+  const unknown = demo({ createCard: true, decisions: [decision('card', 'actions', actionId, 'approve')],
+    changes: { card: ([q]) => [q, ...cardFlow().slice(0, 1)] } });
+  includes(unknown.report, 'NOT CHECKED standup-card-cleanup: find the new card on the board and delete it in CFactory');
 });
+
+test('the demo deletes only the card it created', () => {
+  const turn = lib.turns(6, 'platform', undefined, 'demo', true).find(item => item.id === 'cleanup');
+  const pending = deleteFlow().slice(0, 1);
+  const verb = options => lib.decide(turn, pending, [], options)?.verb;
+  assert.equal(verb({ createCard: true, createdKey: 'TST-9' }), 'approve');
+  for (const options of [{ createCard: true, createdKey: 'TST-8' }, { createCard: true }, { createdKey: 'TST-9' }])
+    assert.equal(verb(options), 'reject', JSON.stringify(options));
+  assert.equal(lib.decide(turn, cardFlow().slice(0, 1), [], { createCard: true, createdKey: 'TST-9' }), null);
+  assert.equal(lib.decide(lib.turns(6, 'platform', undefined, 'demo', true).find(item => item.id === 'card'), pending, [], { createCard: true }), null);
+  assert.equal(lib.turns(6, 'platform', undefined, 'demo').some(item => item.id === 'cleanup'), false);
+});
+
+for (const mode of ['platform', 'audio']) {
+  test(`neither action turn passes on the other's words in ${mode}`, () => {
+    const heardAs = text => ([q, ...rest]) => [{ ...q, text }, ...rest];
+    const create = 'please create a card for the login timeout.';
+    const remove = 'please delete the card about the login timeout.';
+    for (const changes of [{ card: heardAs(remove) }, { cleanup: heardAs(create) }]) {
+      const [id] = Object.keys(changes);
+      assert.deepEqual(demo({ mode, createCard: true, changes }).state[id], { state: 'failed', reason: 'ambiguous' }, id);
+    }
+    assert.equal(demo({ mode, createCard: true, changes: { cleanup: heardAs('delete the card about the login time out') } }).state.cleanup.state, 'done');
+  });
+}
 
 test('demo unexpected events: proposals outside their turn fail, cleanup updates do not', () => {
   const stray = demo({ changes: { card: (normal) => [...normal, share('share-pending', 'proposed', { id: 'other', hash: shareHash })] } });
@@ -740,6 +787,7 @@ test('demo CLI: scenario switch and decide', t => {
   assert.match(run({ VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CARD_REPO: 'web app' }, 'manifest', '6', 'platform').stdout,
     /^card\t[^\t]+\t[\d.]+\tHey Factory, please create a card for the login timeout in web app\.$/m);
   assert.doesNotMatch(run({}, 'manifest', '6', 'platform').stdout, /^card\t/m);
+  assert.doesNotMatch(run({ VERIFY_SCENARIO: 'demo' }, 'manifest', '6', 'platform').stdout, /^cleanup\t/m);
   const events = path.join(dir, 'events.jsonl'), log = path.join(dir, 'run.jsonl');
   fs.writeFileSync(events, [{ type: 'question', kind: 'action' }, ...cardFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');
   fs.writeFileSync(log, '');
@@ -747,6 +795,13 @@ test('demo CLI: scenario switch and decide', t => {
   const gated = { VERIFY_SCENARIO: 'demo', VERIFY_STANDUP_CREATE_CARD: '1' };
   assert.match(run(gated, 'decide', 'card', events, '0', log, 'platform').stdout, /^reject /, 'gate needs the disposable project too');
   assert.match(run({ ...gated, VERIFY_STANDUP_DISPOSABLE_PROJECT: 'disposable' }, 'decide', 'card', events, '0', log, 'platform').stdout, /^approve actions /);
+  const both = { ...gated, VERIFY_STANDUP_DISPOSABLE_PROJECT: 'disposable' };
+  const deletion = path.join(dir, 'delete.jsonl');
+  fs.writeFileSync(deletion, [{ type: 'question', kind: 'action' }, ...deleteFlow().slice(0, 1)].map(row => JSON.stringify(row)).join('\n') + '\n');
+  assert.match(run(both, 'decide', 'cleanup', deletion, '0', log, 'platform').stdout, /^reject /);
+  // the key comes from the whole run log: the card turn's approve reply
+  fs.writeFileSync(log, JSON.stringify({ ...decision('card', 'actions', actionId, 'approve'), card: 'TST-9' }) + '\n');
+  assert.match(run(both, 'decide', 'cleanup', deletion, '0', log, 'platform').stdout, /^approve actions act-2 /);
   fs.writeFileSync(log, JSON.stringify(decision('card', 'actions', actionId, 'reject')) + '\n');
   assert.equal(run({ VERIFY_SCENARIO: 'demo' }, 'decide', 'card', events, '0', log, 'platform').stdout.trim(), 'wait');
   assert.equal(run({}, 'decide', 'card', events, '0', log, 'platform').status, 2);

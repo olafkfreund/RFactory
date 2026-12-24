@@ -78,15 +78,15 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1798121108.033788,
-    "seen": 1798121116.3729572,
-    "ast_hash": "d0bf264d0432bd3414cbbec35eb6071d",
+    "mtime": 1798121213.4865289,
+    "seen": 1798121878.5094283,
+    "ast_hash": "dd9569d86769725d5c3b2232da01ede1",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
-    "mtime": 1798099048.8538265,
-    "seen": 1798121116.37296,
-    "ast_hash": "cb43e0f7b60740f1aa0ab8ac5b4387da",
+    "mtime": 1798121213.4869983,
+    "seen": 1798121878.5094311,
+    "ast_hash": "ee149aaf82e21e19ee02a95f06553213",
     "semantic_hash": ""
   },
   "core/src/brains/claude-cli.js": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "core/src/call/hearing.js": {
-    "mtime": 1798121108.033788,
-    "seen": 1798121116.3729827,
-    "ast_hash": "67e23d86a11f6314ac9524dc85aca952",
+    "mtime": 1798121311.1219037,
+    "seen": 1798121878.5094512,
+    "ast_hash": "df0d87ed1df49c3f963195951ac30949",
     "semantic_hash": ""
   },
   "core/src/call/speech.js": {
@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "core/src/sinks/cfactory-write.js": {
-    "mtime": 1798099048.8555627,
-    "seen": 1798121116.373027,
-    "ast_hash": "9462ebac744092dbc07ed3e7af0886ac",
+    "mtime": 1798121229.2128499,
+    "seen": 1798121878.5094948,
+    "ast_hash": "f0bc8300406e62ce2faf5a90c34610d8",
     "semantic_hash": ""
   },
   "core/src/sources/cfactory.js": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1798121108.033788,
-    "seen": 1798121116.373064,
-    "ast_hash": "1efeb9f4fc412592bdc9a9d2cf48e3a8",
+    "mtime": 1798121220.6447582,
+    "seen": 1798121878.5095308,
+    "ast_hash": "99a7c6b6f7b02ba68a98a8e2ea88964d",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "core/test/cfactory-write.test.js": {
-    "mtime": 1798099048.857963,
-    "seen": 1798121116.3730755,
-    "ast_hash": "dd0e985d30532d47bb3473632ee12045",
+    "mtime": 1798121237.7879279,
+    "seen": 1798121878.5095413,
+    "ast_hash": "155e2ac58c255e78dda5886cb7dc1aff",
     "semantic_hash": ""
   },
   "core/test/cfactory.test.js": {
@@ -276,9 +276,9 @@
     "semantic_hash": "4b1abd4cfef945500e8211589f1b5bd3"
   },
   "core/test/hearing.test.js": {
-    "mtime": 1798121108.033788,
-    "seen": 1798121116.373131,
-    "ast_hash": "1a557cd8482ac24e19735857f8416eab",
+    "mtime": 1798121310.8912718,
+    "seen": 1798121878.5095973,
+    "ast_hash": "e65358ab75a631999c22434f104bc0a4",
     "semantic_hash": ""
   },
   "core/test/items.test.js": {
@@ -756,9 +756,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/verify.test.js": {
-    "mtime": 1798121108.035788,
-    "seen": 1798121116.3736117,
-    "ast_hash": "6bef8bf2f7b2f7def92248f0f6808e07",
+    "mtime": 1798121413.230063,
+    "seen": 1798121878.5099254,
+    "ast_hash": "6211ca1f243c759dcb422b53f96419e3",
     "semantic_hash": ""
   },
   "spike/hello-call.js": {
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "web/actions.js": {
-    "mtime": 1798099048.9049554,
-    "seen": 1798121116.373633,
-    "ast_hash": "2ccace661fdda9a9613611952e55ed9f",
+    "mtime": 1798121289.6071813,
+    "seen": 1798121878.5099437,
+    "ast_hash": "bab2fd680b6d5408d3665328db4532c9",
     "semantic_hash": ""
   },
   "web/call.js": {
@@ -870,9 +870,9 @@
     "semantic_hash": ""
   },
   "web/test/actions.test.js": {
-    "mtime": 1798121108.0497882,
-    "seen": 1798121116.3738549,
-    "ast_hash": "5e74620d94a3db2dafa9a82397afca26",
+    "mtime": 1798121276.0407083,
+    "seen": 1798121878.5101554,
+    "ast_hash": "0901ed62855375793c6385033d9e9f9e",
     "semantic_hash": ""
   },
   "web/test/app.test.js": {
@@ -1014,9 +1014,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798099048.8477936,
-    "seen": 1798121116.3741786,
-    "ast_hash": "a551145a57946aaf6dd93199adb631d9",
+    "mtime": 1798121591.9891865,
+    "seen": 1798121878.5104883,
+    "ast_hash": "59d5470a2b02d8569e7a80c962ca7962",
     "semantic_hash": ""
   },
   "core/RESULTS.md": {
@@ -1026,9 +1026,9 @@
     "semantic_hash": ""
   },
   "core/src/brains/claude-action-system-prompt.txt": {
-    "mtime": 1798099048.8538265,
-    "seen": 1798121116.3741872,
-    "ast_hash": "6eea10c305bcae90dbcbf505d68dd972",
+    "mtime": 1798121311.1220818,
+    "seen": 1798121878.510496,
+    "ast_hash": "fa0c8f000bb87fb5f18abd2b4aff6888",
     "semantic_hash": ""
   },
   "core/src/brains/claude-desktop-system-prompt.txt": {
@@ -1950,9 +1950,9 @@
     "semantic_hash": ""
   },
   "docs/multi-participant-test.md": {
-    "mtime": 1798121108.036788,
-    "seen": 1798121116.3742282,
-    "ast_hash": "175b1c3e1eb3a82f577fc85616d437da",
+    "mtime": 1798121591.9896295,
+    "seen": 1798121878.5105298,
+    "ast_hash": "85f67b758db5fc30804f1c3818943455",
     "semantic_hash": ""
   },
   "intent/2026-11-27-57-multi-participant-test.md": {
@@ -2196,9 +2196,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1798121108.036788,
-    "seen": 1798121116.3742335,
-    "ast_hash": "3a3c702c3cf11d7918f6140bec334e70",
+    "mtime": 1798121591.9894247,
+    "seen": 1798121878.5105357,
+    "ast_hash": "64871762a5e220a65042fc1bc3b5a664",
     "semantic_hash": ""
   },
   "intent/2026-11-28-68-desktop-startup-latency.md": {
@@ -3228,21 +3228,21 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.js": {
-    "mtime": 1798121108.0347881,
-    "seen": 1798121116.3735971,
-    "ast_hash": "cbbbb4eef4760bfed41f299e0b1643cc",
+    "mtime": 1798121568.9682965,
+    "seen": 1798121878.509911,
+    "ast_hash": "121ab2c2595aec3e29e7f52be42c2588",
     "semantic_hash": ""
   },
   "desktop/verify/standup.sh": {
-    "mtime": 1798121108.0347881,
-    "seen": 1798121116.3736,
-    "ast_hash": "897678ac41299cebf6351b377d128024",
+    "mtime": 1798121568.9684813,
+    "seen": 1798121878.5099137,
+    "ast_hash": "f74d85911b0e824d8f4bc52a1b3b9ea3",
     "semantic_hash": ""
   },
   "desktop/verify/standup.test.js": {
-    "mtime": 1798121108.0347881,
-    "seen": 1798121116.3736026,
-    "ast_hash": "d29889a38d4a852b3757dca0dd393ced",
+    "mtime": 1798121413.2293322,
+    "seen": 1798121878.5099163,
+    "ast_hash": "548293cd006b333f81ae0f04bce6cbf8",
     "semantic_hash": ""
   },
   "intent/2026-12-23-57-synthetic-standup.md": {
@@ -4692,9 +4692,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-24-188-card-delete.md": {
-    "mtime": 1798100894.2626646,
-    "seen": 1798121116.3748257,
-    "ast_hash": "31aac5abe365da7c22c7fd8024d7e921",
+    "mtime": 1798121155.4469364,
+    "seen": 1798121878.5110354,
+    "ast_hash": "96b2489d69d2b23d03333a2021e6089c",
     "semantic_hash": ""
   },
   "spec/2026-12-24-188-card-delete.md": {
