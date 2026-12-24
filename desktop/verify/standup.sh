@@ -36,7 +36,7 @@ if [[ ${VERIFY_STANDUP_CREATE_CARD:-} == 1 ]] && [[ $scenario != demo || -z ${VE
     ${VERIFY_STANDUP_DISPOSABLE_PROJECT:-} != "$VERIFY_PROJECT_ID" ]]; then
   die 'VERIFY_STANDUP_CREATE_CARD needs VERIFY_SCENARIO=demo and VERIFY_STANDUP_DISPOSABLE_PROJECT=VERIFY_PROJECT_ID'
 fi
-for wait_var in VERIFY_JOIN_WAIT VERIFY_ANSWER_WAIT VERIFY_TURN_WAIT VERIFY_LEAVE_WAIT VERIFY_SETTLE VERIFY_STOP_WAIT VERIFY_GUEST_STAGGER; do
+for wait_var in VERIFY_JOIN_WAIT VERIFY_ANSWER_WAIT VERIFY_TURN_WAIT VERIFY_LEAVE_WAIT VERIFY_SETTLE VERIFY_STOP_WAIT VERIFY_GUEST_STAGGER VERIFY_SHARE_WAIT; do
   [[ ! -v $wait_var || ${!wait_var} =~ ^(0|[1-9][0-9]{0,5})$ ]] || die "invalid $wait_var"
 done
 
@@ -125,7 +125,9 @@ extra_cleanup() {
   if [[ -n ${VERIFY_KEEP:-} ]]; then
     if mkdir -m 700 -- "$VERIFY_KEEP"; then
       cp -- "$ev" "$run" "$VERIFY_KEEP/"
-      for id in "${!guests[@]}"; do cp -- "$work/$id/observer.log" "$VERIFY_KEEP/$id.log"; done
+      for id in "${!guests[@]}"; do cp -- "$work/$id/observer.log" "$VERIFY_KEEP/$id.log"
+        [[ ! -f $work/$id/share.png ]] || cp -- "$work/$id/share.png" "$VERIFY_KEEP/$id-share.png"
+      done
     else
       fail standup-keep 'cannot create log directory'
     fi
@@ -314,6 +316,25 @@ unsafe_since() {
       or (.type == "question" and .kind != $expected and (.kind | IN("question","standup","next") | not)))' >/dev/null 2>&1
 }
 
+# #187: while the share runs, read each guest's screenshot for the board's banner
+share_visible() {
+  local seen=null until id text
+  if command -v tesseract >/dev/null && command -v magick >/dev/null; then
+    seen=false until=$((SECONDS + ${VERIFY_SHARE_WAIT:-30}))
+    while :; do
+      for id in "${joined[@]}"; do
+        cp -- "$work/$id/view.png" "$work/$id/share.png" 2>/dev/null || continue
+        # upscaled: tesseract cannot read the banner at Meet's size
+        text=$(magick "$work/$id/share.png" -colorspace gray -resize 300% png:- </dev/null 2>/dev/null | tesseract - - 2>/dev/null) || text=''
+        if grep -qiE 'CFactory board.{0,8}read.?only' <<<"$text"; then seen=true; break 2; fi
+      done
+      (( SECONDS < until )) || break
+      sleep 1
+    done
+  fi
+  jq -nc --argjson seen "$seen" '{rec:"share-view",$seen}' >>"$run"
+}
+
 # #57 demo: send one approval call that standup.js decide asked for, and record it
 send_decision() {
   local turn=$1 verb=$2 kind=$3 id=$4 hash=${5:-} path body reply='' card ok=false
@@ -388,6 +409,7 @@ if (( ${#joined[@]} >= 5 )); then
           decision=$(node "$verify/standup.js" decide "$turn" "$ev" "$cursor" "$run" "$mode") || decision='wait'
           if [[ $decision != wait ]]; then
             read -r -a step <<<"$decision"
+            [[ ${step[0]} != stop ]] || share_visible
             if ! send_decision "$turn" "${step[@]}"; then result='failed decision'; break; fi
           fi
         fi
