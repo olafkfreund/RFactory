@@ -413,8 +413,19 @@ test('settled turns wake only at opening positions', () => {
   }
 });
 
+// #202 demo7: Meet captioned "goodbye." as "by goodbye?"; "by"/"bye" only lead in to a whole goodbye
+test('"bye" forms leave; "stand by" and "bye the way" do not', () => {
+  for (const [text, leaves] of [['Factory, by goodbye?', true], ['Factory, bye.', true], ['Factory, stand by.', false],
+    ['Factory, bye the way, what is blocked?', false]]) {
+    const { clock, addressed, heard } = setup();
+    heard('a', text);
+    clock.tick(1500);
+    assert.equal(addressed[0]?.kind === 'leave', leaves, text);
+  }
+});
+
 test('leave commands take precedence over standup and question; standup forms route', () => {
-  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'good bye', 'good-bye', 'stop', 'you can go']) {
+  for (const command of ['leave', 'leave the call', 'go away', 'goodbye', 'good bye', 'good-bye', 'bye', 'bye goodbye', 'by goodbye?', 'stop', 'you can go']) {
     const { clock, addressed, heard } = setup();
     heard('a', `Factory, ${command}; give a standup.`);
     clock.tick(1500);

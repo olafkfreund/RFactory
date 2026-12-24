@@ -234,9 +234,12 @@ function evaluate(turn, events, options, waits) {
     // #170: an audio transcript is not exact ("cars" for "cards"): audio needs the kind (above) and, for a
     // question, one shared content word, so a late transcript of another turn cannot pass
     (mode === 'audio' ? turn.kind === 'ask' && !sharesContent(question.text, turn.text)
-      // #190: Meet's captions change words; a note turn needs its own note pattern, the rest the exact text
+      // #190/#202: Meet's captions change words; a note turn needs its own note pattern, the card turn "card ... login",
+      // a leave turn only its kind (the product's anchored LEAVE match), the rest the exact text
       // (the "please" lead-in may be lost, which is what it is there for)
       : turn.kind === 'note' ? !noteSpec(turn).pattern.test(question.text)
+        : turn.kind === 'action' ? !/\bcard\b.*\blogin\b/i.test(question.text)
+        : turn.kind === 'leave' ? false
         : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
 
   if (question && inTime(question, heardWait)) result.question = question;

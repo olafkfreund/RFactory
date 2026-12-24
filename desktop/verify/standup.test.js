@@ -138,9 +138,21 @@ test('a captions command heard without its leading "please" passes; other text s
   const lost = demo({ changes: { share: heardAs('SHARE THE BOARD'), card: heardAs('CREATE A CARD FOR THE LOGIN TIMEOUT') } });
   assert.equal(lost.state.share.state, 'done');
   assert.equal(lost.state.card.state, 'done');
-  const other = demo({ changes: { share: heardAs('THE BOARD'), card: heardAs('please create a card for the logging timeout.'),
-    leave: heardAs('good bye') } });
-  for (const id of ['share', 'card', 'leave']) assert.deepEqual(other.state[id], { state: 'failed', reason: 'ambiguous' }, id);
+  const other = demo({ changes: { share: heardAs('THE BOARD'), card: heardAs('please create a card for the logging timeout.') } });
+  for (const id of ['share', 'card']) assert.deepEqual(other.state[id], { state: 'failed', reason: 'ambiguous' }, id);
+});
+
+// #202 demo7: Meet changed the card line's words and captioned "goodbye." as "by goodbye?"
+test('a captions card turn passes on "card ... login" and a leave turn on its kind', () => {
+  const heardAs = text => ([q, ...rest]) => [{ ...q, text }, ...rest];
+  const demo7 = demo({ changes: { card: heardAs('please create a card for the login time on any factory demo.'),
+    leave: heardAs('by goodbye?') } });
+  assert.equal(demo7.state.card.state, 'done');
+  assert.equal(demo7.state.leave.state, 'done');
+  assert.equal(demo({ changes: { leave: heardAs('good bye') } }).state.leave.state, 'done');
+  for (const text of ['please create a card for the logging timeout.', 'please create the login page.']) {
+    assert.deepEqual(demo({ changes: { card: heardAs(text) } }).state.card, { state: 'failed', reason: 'ambiguous' }, text);
+  }
 });
 
 // #190 r17/demo4: Meet's captions change a word; a captions note turn passes on its kind and its own note pattern
