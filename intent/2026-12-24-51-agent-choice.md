@@ -85,13 +85,10 @@ Needed before live use (outside this change):
 
 ## Open questions
 
-1. Should "Gemini" mean `antigravity`? Recommended: yes, shown on the card as
-   "Antigravity (Gemini)".
-2. Must `claude` also be listed to be named? Recommended: yes, one rule for all.
-3. A queued code stage keeps an agent chosen earlier (by a previous Run or on the
-   board), and a later build without a name uses it. Recommended: leave that to
-   CFactory and document it; the RFactory card does not name it.
-4. Is it acceptable that after a plan-first "run", a refused or unused agent is
-   visible only on the CFactory board? Recommended: yes, document it.
-5. May this merge before CFactory and AIFactory are deployed? Recommended: yes,
-   it stays off until the list is set and refuses on an old CFactory.
+None open. Decided by the owner on 2026-12-24:
+
+1. "Gemini" means `antigravity`; the card shows "Antigravity (Gemini)".
+2. Every named agent, `claude` included, must be on the project's list.
+3. A queued code stage keeps an agent chosen earlier. That stays CFactory's behaviour and is documented.
+4. After a plan-first "run", a refused or unused agent shows only on the CFactory board; documented.
+5. This may merge before CFactory and AIFactory are deployed: it stays off until the list is set and refuses on a CFactory without the argument.
