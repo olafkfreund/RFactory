@@ -170,7 +170,7 @@ The report has no question or answer text. The kept events do: they hold board t
 | `warmup` | Ana | "Hey Factory, can you hear us?" (captions mode only, not scored) |
 | `p1-update` | Ana | A status update that must not wake the bot |
 | `share` | Ben | "Hey Factory, please share the board." |
-| `issues` | Chloe | "Hey Factory, show us the issue list." |
+| `issues` | Chloe | "Hey Factory, please show us the issue list." |
 | `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
 | `card` | Elin | "Hey Factory, please create a card for the login timeout in `<repo>`." |
 | `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
@@ -180,7 +180,7 @@ The commands start with "please". Meet's captions can lose the first word of a f
 
 **What the script does in the call.** It acts as the approver on the call page's routes:
 
-- It approves the board share, waits for it to run, then stops it.
+- It approves each board share (the board and the issue list), waits for it to run, then stops it.
 - It rejects the card proposal, so nothing is created.
 - After the call it discards the notes, as the standup does.
 
@@ -209,7 +209,7 @@ VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_SCENARIO=demo xvfb-run -a desktop/veri
   - A share that cannot run is `NOT CHECKED` with the server's reason: sharing turned off, no shared view, or another viewer still open.
 - `share-visible`: before the share is stopped, the script reads each guest's screenshot of the call with `magick` and `tesseract` and looks for the board's banner (`CFactory board · read-only`).
   - `PASS`: one guest's screenshot shows the banner. `FAIL`: none does within `VERIFY_SHARE_WAIT`. `NOT CHECKED`: `tesseract` or `magick` is not installed. `SKIP`: the share never ran.
-- `issues-heard`, `issues-speaker`, `issues-answered`, `issues-seconds`: the issue-list request, answered in speech.
+- `issues-heard`, `issues-speaker`, `issues-proposed`, `issues-started`, `issues-stopped`: the issue-list request, a second share of the same board.
 - `decision-heard`, `decision-speaker`, `decision`: a new note of kind `decision`.
 - `card-heard`, `card-speaker`, `card-proposed`, `card-decided`: the `create_card` proposal and the script's decision.
   - When changes are turned off on the deployment (`GET /api/actions` is 404), the server answers the request as a question. The report then shows `card-answered`, and `card-proposed` and `card-decided` are `NOT CHECKED`.
@@ -217,7 +217,6 @@ VERIFY_STANDUP_CARD_REPO=repo-name VERIFY_SCENARIO=demo xvfb-run -a desktop/veri
 
 **Known gaps.** These are reported as `NOT CHECKED`:
 
-- `share-issue-list`: Factory has no issue-list view to share. A share request must name the board or the screen, and the views are the board, a card and a log. "Show us the issue list" is answered as a question.
 - `card-cleanup`: RFactory has no card delete.
 
 The demo does not ask the bot to plan or run the new card. That would start paid work in CFactory.

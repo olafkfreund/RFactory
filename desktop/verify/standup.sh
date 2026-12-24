@@ -391,7 +391,7 @@ if (( ${#joined[@]} >= 5 )); then
     case $turn in
       note|leave) expected_kind=$turn ;;
       decision) expected_kind=note ;;
-      share) [[ $scenario == demo ]] && expected_kind=share ;;
+      share|issues) [[ $scenario == demo ]] && expected_kind=share ;;
       card) [[ $scenario == demo ]] && expected_kind=action ;;
     esac
     dir="$work/$id"
