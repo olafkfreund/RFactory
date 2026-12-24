@@ -84,3 +84,4 @@ None yet.
 - Tests: `cd core && node --test` → 769 pass, 0 fail; `node --test desktop/verify/*.test.js` → 173 pass, 0 fail
 
 ## Review triage
+- agy-diff r1: 0 findings
