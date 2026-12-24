@@ -2,7 +2,7 @@
 const { createHash } = require('node:crypto');
 const { containsPreviewCredential } = require('../redact.js');
 
-const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage']);
+const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage', 'delete_card']);
 const FIELDS = {
   create_card: ['title', 'description', 'acceptance_criteria', 'tier', 'status'],
   update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
@@ -10,6 +10,7 @@ const FIELDS = {
   reprioritise_card: ['card_key', 'priority'],
   run_card: ['card_key'], plan_card: ['card_key'], code_card: ['card_key'], test_card: ['card_key'],
   stop_stage: ['card_key', 'stage'],
+  delete_card: ['card_key'],
 };
 const INVESTIGATION_LIMITS = Object.freeze({ minutes: 30, tokens: 2000000, turns: 200 });
 const INVESTIGATION_FIELDS = ['id', 'kind', 'repo', 'sha', 'request', 'test_command', 'limits', 'show_log', 'proposed_by', 'proposed_at', 'expires_at'];

@@ -108,7 +108,7 @@ Decisions on proposals and running work happen on the signed-in page or the sign
 
 Every `approver` and `admin` must also be listed as a `member`.
 
-When elevated builds are enabled for a deployment, `code_card` and `run_card` require an active `branch-write` grant; without one, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card`, and card edits do not require a `branch-write` grant. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. A restart forgets which stages those were. Check the board when told to.
+When elevated builds are enabled for a deployment, `code_card`, `run_card` and `delete_card` require an active `branch-write` grant; without one, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card`, and card edits do not require a `branch-write` grant. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. A restart forgets which stages those were. Check the board when told to.
 
 ## CLI approvals and decisions
 

@@ -33,6 +33,10 @@ function stopInProgress(action, card) {
   return Object.hasOwn(STAGE, action) && stateOf(card, STAGE[action]) === 'stopping';
 }
 
+// fail closed: a status that is not known to be finished blocks the delete
+const cardBusy = (card) => Object.values(card?.stage_runs || {})
+  .some((run) => !['done', 'failed', 'stopped'].includes(run?.status));
+
 function deriveEffects(action, args, cardBefore, creationTarget) {
   if (action === 'stop_stage') {
     const { card_key, stage } = args;
@@ -40,6 +44,11 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     let text = `Stop the ${name} on ${card_key}, '${cardBefore?.title || ''}', in ${SERVICE[stage]}. Later stages will not start by themselves.`;
     if (stage === 'plan' && stateOf(cardBefore, stage) === 'dispatched')
       text += ' PFactory cannot interrupt a running plan; the stop holds the later stages.';
+    return { startsWork: false, stages: [], github: false, text };
+  }
+  if (action === 'delete_card') {
+    const linked = cardBefore?.issue_ref ? `The linked issue ${cardBefore.issue_ref} stays open.` : 'Any linked issue is left open.';
+    const text = `Delete ${args.card_key}, '${cardBefore?.title || ''}'. RFactory cannot undo this. ${linked}`;
     return { startsWork: false, stages: [], github: false, text };
   }
   const tier = args.tier || cardBefore?.tier;
@@ -74,4 +83,4 @@ function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
