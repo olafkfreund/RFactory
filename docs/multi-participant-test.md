@@ -169,7 +169,7 @@ The report has no question or answer text. The kept events do: they hold board t
 | `warmup` | Ana | "Hey Factory, can you hear us?" (captions mode only, not scored) |
 | `p1-update` | Ana | A status update that must not wake the bot |
 | `share` | Ben | "Hey Factory, please share the board." |
-| `issues` | Chloe | "Hey Factory, show us the issue list." |
+| `issues` | Chloe | "Hey Factory, please show us the issue list." |
 | `decision` | Dev | "Hey Factory, please note the decision: we ship the login fix on Friday." |
 | `card` | Elin | "Hey Factory, please create a card for the login timeout." |
 | `note` | Ana | "Hey Factory, please note an action item for Dev: update the runbook by Friday." |
@@ -206,7 +206,7 @@ VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
 
 - `share-heard`, `share-speaker`, `share-proposed`, `share-started`, `share-stopped`: the board share from proposal to stop.
   - A share that cannot run is `NOT CHECKED` with the server's reason: sharing turned off, no shared view, or another viewer still open.
-- `issues-heard`, `issues-speaker`, `issues-answered`, `issues-seconds`: the issue-list request, answered in speech.
+- `issues-heard`, `issues-speaker`, `issues-proposed`, `issues-started`, `issues-stopped`: the issue-list request, a second share of the same board.
 - `decision-heard`, `decision-speaker`, `decision`: a new note of kind `decision`.
 - `card-heard`, `card-speaker`, `card-proposed`, `card-decided`: the `create_card` proposal and the script's decision.
   - When changes are turned off on the deployment (`GET /api/actions` is 404), the server answers the request as a question. The report then shows `card-answered`, and `card-proposed` and `card-decided` are `NOT CHECKED`.
@@ -214,7 +214,6 @@ VERIFY_SCENARIO=demo xvfb-run -a desktop/verify/standup.sh 6
 
 **Known gaps.** These are reported as `NOT CHECKED`:
 
-- `share-issue-list`: Factory has no issue-list view to share. A share request must name the board or the screen, and the views are the board, a card and a log. "Show us the issue list" is answered as a question.
 - `share-visible`: the guests cannot see the shared screen, so nobody checks what the call shows.
 - `card-cleanup`: RFactory has no card delete.
 

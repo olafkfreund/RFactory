@@ -539,12 +539,14 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
   const events = [];
   const log = participants().map(guest => ({ rec: 'guest', id: guest.id, joined: !missing.includes(guest.id) }));
   const state = {};
+  // each share turn has its own share id: the judge looks up decisions by id
+  const shareOf = turn => turn === 'issues' ? 'share-2' : shareId;
   for (const [index, turn] of script.entries()) {
     const start = (index + 1) * 200;
     const kind = turn.kind === 'ask' ? 'question' : turn.kind;
     const question = { type: 'question', kind, speaker: turn.guest.name,
       text: turn.text.slice('Hey Factory, '.length).toUpperCase().replace(/[^A-Z ]/g, '') };
-    const flows = { share: shareFlow, action: cardFlow(createCard ? 'done' : 'rejected', createCard ? { card: { card_key: 'TST-9' } } : {}),
+    const flows = { share: shareFlow.map(event => ({ ...event, share: { ...event.share, id: shareOf(turn.id) } })), action: cardFlow(createCard ? 'done' : 'rejected', createCard ? { card: { card_key: 'TST-9' } } : {}),
       ask: [answer], leave: [stopping, stopped],
       note: [notes(turn.id === 'decision' ? { id: 'dec', kind: 'decision', text: 'We ship the login fix on Friday' } : action)] };
     const normal = turn.kind === 'update' ? [] : [question, ...flows[turn.kind]];
@@ -557,7 +559,9 @@ function demo({ mode = 'platform', changes = {}, createCard = false, features = 
     const seenBefore = lib.seenIds(events);
     events.push(...window);
     log.push({ rec: 'turn', id: turn.id, cursor, asked_at, end_cursor: events.length, ended_at });
-    if (turn.id === 'share' && !decisions) log.push(decision('share', 'shares', shareId, 'approve'), decision('share', 'shares', shareId, 'stop'));
+    if (turn.kind === 'share' && !decisions) {
+      log.push(...['approve', 'stop'].map(verb => decision(turn.id, 'shares', shareOf(turn.id), verb)));
+    }
     if (turn.id === 'card' && !decisions) log.push(decision('card', 'actions', actionId, createCard ? 'approve' : 'reject'));
     state[turn.id] = lib.turnState(turn, window, { mode, askedAt: asked_at, now: ended_at, notesBefore, seenBefore, ...options });
   }
@@ -597,10 +601,10 @@ for (const mode of ['platform', 'audio']) {
     assert.ok(Object.values(state).every(result => result.state === 'done'), JSON.stringify(state));
     assert.doesNotMatch(report, /^FAIL /m);
     for (const line of ['PASS standup-share-heard', 'PASS standup-share-proposed', 'PASS standup-share-started',
-      'PASS standup-share-stopped', 'PASS standup-issues-answered', 'PASS standup-decision', 'PASS standup-card-proposed',
+      'PASS standup-share-stopped', 'PASS standup-issues-heard', 'PASS standup-issues-proposed', 'PASS standup-issues-started',
+      'PASS standup-issues-stopped', 'PASS standup-decision', 'PASS standup-card-proposed',
       'PASS standup-card-decided', 'PASS standup-note', 'PASS standup-leave', 'PASS standup-unexpected',
       'NOT CHECKED standup-share-visible: the guests cannot see the shared screen',
-      'NOT CHECKED standup-share-issue-list: no issue-list share view; the request is answered as a question',
       'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) includes(report, line);
     includes(report, mode === 'audio' ? 'NOT CHECKED standup-share-speaker: audio has no speaker attribution' : 'PASS standup-share-speaker');
     assert.doesNotMatch(report, /standup-(followup|overlap|watch|card-cleanup|decision-owner)/);
@@ -625,7 +629,7 @@ test('demo decisions: approve then stop the share, reject or approve the card', 
   assert.deepEqual(lib.decide(turn('card'), pending, [], { createCard: true }), { kind: 'actions', id: actionId, verb: 'approve', hash: actionHash });
   assert.equal(lib.decide(turn('card'), pending, [decision('card', 'actions', actionId, 'reject')]), null);
   assert.equal(lib.decide(turn('card'), [act('action-pending', 'pending', { hash: actionHash, action: 'move_card' })], []), null);
-  assert.equal(lib.decide(turn('issues'), shareFlow, []), null);
+  assert.equal(lib.decide(turn('decision'), shareFlow, []), null);
 });
 
 test('demo share without a shared view or with sharing off is NOT CHECKED', () => {
@@ -703,8 +707,8 @@ test('demo unexpected events: proposals outside their turn fail, cleanup updates
       { type: 'action-result', text: 'expired' }] });
   includes(cleanup.report, 'PASS standup-unexpected');
   includes(cleanup.report, 'FAIL standup-share-stopped: no share outcome');
-  const update = demo({ changes: { issues: (normal) => [...normal, share('share-updated', 'running', { id: 'unknown' })] } });
-  assert.equal(update.state.issues.reason, 'unexpected');
+  const update = demo({ changes: { decision: (normal) => [...normal, share('share-updated', 'running', { id: 'unknown' })] } });
+  assert.equal(update.state.decision.reason, 'unexpected');
 });
 
 test('demo CLI: scenario switch and decide', t => {

@@ -78,7 +78,7 @@ An approver checks the target and clicks **Approve** or **Reject**. Approval cre
 
 ### Screen share
 
-Say “Hey Factory, share the board.”
+Say “Hey Factory, share the board.” “Show us the issue list” shares the same board.
 
 The proposal appears in the **Share** panel. An approver clicks **Approve** to open the project board in the shared view.
 

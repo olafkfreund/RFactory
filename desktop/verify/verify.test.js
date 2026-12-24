@@ -312,7 +312,8 @@ if (decided && '${decisionFail}' && route.endsWith('${decisionFail}')) code = 40
 else if (decided) {
   const work = fs.readdirSync('${dir}').map(name => '${dir}/' + name).find(name => fs.existsSync(name + '/events.jsonl'));
   const at = new Date(Date.now() - 10000).toISOString();
-  const share = state => ({ type: 'share-updated', share: { id: 'share-1', view: 'board', state } });
+  const id = route === '/api/shares/stop' ? JSON.parse(val('--data')).id : route.split('/')[3];
+  const share = state => ({ type: 'share-updated', share: { id, view: 'board', state } });
   const act = (state, extra) => ({ type: 'action-updated', action: { id: 'act-1', action: 'create_card', state, ...extra } });
   const rows = route === '/api/shares/stop' ? [share('stopping'), share('stopped')]
     : route.startsWith('/api/shares/') ? [share('approved'), share('running')]
@@ -374,8 +375,9 @@ if (script.endsWith('/callevents.js')) {
         if (id === 'p1-ask' && '${wrongAsk}' === 'ambiguous') rows[0].text = 'a different question';
         if (id === 'p1-ask' && '${wrongAsk}' === 'unexpected') rows.push({ type: 'action-pending' });
         if (kind === 'question') rows.push({ type: 'answer', text: 'synthetic' });
-        if (turn.kind === 'share') rows.push({ type: 'share-updated', share: { id: 'share-1', view: 'board', state: 'proposed' } },
-          { type: 'share-pending', share: { id: 'share-1', view: 'board', state: 'proposed', hash: 'a'.repeat(64) } });
+        const shareId = id === 'issues' ? 'share-2' : 'share-1';
+        if (turn.kind === 'share') rows.push({ type: 'share-updated', share: { id: shareId, view: 'board', state: 'proposed' } },
+          { type: 'share-pending', share: { id: shareId, view: 'board', state: 'proposed', hash: 'a'.repeat(64) } });
         if (kind === 'action') rows.push({ type: 'action-pending', action: { id: 'act-1', action: 'create_card', state: 'pending', hash: 'b'.repeat(64) } });
         if (turn.kind === 'note' && !${noNotes}) rows.push({ type: 'notes', generation: ${statusGeneration},
           set: { id: 'synthetic-set', notes: [id === 'decision' ? { id: 'dec', kind: 'decision', text: 'ship the login fix' }
@@ -1355,9 +1357,12 @@ test('standup demo approves and stops the share and rejects the card by default'
   assert.deepEqual(decisionsOf(result), [
     `POST /api/shares/share-1/approve?project=dummy-project {"hash":"${'a'.repeat(64)}"}`,
     'POST /api/shares/stop?project=dummy-project {"id":"share-1"}',
+    `POST /api/shares/share-2/approve?project=dummy-project {"hash":"${'a'.repeat(64)}"}`,
+    'POST /api/shares/stop?project=dummy-project {"id":"share-2"}',
     `POST /api/actions/act-1/reject?project=dummy-project {"hash":"${'b'.repeat(64)}"}`]);
   assert.ok(result.log.includes('GET /api/actions?project=dummy-project '));
-  for (const line of ['PASS standup-share-started', 'PASS standup-share-stopped', 'PASS standup-card-decided', 'PASS standup-decision',
+  for (const line of ['PASS standup-share-started', 'PASS standup-share-stopped', 'PASS standup-issues-proposed',
+    'PASS standup-issues-started', 'PASS standup-issues-stopped', 'PASS standup-card-decided', 'PASS standup-decision',
     'PASS standup-unexpected', 'NOT CHECKED standup-card-created: card creation is off; set VERIFY_STANDUP_CREATE_CARD=1 on a disposable project']) {
     assert.match(result.stdout, new RegExp(`^${line.replace(/[.;=]/g, '\\$&')}$`, 'm'));
   }
@@ -1414,8 +1419,8 @@ test('standup demo lets late cleanup updates of its own proposals pass, but not 
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^PASS standup-unexpected$/m);
   assert.match(result.stdout, /^PASS standup-leave$/m);
-  const stray = standup({ env: demoEnv, leaveExtra: [{ type: 'share-pending', share: { id: 'share-2', view: 'board', hash: 'c'.repeat(64) } }] });
+  const stray = standup({ env: demoEnv, leaveExtra: [{ type: 'share-pending', share: { id: 'share-3', view: 'board', hash: 'c'.repeat(64) } }] });
   assert.equal(stray.status, 1);
   assert.match(stray.stdout, /^FAIL standup-unexpected: unexpected call event$/m);
-  assert.ok(!stray.log.some(line => line.startsWith('POST /api/shares/share-2/')));
+  assert.ok(!stray.log.some(line => line.startsWith('POST /api/shares/share-3/')));
 });

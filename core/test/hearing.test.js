@@ -541,6 +541,25 @@ test('share: natural board and screen requests route after leave and before acti
   }
 });
 
+test('#186 share: the issue list names the board; talk about it keeps its kind', () => {
+  const kinds = {
+    'show us the issue list': 'share',
+    'share the issues list': 'share',
+    'bring the issue list up': 'share',
+    'put up the issue list': 'share',
+    "what's on the issue list?": 'question',
+    'show me the issues with the build': 'question',
+    'add a card to the issue list': 'action',
+  };
+  for (const [text, kind] of Object.entries(kinds)) {
+    const { clock, addressed, heard } = setup();
+    heard('a', `Factory, ${text}`);
+    clock.tick(1500);
+    assert.equal(addressed[0].kind, kind, text);
+  }
+  assert.deepEqual(captionsHeard('Factory share the issue list').map(([k]) => k), ['share']);
+});
+
 test('investigate: investigate/find out/look into/open a terminal ... and, after share and before action', () => {
   const kinds = {
     'find out why the notes-api tests fail': 'investigate',
@@ -896,6 +915,7 @@ test('#190 harness command turns classify as said, with "please" lost and with t
   assert.deepEqual([...new Set(commands.map(({ text }) => text))], [
     'Hey Factory, please note an action item for Dev: update the runbook by Friday.',
     'Hey Factory, please share the board.',
+    'Hey Factory, please show us the issue list.',
     'Hey Factory, please note the decision: we ship the login fix on Friday.',
     'Hey Factory, please create a card for the login timeout.',
   ]);
