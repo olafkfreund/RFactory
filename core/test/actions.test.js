@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { hasAllowedFields, validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
-  investigationApprovalText } = require('../src/actions/allowlist.js');
+  investigationApprovalText, AGENT_NAMES } = require('../src/actions/allowlist.js');
 const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
@@ -404,4 +404,73 @@ test('a card is busy unless every stage run is known to be finished', () => {
     assert.equal(cardBusy({ stage_runs: { code: { status } } }), false, status);
   assert.equal(cardBusy({ stage_runs: {} }), false);
   assert.equal(cardBusy({}), false);
+});
+
+const agentContext = (build_agents, extra) => ({ ...context, projectId: 'repo:2', scope: { source: { repository_id: 2 },
+  elevated_builds_enabled: true, projects: { allow: [{ id: 'repo:2', ...(build_agents && { build_agents }) }] } }, ...extra });
+const agents = ['claude', 'codex', 'antigravity'];
+const agentRefusal = (reason) => ({ ok: false, reason });
+const off = agentRefusal('Choosing a coding agent is not turned on for this project.');
+const unknown = agentRefusal('That coding agent is not available for this project.');
+
+test('a listed agent is kept in the payload of a build or a run, and is part of its hash', () => {
+  assert.deepEqual(AGENT_NAMES, { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity (Gemini)' });
+  for (const action of ['run_card', 'code_card']) {
+    const hashes = new Set();
+    for (const agent of agents) {
+      const proposed = proposal(action, { card_key: 'FCT-9', agent });
+      const result = validate(proposed, agentContext(agents));
+      assert.deepEqual(result, { ok: true, payload: proposed });
+      hashes.add(hashPayload(result.payload));
+    }
+    assert.equal(hashes.size, 3);
+  }
+});
+
+test('an agent is refused when not turned on, not listed or unknown', () => {
+  for (const action of ['run_card', 'code_card']) {
+    const ask = (agent, context) => validate(proposal(action, { card_key: 'FCT-9', agent }), context);
+    assert.deepEqual(ask('codex', agentContext()), off);
+    assert.deepEqual(ask('claude', agentContext()), off); // claude needs the list too
+    assert.deepEqual(ask('codex', agentContext(agents, { projectId: undefined })), off);
+    assert.deepEqual(ask('codex', agentContext(agents, { projectId: 'repo:3' })), off);
+    for (const elevated of [false, undefined, 1]) {
+      const c = agentContext(agents);
+      c.scope.elevated_builds_enabled = elevated;
+      assert.deepEqual(ask('codex', c), off);
+    }
+    assert.deepEqual(ask('codex', { ...context, projectId: 'repo:2' }), off); // no projects at all
+    for (const [agent, name] of Object.entries(AGENT_NAMES)) {
+      assert.deepEqual(ask(agent, agentContext(agents.filter((other) => other !== agent))),
+        agentRefusal(`${name} is not available for this project.`));
+    }
+    for (const agent of ['gemini', 'Codex', '', null, 1, ['codex'], 'toString', 'constructor', '__proto__']) {
+      assert.deepEqual(ask(agent, agentContext(agents)), unknown, JSON.stringify(agent));
+    }
+  }
+});
+
+test('only a build or a run can choose an agent; a proposal without one is unchanged', () => {
+  const only = agentRefusal('Only a build or a run can choose a coding agent.');
+  for (const action of ['create_card', 'update_card', 'move_card', 'plan_card', 'test_card', 'stop_stage', 'delete_card', 'nope']) {
+    assert.deepEqual(validate(proposal(action, { card_key: 'FCT-9', agent: 'codex' }), agentContext(agents)), only, action);
+  }
+  for (const bad of [null, 'x', {}, { action: 'run_card' }, { action: 'move_card', args: null }, { action: 'move_card', args: 'agent' }]) {
+    assert.deepEqual(validate(bad, agentContext(agents)), agentRefusal("I can't do that."));
+  }
+  const plainBuild = proposal('code_card', { card_key: 'FCT-9' });
+  assert.deepEqual(validate(plainBuild, agentContext(agents)), { ok: true, payload: plainBuild });
+});
+
+test('the card text names the agent only when a build is owed; without one it is unchanged', () => {
+  const text = (action, args, before = card) => deriveEffects(action, { card_key: 'FCT-9', ...args }, before).text;
+  assert.equal(text('code_card', { agent: 'codex' }), "Build FCT-9, 'Dark theme'. This starts a build in AIFactory with Codex.");
+  assert.equal(text('code_card', {}), "Build FCT-9, 'Dark theme'. This starts a build in AIFactory.");
+  assert.equal(text('run_card', { agent: 'antigravity' }),
+    "Run FCT-9, 'Dark theme'. This starts planning, then a build with Antigravity (Gemini), then tests.");
+  assert.equal(text('run_card', {}), "Run FCT-9, 'Dark theme'. This starts planning, then a build, then tests.");
+  assert.match(text('run_card', { agent: 'claude' }), /a build with Claude, then tests/);
+  const built = { ...card, stage_runs: { code: { status: 'done' } } };
+  assert.equal(text('run_card', { agent: 'codex' }, built), text('run_card', {}, built));
+  assert.equal(text('code_card', { agent: 'codex' }, built), text('code_card', {}, built));
 });

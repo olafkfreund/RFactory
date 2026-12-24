@@ -457,3 +457,9 @@ test('action prompt accepts the full replacement description and specifies omiss
   assert.match(prompt, /full replacement text from the spoken details/);
   assert.match(prompt, /Omit description when the request supplies no description/);
 });
+
+test('an agent argument passes through propose', async (t) => {
+  const proposed = { action: 'code_card', args: { card_key: 'FCT-3', agent: 'codex' } };
+  const s = setup(t, { result: JSON.stringify(proposed) });
+  assert.deepEqual(await s.brain.propose(snapshot, { request: 'build FCT-3 with Codex' }), proposed);
+});

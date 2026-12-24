@@ -1029,3 +1029,15 @@ test('#188 delete, remove and archive requests are actions; talk about a delete 
   clock.tick(1500);
   assert.equal(addressed[0]?.kind, 'action');
 });
+
+test('#51: a build request naming a coding agent is an action, spoken and captions', () => {
+  for (const captionsMode of [false, true]) {
+    const source = captionsMode ? undefined : 'audio';
+    for (const request of ['use Codex to build FCT-12', 'please use Gemini to run FCT-12', 'can you use Claude to build FCT-12',
+      'build FCT-12 with Codex']) {
+      assert.deepEqual(captionsHeard(`Factory, ${request}`, { captionsMode, source }).map(([kind]) => kind), ['action'], request);
+    }
+    assert.deepEqual(captionsHeard('Factory, should we use Codex to build it?', { captionsMode, source }).map(([kind]) => kind), ['question']);
+  }
+  assert.deepEqual(captionsHeard('Factory use Codex to build FCT-12').map(([kind]) => kind), ['action']); // no comma: captions bare wake
+});

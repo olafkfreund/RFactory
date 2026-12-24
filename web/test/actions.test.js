@@ -23,7 +23,7 @@ function setup(options = {}) {
   const writer = options.writer || { apply: async (...args) => { calls.push(args); return options.result || { outcome: 'done (started)', detail: 'Work started.', card }; } };
   const manager = createActionManager({ readSource, writer, brain, record, redactor, clock,
     grants: options.grants, scope: { ...(options.stageStop !== undefined ? { stage_stop_enabled: options.stageStop } : {}),
-      agreed_card_details_enabled: options.agreedDetails, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
+      agreed_card_details_enabled: options.agreedDetails, projects: options.projects, agreed_items_enabled: options.agreed, notes_enabled: options.agreed, elevated_builds_enabled: options.elevated, writes_enabled: options.writesEnabled ?? true, source: { repository_id: 1 } }, roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,admin@example.com', RFACTORY_APPROVERS: 'owner@example.com', RFACTORY_ADMINS: 'admin@example.com' }),
     enabled: options.enabled ?? true, rebind: options.rebind, closePulls: options.closePulls });
   manager.subscribe((event) => events.push(event));
   return { manager, card, clock, entries, events, calls, record, writer, readSource };
@@ -1331,6 +1331,26 @@ test('a stop expires while tool discovery is pending without sending', async t =
   assertStopSpeech(f, 'This action has expired.');
 });
 
+test('a build with a chosen agent expires while tool discovery is pending without sending', async t => {
+  for (const action of ['run_card', 'code_card']) {
+    const { writer, connected } = deferredWriter(t);
+    const discovery = deferred(), tools = deferred(), calls = [];
+    connected.resolve({
+      listTools() { discovery.resolve(); return tools.promise; },
+      callTool(...args) { calls.push(args); },
+    });
+    const f = await agentFixture(action, { writer });
+    const { action: item } = await f.request();
+    const approval = approve(f, item);
+    await discovery.promise;
+    f.clock.t = Date.parse(item.expires_at);
+    tools.resolve({ tools: [{ name: `cfactory_${action}`, inputSchema: { properties: { agent: { type: 'string' } } } }] });
+    const result = await approval;
+    assert.deepEqual([result.status, f.entries.at(-1).state], [409, 'expired']);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test('a late stop result still belongs to the originating call generation', async () => {
   const sent = deferred(), response = deferred();
   const f = await stopFixture({ writer: { apply() { sent.resolve(); return response.promise; } } });
@@ -2497,4 +2517,112 @@ test('an uncertain delete under a grant leaves Revoke nothing to report', async 
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.entries.slice(before), []);
   assert.deepEqual(stops, []);
+});
+
+const agentNames = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity (Gemini)' };
+async function agentFixture(action, { args = { agent: 'codex' }, buildAgents = Object.keys(agentNames), elevated = true,
+  granted = true, ...options } = {}) {
+  const ctx = { sessionId: 'session', linkHash: 'hash', projectId: binding.projectId, inCall: true, isLive: () => true };
+  const grants = require('../grants.js').createGrantManager({ record: { append: async () => {} },
+    roles: { has: () => true }, schedule: { match: () => ({ id: 'slot', ends_at: 10000 }) }, clock: { now: () => 1000 } });
+  const projects = { allow: [{ id: binding.projectId, ...(buildAgents && { build_agents: buildAgents }) }] };
+  const f = setup({ grants, elevated, projects, rebind: async () => binding,
+    propose: async () => ({ action, args: { card_key: 'FCT-9', ...args } }), ...options });
+  await f.manager.recover();
+  await f.manager.startCall(1, { binding, view: projectView(f), grantCtx: ctx });
+  if (granted) {
+    const { code } = await grants.requestCode(owner, { ...ctx, scope: 'branch-write' });
+    assert.equal((await grants.verifyCode(owner, { ...ctx, code })).status, 200);
+  }
+  return { ...f, projects, request: () => f.manager.request('work', 'Caller') };
+}
+const nothingSent = (f) => { assert.deepEqual(f.manager.list().pending, []); assert.deepEqual(f.calls, []); };
+
+test('a build or a run names the chosen agent on the card and approval sends it', async () => {
+  for (const action of ['run_card', 'code_card']) {
+    for (const [agent, name] of Object.entries(agentNames)) {
+      const f = await agentFixture(action, { args: { agent } });
+      const response = await f.request();
+      assert.equal(response.status, 202, response.text);
+      assert.ok(response.text.includes(action === 'run_card' ? `a build with ${name}, then tests.` : `a build in AIFactory with ${name}.`), response.text);
+      const { hash, ...payload } = response.action;
+      assert.equal(hashPayload(payload), hash);
+      const other = agent === 'claude' ? 'codex' : 'claude';
+      assert.notEqual(hashPayload({ ...payload, args: { ...payload.args, agent: other } }), hash);
+      assert.equal((await approve(f, response.action)).status, 200);
+      assert.deepEqual(f.calls[0].slice(0, 2), [action, { card_key: 'FCT-9', agent }]);
+    }
+  }
+});
+
+test('an agent that may not be chosen is refused with its reason and nothing is sent', async () => {
+  const off = 'Choosing a coding agent is not turned on for this project.';
+  for (const [options, reason, action = 'code_card'] of [
+    [{ buildAgents: null }, off],
+    [{ elevated: false }, off],
+    [{ buildAgents: ['claude'] }, 'Codex is not available for this project.'],
+    [{ args: { agent: 'gemini' } }, 'That coding agent is not available for this project.'],
+    [{}, 'Only a build or a run can choose a coding agent.', 'plan_card'],
+  ]) {
+    const f = await agentFixture(action, options);
+    const response = await f.request();
+    assert.deepEqual([response.status, response.text], [400, reason]);
+    nothingSent(f);
+  }
+  const ungranted = await agentFixture('code_card', { granted: false });
+  assert.equal((await ungranted.request()).status, 403);
+  nothingSent(ungranted);
+});
+
+test('a done or dispatched code stage takes no agent', async () => {
+  for (const action of ['run_card', 'code_card']) {
+    for (const status of ['done', 'dispatched']) {
+      const f = await agentFixture(action);
+      f.card.stage_runs = { code: { status } };
+      const response = await f.request();
+      assert.deepEqual([response.status, response.text], [409, 'There is no new build on FCT-9 to choose an agent for.'], `${action} ${status}`);
+      nothingSent(f);
+    }
+  }
+});
+
+test('an agent removed before approval expires the action and nothing is sent', async () => {
+  for (const action of ['run_card', 'code_card']) {
+    const f = await agentFixture(action);
+    const { action: pending } = await f.request();
+    f.projects.allow[0].build_agents = ['claude'];
+    const response = await approve(f, pending);
+    assert.deepEqual([response.status, response.text], [409, 'This action has expired.']);
+    assert.equal(f.entries.at(-1).state, 'expired');
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('an unused or refused agent is said, never reported as work started', async () => {
+  const unused = 'A build started, but CFactory did not confirm Codex. Check the board.';
+  for (const action of ['run_card', 'code_card']) {
+    for (const [result, text] of [
+      [{ outcome: 'done (started)', detail: unused, agentUnused: true }, unused],
+      [{ outcome: 'already done', detail: 'Nothing new was started, so Codex was not used.', agentUnused: true }, 'Nothing new was started, so Codex was not used.'],
+      [{ outcome: 'failed', reason: 'agent-unsupported', detail: 'This CFactory cannot choose a coding agent. Nothing was sent.' },
+        'FCT-9 failed. This CFactory cannot choose a coding agent. Nothing was sent.'],
+      [{ outcome: 'failed', detail: 'codex has no login' }, 'FCT-9 failed. codex has no login'],
+    ]) {
+      const f = await agentFixture(action, { result });
+      const response = await approve(f, (await f.request()).action);
+      assert.equal(response.text, text);
+      assert.ok(f.events.some(event => JSON.stringify(event).includes(JSON.stringify(text))), 'spoken');
+      assert.equal(f.manager.list().history.at(-1).detail, result.detail);
+      assert.doesNotMatch(response.text, /work started|starts/);
+    }
+  }
+});
+
+test('a request that names no agent is as before', async () => {
+  const f = await agentFixture('code_card', { args: {}, buildAgents: null });
+  const response = await f.request();
+  assert.equal(response.status, 202);
+  assert.doesNotMatch(response.text, / with /);
+  assert.equal((await approve(f, response.action)).text, 'FCT-9 changed and work started.');
+  assert.deepEqual(f.calls[0].slice(0, 2), ['code_card', { card_key: 'FCT-9' }]);
 });
