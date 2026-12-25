@@ -1127,6 +1127,63 @@ test('CLI decision refusals never reach a manager', async (t) => {
   assert.deepEqual(actions.calls, [[member, 'x', 'cli']]);
 });
 
+test('CLI proposes an investigation into the running call, and every other request reaches no manager', async (t) => {
+  const { publicKey, sign } = await deviceFixture();
+  const member = 'member@example.com', admin = 'admin@example.com';
+  const roles = rolesFor([ME, member, admin].join(','), ME, admin);
+  const calls = [];
+  let answer = { status: 202, text: 'Approve the investigation on the RFactory page.', investigation: { id: 'abc-1', hash: 'h' } };
+  const investigations = { ...fakeShares(), requestAgent: async (...args) => { calls.push(args); return answer; } };
+  const options = { roles, investigations, cliApprovals: '1', cliDecisionKey: publicKey };
+  const app = await projectApp(t, options);
+  const token = await sign();
+  const post = ({ server = app.get, bearer = token, query = '?project=' + ALPHA, email = ME, headers = {}, body } = {}) =>
+    server('/api/investigations' + query, { ...posting(body), headers: { authorization: 'Bearer ' + bearer,
+      'x-rfactory-action': 'cli', 'content-type': 'application/json', ...headers } }, email);
+  const request = 'why does it fail';
+  assert.equal((await post({ body: { generation: 1, request } })).status, 409); // no call
+  const [, { generation }] = await app.begin();
+  const body = { generation, request };
+
+  for (const headers of [{ cookie: 'session=fixture' }, { authorization: 'Bearer invalid' }, { authorization: '' },
+    { 'x-rfactory-action': '1' }, { origin: app.get.base }, { origin: 'https://foreign.example' },
+    { 'content-type': 'text/plain' }]) assert.equal((await post({ body, headers })).status, 403);
+  for (const email of [member, admin]) {
+    assert.equal((await post({ body, email, bearer: await sign({ email }) })).status, 403);
+  }
+  for (const query of ['', '?project=nope', `?project=${ALPHA}&project=${ALPHA}`]) {
+    assert.equal((await post({ body, query })).status, 403);
+  }
+  for (const over of [{ cliApprovals: '0' }, { investigations: null }, { investigations: fakeShares() }, { call: null }]) {
+    const server = await start(t, { source: app.w.source, scope: scope52, call: app.w.call, ...options, ...over });
+    assert.equal((await post({ server, body })).status, 403);
+  }
+  for (const bad of [null, [], { request }, { ...body, hash: 'h' }, { ...body, generation: '1' }, { generation },
+    { ...body, request: 1 }, { ...body, repository: 1 }]) {
+    assert.equal((await post({ body: bad })).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await post({ body: { generation: generation + 1, request } })).status, 409);
+  assert.equal((await post({ body, query: '?project=' + BETA })).status, 409);
+  assert.deepEqual(calls, []);
+
+  const ok = await post({ body: { ...body, repository: 'r' }, bearer: await sign({ email: ME.toUpperCase() }) });
+  assert.deepEqual([ok.status, await ok.json()], [202, { investigation: { id: 'abc-1', state: 'pending' } }]);
+  const [name, project, seen, input, viewOf, origin] = calls[0];
+  assert.deepEqual([name, project, seen, input, typeof viewOf, origin],
+    [ME, ALPHA, generation, { request, repository: 'r' }, 'function', { kind: 'cli', email: ME }]);
+  assert.equal((await post({ body: { generation, request: '"'.repeat(2500) } })).status, 202); // past the 4096 default
+  const sent = calls.length;
+  await assert.rejects(post({ body: { generation, request: 'x'.repeat(17000) } })); // past 16384 the server drops the connection
+  assert.equal(calls.length, sent);
+  answer = { status: 409, text: 'The call or investigation slot is unavailable.' };
+  const refused = await post({ body });
+  assert.deepEqual([refused.status, await refused.json()], [409, { text: answer.text }]);
+  answer = null;
+  const broken = await post({ body });
+  assert.deepEqual([broken.status, await broken.json()], [500, { error: 'internal' }]);
+  await app.stop();
+});
+
 test('project approvals: approve, reject and stop act on an entry of the requested project only', async (t) => {
   const done = [];
   const act = (name) => async (...args) => { done.push([name, ...args]); return { status: 200, text: 'ok' }; };

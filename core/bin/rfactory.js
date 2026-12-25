@@ -4,7 +4,7 @@ const { parseArgs } = require('node:util');
 const { login, logout, readSession } = require('../src/rfactory-auth.js');
 const { DEFAULT_URL, createClient, failure, sanitize, targetUrl } = require('../src/rfactory-client.js');
 
-const SCOPED = new Set(['standup', 'review', 'actions', 'shares', 'investigations', 'meetings', 'notes', 'join', 'leave', 'heard']);
+const SCOPED = new Set(['standup', 'review', 'actions', 'shares', 'investigations', 'meetings', 'notes', 'join', 'leave', 'heard', 'investigate']);
 const DECISIONS = new Set(['approve', 'reject', 'stop']);
 const USAGE = [
   'Usage: rfactory <command> [--url <base-url>] [--json]',
@@ -15,13 +15,14 @@ const USAGE = [
   '  stop <share|investigation> <id> --project <id-or-slug>',
   '  investigations <id> --follow --project <id-or-slug>',
   '  join --project <id-or-slug> [--listen auto|platform|audio] <link>',
+  '  investigate --project <id-or-slug> [--repo <name>] "<request>"',
 ].join('\n');
 
 function argumentsFor(args) {
   let parsed;
   try {
     parsed = parseArgs({ args, allowPositionals: true, options: {
-      url: { type: 'string' }, project: { type: 'string' }, listen: { type: 'string' },
+      url: { type: 'string' }, project: { type: 'string' }, listen: { type: 'string' }, repo: { type: 'string' },
       hash: { type: 'string', multiple: true },
       json: { type: 'boolean' }, follow: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     } });
@@ -34,7 +35,7 @@ function argumentsFor(args) {
   if (decision) {
     const kinds = command === 'stop' ? ['share', 'investigation'] : ['action', 'share', 'investigation'];
     if (!kinds.includes(arg) || rest.length !== 1 || !/^[\w-]{1,64}$/.test(rest[0])) throw failure(2, USAGE);
-  } else if (rest.length || (arg !== undefined && !['join', 'review', 'investigations'].includes(command))) {
+  } else if (rest.length || (arg !== undefined && !['join', 'review', 'investigations', 'investigate'].includes(command))) {
     throw failure(2, USAGE);
   }
   if ((values.follow && command !== 'investigations') || (command === 'investigations' &&
@@ -42,7 +43,8 @@ function argumentsFor(args) {
   if (command === 'approve' || command === 'reject') {
     if (values.hash?.length !== 1 || !/^[a-f0-9]{64}$/.test(values.hash[0])) throw failure(2, USAGE);
   } else if (values.hash !== undefined) throw failure(2, USAGE);
-  if ((command === 'join' && !arg) || (command === 'review' && arg === '') ||
+  if ((command === 'join' && !arg) || (command === 'investigate' && !arg?.trim()) || (command === 'review' && arg === '') ||
+      (values.repo !== undefined && (command !== 'investigate' || !values.repo)) ||
       (!scoped && values.project !== undefined) ||
       (values.listen !== undefined && (command !== 'join' || !['auto', 'platform', 'audio'].includes(values.listen)))) {
     throw failure(2, USAGE);
@@ -50,7 +52,7 @@ function argumentsFor(args) {
   const project = values.project ?? process.env.RFACTORY_PROJECT;
   if (scoped && !project?.trim()) throw failure(2, 'A project is required. Use --project or RFACTORY_PROJECT.');
   return {
-    command, arg, proposalId: rest[0], hash: values.hash?.[0], project, listen: values.listen, json: values.json, follow: values.follow,
+    command, arg, repo: values.repo, proposalId: rest[0], hash: values.hash?.[0], project, listen: values.listen, json: values.json, follow: values.follow,
     url: values.url ?? (process.env.RFACTORY_URL || DEFAULT_URL),
   };
 }

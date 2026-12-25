@@ -442,6 +442,31 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     const approvals = { actions, shares, investigations };
     const listed = req.method === 'GET' && /^\/api\/(actions|shares|investigations)$/.exec(url);
     if (listed && approvals[listed[1]]) return sendList(approvals[listed[1]]);
+    // #26: the CLI proposes an investigation into the running call. It never approves or runs one.
+    if (req.method === 'POST' && url === '/api/investigations') {
+      const forbidden = () => { req.resume(); return json(res, 403, { error: 'forbidden' }); };
+      const handle = async () => {
+        if (req.headers.origin !== undefined || !investigations?.requestAgent || !call || !allowed || cliApprovals !== '1'
+            || query.getAll('project').length !== 1 || !allowed.has(query.get('project'))
+            || !await cliDecisionAuthorized(req, email, cliDecisionKey) || !roles.has(email, 'approver')) return forbidden();
+        const project = query.get('project');
+        const body = await readJson(req, 16384); // the request may be 2000 characters, escaped
+        const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : null;
+        if (!keys?.every((key) => ['generation', 'request', 'repository'].includes(key))
+            || !Number.isSafeInteger(body.generation) || typeof body.request !== 'string'
+            || (Object.hasOwn(body, 'repository') && typeof body.repository !== 'string')) {
+          return json(res, 400, { error: 'bad-request' });
+        }
+        if (!call.running || call.project?.id !== project || call.generation !== body.generation) {
+          return json(res, 409, { error: 'stale-generation' });
+        }
+        const { status, text, investigation } = await investigations.requestAgent(email, project, body.generation,
+          { request: body.request, repository: body.repository }, (binding) => reads.viewOf(source, binding),
+          { kind: 'cli', email: email.trim().toLowerCase() });
+        return json(res, status, status === 202 ? { investigation: { id: investigation.id, state: 'pending' } } : { text });
+      };
+      return handle().catch(() => json(res, 500, { error: 'internal' }));
+    }
     const decision = req.method === 'POST' && /^\/api\/(actions|shares|investigations)\/(?:([\w-]{1,64})\/(approve|reject)|(stop))$/.exec(url);
     if (decision && approvals[decision[1]] && !(decision[1] === 'actions' && decision[4])) {
       const [, kind, id, verb, stop] = decision;
