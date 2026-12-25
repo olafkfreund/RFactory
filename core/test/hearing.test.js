@@ -644,6 +644,10 @@ const noteRequests = [
   'action for Ana: fix the login test by Tuesday', 'action item for Ana, fix it',
   'blocker: the staging key expired', 'can you note that we ship Friday',
   'please, note that we ship Friday',
+  // #235: "note" heard as "know"
+  'please know of an action item for dev, update the runbook by Friday.',
+  'police know that action item for Dev update the runbook by Friday',
+  'police note an action item for Dev', 'please know the decision: we ship Friday', 'please know the blocker is the staging key',
 ];
 const headlineRequests = [
   'what did you note?', 'read back the notes', 'read the notes', 'what are the notes?',
@@ -662,6 +666,10 @@ const unchanged = [
   ['what are the notes on FCT-1?', 'question'],
   ['action for ?', 'question'], ['decision on FCT-1?', 'question'],
   ['notes for FCT-1?', 'question'], ['blockers?', 'question'],
+  ['do you know of an action item for Dev?', 'question'], ['please, do you know the decision?', 'question'],
+  ['please let me know the decision', 'question'], ['please no decision yet', 'question'],
+  ['please no action item for Dev', 'question'], ['please know an action for ?', 'question'],
+  ['please know about this blocker for the standup', 'standup'], ['know of an action item for Dev?', 'question'],
 ];
 
 test('notes on: dictated notes and the headline route without changing other kinds', () => {
@@ -928,6 +936,18 @@ test('#190 captions: a bare Factory opening the block wakes only before a note, 
     // the live string the greeting kept: "the board." alone is not a share request
     ['Hey Factory, the board.', [['question', 'the board.']]],
   ]) assert.deepEqual(captionsHeard(text), expected, text);
+});
+
+test('#235: a misheard note is a note in both listening modes, with or without the greeting in captions', () => {
+  const captions = 'police know that action item for Dev update the runbook by Friday';
+  const audio = 'please know of an action item for dev, update the runbook by Friday.';
+  for (const greeting of ['Hey Factory, ', 'Factory ']) {
+    assert.deepEqual(captionsHeard(greeting + captions), [['note', captions]], greeting);
+    assert.deepEqual(captionsHeard(greeting + audio), [['note', audio]], greeting);
+  }
+  assert.deepEqual(captionsHeard('Factory please no decision yet'), []);
+  for (const line of [captions, audio])
+    assert.deepEqual(captionsHeard(`Hey Factory, ${line}`, { captionsMode: false, source: 'audio' }), [['note', line]], line);
 });
 
 test('#190 captions: plain mentions, noun uses and mid-block names stay silent', () => {

@@ -107,7 +107,7 @@ The bot answers only a request that opens with its name. The name is "Factory" o
 
 ### Captions or audio for spoken commands
 
-Captions mode depends on Meet's caption recognition, which can lose a word at the start of a fresh request: the greeting, or the verb ("Hey Factory, share the board." captioned as "Hey Factory, the board."). For spoken commands (notes, shares and card changes), audio mode (own transcription) is more reliable ([#190](https://github.com/olafkfreund/RFactory/issues/190)). In captions mode, a short lead-in such as "please" before the command helps.
+Captions mode depends on Meet's caption recognition, which can lose a word at the start of a fresh request: the greeting, or the verb ("Hey Factory, share the board." captioned as "Hey Factory, the board."). For spoken commands (notes, shares and card changes), audio mode (own transcription) is more reliable ([#190](https://github.com/olafkfreund/RFactory/issues/190)). In captions mode, a short lead-in such as "please" before the command helps. Both modes sometimes hear "note" as "know": "please know of an action item for Dev: …" is still taken as a note ([#235](https://github.com/olafkfreund/RFactory/issues/235)).
 
 ## Environment and scope reference
 
