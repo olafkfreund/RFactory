@@ -357,3 +357,29 @@ The owner approved this plan with the recommended answers: "approve all with rec
 
 - **Step 5 (Codex):** a quiet `create_card` that fails is spoken as "The new card failed." without the writer's detail. The plan said no other sentence changes; the detail can repeat the title, which is note text (choice 1). The page still gets the detail in the action item.
 - **Step 5 (Codex), found in review:** the detail is left out for every quiet entry that fails, not only one without a card key (`web/actions.js`, the `failed` sentence). The plan limits the quiet result to "an entry with `quiet` and no `card_key`". The behaviour is kept: the notes manager passes `quiet` only for `create_card`, which has no card key, so no other entry is affected today.
+
+## Remaining live checks (2026-12-25, no code change)
+
+Step 11 and the later O4/O5 checks, item by item:
+
+| Step 11 item | Evidence | Still to run |
+| --- | --- | --- |
+| Notes during the call | the demo standup's note and decision turns (action and decision only) | card note: L2; blocker: unit tests only |
+| "What did you note?" counts | unit tests only | not live |
+| Propose a card from an action item | none recorded | L1 (the agreed-item path, after notes approval) |
+| Close contradiction proposes nothing | none recorded | L2 |
+| Headline on leave | unit tests; the harness records no spoken text | not live |
+| Edit, approve, download equals the page | isolated run of 2026-11-30 only | L1 |
+| Record holds the approval and no note text | `web/test/notes.test.js` | not live |
+| Signed-in publication (factory-gitops #448) | isolated run of 2026-11-30 only | L3 |
+
+#58 closes when L1 and L3 pass and are recorded on #58 and #448, and L2 passes or the owner records it as
+not checkable or deferred. The items marked "not live" stay covered by tests unless the owner asks for a run.
+
+## Review triage
+
+- claude-plan 1 (high, live script broke `callevents.js` and `observer.js` paths): fixed; only `standup.js` is patched and the script checks the other paths. Audio-only dry run of both modes passes.
+- claude-plan 2 (medium, publication not verified in production): accepted; added L3 and made it and factory-gitops #448 part of closing.
+- claude-plan 3 (medium, step 11 left out): accepted; table above.
+- claude-plan 4 (low, no `xvfb-run`): accepted; in all commands.
+- claude-plan 5 (low, close mode looked failed): fixed in part; the hook moves the harness past its own proposal events so `leave` is spoken. The final judge can still report the proposal as unexpected, so only the O5 lines, the reject and the unchanged card decide L2.
