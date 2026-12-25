@@ -275,6 +275,10 @@ During a call, Factory hears either through the meeting platform's live captions
 
 For the multi-participant live test runbook, see [`docs/multi-participant-test.md`](docs/multi-participant-test.md).
 
+## Comment on a card by voice
+
+With writes on, say "Factory, comment on FCT-12: the build is red." during a call. Factory queues the heard words as a comment for that card's linked issue, and an approver approves or rejects it on the page or with `rfactory approve action`; both show the exact text. Only speech heard in the call can propose a comment: a typed request, the model and agent keys cannot. The card must be on the call's board, in one of the call's repositories, with a linked issue in that repository. A comment is 1 to 2000 characters and is refused if it holds a credential, an `@name` or email address, or a line starting with `/`. It is sent at most once and never retried; if Factory says it may have been posted, check the issue before asking again. It needs a CFactory with `cfactory_add_card_comment` (GitHub and GitLab issues only); without it nothing is sent. RFactory keeps the comment in the action record for 90 days.
+
 ## Roles
 
 For a cluster deployment, set the three comma-separated email lists in `roles.env` (mode `0600`) and apply them with [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).

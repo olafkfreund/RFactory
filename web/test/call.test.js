@@ -3933,3 +3933,149 @@ test('spoken() keeps underscores inside names and drops paired emphasis', () => 
   assert.equal(spoken('A __bold__, b'), 'A bold, b');
   assert.equal(spoken('self.__dict__ and x'), 'self.__dict__ and x');
 });
+
+// #217: comment on a card by voice
+function commentCall(t, options = {}) {
+  const submissions = [], withdrawn = [], requests = [], generations = [], speech = [], questions = [];
+  const actions = options.noManager ? undefined : {
+    subscribe() {}, startCall(generation) { generations.push(generation); }, endCall() {},
+    async request(...args) { requests.push(args); await options.requesting; return { text: 'Ordinary action.' }; },
+    async submit(...args) {
+      submissions.push(args);
+      const n = submissions.length;
+      await options.submitting;
+      return n === options.refuseSubmit ? { text: 'No.', status: 409 } : { text: 'Comment proposal ready.', action: { id: `a${n}` } };
+    },
+    // like the real manager: an id can be withdrawn once
+    async withdraw(id) { const gone = withdrawn.includes(id); withdrawn.push(id); return !gone && options.handled !== true; },
+  };
+  const f = setup({ listen: 'platform',
+    brainTurn: async (_snapshot, { question }) => { questions.push(question); return { text: 'Ordinary answer.' }; },
+    ttsSay: text => { speech.push(text); return Buffer.from(text); },
+    extra: { actions, redactor: makeRedactor(options.secrets || []) },
+  });
+  t.after(f.restore);
+  const view = { ...viewFor('Card'), snapshot: async () => ({ ...f.snapshot, items: [{ id: 'FCT-12', state: 'blocked', title: 'Card' }] }) };
+  async function start() {
+    await f.manager.start('link', { binding: bindingFor('Alpha', [1]), view });
+    f.children.at(-1).output({ type: 'state', state: 'in-call' });
+    await speakAll(f);
+  }
+  async function say(text, id = 'c') {
+    await f.heard(id, text, 'Owner');
+    f.clock.tick(3000);
+    await speakAll(f);
+  }
+  return { ...f, start, say, submissions, withdrawn, requests, speech, questions };
+}
+const commentLine = 'Factory, comment on FCT-12: the build is red.';
+const submitted = (body) => [{ action: 'comment_card', args: { card_key: 'FCT-12', body } }, 'Owner',
+  { generation: 1, snapshotKeys: new Set(['FCT-12']), defaultRepositoryOnly: false, comment: true }];
+
+test('a spoken comment is submitted with the exact body and a longer caption replaces it', async t => {
+  const f = commentCall(t);
+  await f.start();
+  await f.say(commentLine);
+  assert.deepEqual(f.submissions, [submitted('the build is red.')]);
+  await f.say(`${commentLine} Please look.`);
+  assert.deepEqual(f.withdrawn, ['a1']);
+  assert.deepEqual(f.submissions[1], submitted('the build is red. Please look.'));
+  assert.equal(f.submissions.length, 2);
+  assert.ok(f.speech.includes('Comment proposal ready.'));
+  assert.deepEqual([f.requests, f.questions], [[], []]);
+  await endCall(f);
+});
+
+test('once a comment was handled a grown caption queues nothing more', async t => {
+  const f = commentCall(t, { handled: true });
+  await f.start();
+  await f.say(commentLine);
+  await f.say(`${commentLine} Please look.`);
+  assert.equal(f.submissions.length, 1);
+  assert.ok(f.speech.some(text => text.startsWith('The earlier comment was already handled')));
+  await endCall(f);
+});
+
+for (const noManager of [false, true]) {
+  test(noManager ? 'comments without a manager speak the unavailable reply' : 'an unclear comment gets the hint', async t => {
+    const f = commentCall(t, { noManager });
+    await f.start();
+    await f.say(noManager ? commentLine : 'Factory, comment on the login card');
+    assert.ok(f.speech.some(text => text.startsWith(noManager ? "Comments aren't available here."
+      : 'Please name the card, for example: comment on')), JSON.stringify(f.speech));
+    assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], []]);
+    await endCall(f);
+  });
+}
+
+test('a credential split by spaces is never submitted and drops the earlier comment', async t => {
+  const f = commentCall(t, { secrets: ['abcdefgh12345678'] });
+  await f.start();
+  await f.say(commentLine);
+  await f.say(`${commentLine} abcd efgh 1234 5678`);
+  assert.equal(f.submissions.length, 1);
+  assert.deepEqual(f.withdrawn, ['a1']);
+  await endCall(f);
+});
+
+test('captions that grow during a submit keep only the newest, and a credential drops the one in flight', async t => {
+  for (const [later, expected] of [
+    [['Please look.', 'Please look now.'], { submissions: 2, withdrawn: ['a1'] }],
+    [['abcd efgh 1234 5678'], { submissions: 1, withdrawn: ['a1'] }],
+    [['Please look.', 'abcd efgh 1234 5678'], { submissions: 1, withdrawn: ['a1'] }],
+  ]) {
+    let release;
+    const f = commentCall(t, { secrets: ['abcdefgh12345678'], submitting: new Promise(resolve => { release = resolve; }) });
+    await f.start();
+    await f.say(commentLine);
+    for (const more of later) await f.say(`${commentLine} ${more}`);
+    release();
+    await speakAll(f);
+    assert.deepEqual([f.submissions.length, f.withdrawn], [expected.submissions, expected.withdrawn], later.join());
+    if (expected.submissions === 2) assert.deepEqual(f.submissions[1], submitted('the build is red. Please look now.'));
+    await endCall(f);
+  }
+});
+
+test('a clean caption after a credential one, or after a refused resubmit, still queues the comment', async t => {
+  for (const [options, later, submissions] of [
+    [{}, ['abcd efgh 1234 5678', 'Please look.'], 2],
+    [{ refuseSubmit: 2 }, ['Please look.', 'Please look now.'], 3],
+  ]) {
+    const f = commentCall(t, { secrets: ['abcdefgh12345678'], ...options });
+    await f.start();
+    await f.say(commentLine);
+    for (const more of later) await f.say(`${commentLine} ${more}`);
+    assert.deepEqual([f.submissions.length, f.withdrawn], [submissions, ['a1']], later.join());
+    await endCall(f);
+  }
+});
+
+test('a credential caption during the first submit does not block the next clean one', async t => {
+  let release;
+  const f = commentCall(t, { secrets: ['abcdefgh12345678'], submitting: new Promise(resolve => { release = resolve; }) });
+  await f.start();
+  await f.say(commentLine);
+  await f.say(`${commentLine} abcd efgh 1234 5678`);
+  release();
+  await speakAll(f);
+  await f.say(`${commentLine} Please look.`);
+  assert.deepEqual([f.submissions.length, f.withdrawn], [2, ['a1']]);
+  await endCall(f);
+});
+
+test('a grown comment is not dropped by a full queue, submitted or still submitting', async t => {
+  for (const submitting of [false, true]) {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const f = commentCall(t, submitting ? { submitting: held } : { requesting: held });
+    await f.start();
+    await f.say(commentLine);
+    for (const [i, id] of (submitting ? ['d', 'e'] : ['d', 'e', 'g']).entries()) await f.say(`Factory, run FCT-${i + 1}`, id);
+    await f.say(`${commentLine} Please look.`);
+    release();
+    await speakAll(f);
+    assert.deepEqual(f.submissions[1], submitted('the build is red. Please look.'), `submitting=${submitting}`);
+    await endCall(f);
+  }
+});

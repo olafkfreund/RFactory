@@ -570,6 +570,14 @@ function renderAction(doc, a, store, now) {
     if (a.issue_ref) li.appendChild(el(doc, 'div', `Linked issue ${a.issue_ref}. Sync replaces the whole visible issue body, including any sections omitted here.`, 'evidence'));
     li.appendChild(el(doc, 'div', 'RFactory retains the description preview in the action record for 90 days.', 'evidence'));
   }
+  if (a.action === 'comment_card') {
+    const { body, ...otherArgs } = args;
+    args = otherArgs;
+    li.appendChild(el(doc, 'div', 'Comment'));
+    li.appendChild(el(doc, 'pre', body, 'action-payload'));
+    li.appendChild(el(doc, 'div', `Posts to ${a.issue_ref}.`, 'evidence'));
+    li.appendChild(el(doc, 'div', 'RFactory retains the comment in the action record for 90 days.', 'evidence'));
+  }
   li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));

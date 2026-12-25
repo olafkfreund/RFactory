@@ -663,3 +663,38 @@ test('CFactory refusing the agent fails with its reason', async (t) => {
     assert.deepEqual([result.outcome, result.detail, result.agentUnused], ['failed', `refused: ${reason}`, undefined]);
   }
 });
+
+const commentArgs = { repository_id: 2, card_key: 'FCT-9', issue_ref: 'owner/repo#5', body: 'The build is red.\nPlease look.' };
+const commentTool = 'cfactory_add_card_comment';
+const listComment = async () => ({ tools: [{ name: commentTool }] });
+const unsure = { outcome: 'uncertain', detail: 'The comment may have been posted. Check the issue before asking again.', card: null, started: null };
+
+test('a comment is sent once with its exact arguments and classified', async t => {
+  const posted = { outcome: 'posted', card_key: 'FCT-9', issue_ref: 'owner/repo#5', comment_id: 7 };
+  for (const [response, expected] of [
+    [reply(posted), { outcome: 'done', detail: 'Comment added.', card: null, started: null }],
+    [reply({ error: 'The card does not belong to this repository' }),
+      { outcome: 'failed', detail: 'The card does not belong to this repository', card: null, started: null }],
+    [reply({ error: 'Internal error' }), unsure],
+    [reply({ ...posted, card_key: 'FCT-8' }), unsure],
+    [reply({ ...posted, issue_ref: 'owner/repo#6' }), unsure],
+    [reply({ ...posted, comment_id: undefined }), unsure],
+    [reply([posted]), unsure],
+    [{ content: [{ type: 'text', text: 'not json' }] }, unsure],
+    [{ ...reply(posted), isError: true }, unsure],
+    [() => { throw new Error('The comment may have been posted'); }, unsure],
+    [() => new Promise(() => {}), unsure],
+  ]) {
+    const s = setup(t, response, listComment);
+    assert.deepEqual(await s.writer.apply('comment_card', commentArgs), expected);
+    assert.equal(s.calls.length, 1);
+    assert.deepEqual(s.calls[0], { name: commentTool, arguments: commentArgs });
+  }
+});
+
+test('without the comment tool nothing is sent', async t => {
+  const s = setup(t, reply({}), async () => ({ tools: [{ name: stopTool }] }));
+  assert.deepEqual(await s.writer.apply('comment_card', commentArgs),
+    { outcome: 'failed', detail: 'CFactory cannot add a comment here. Nothing was sent.', card: null });
+  assert.deepEqual(s.calls, []);
+});

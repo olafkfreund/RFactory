@@ -8,6 +8,7 @@ const stageFor = (tier) => tier === 'hard' ? 'plan' : 'code';
 const stateOf = (card, stage) => card?.stage_runs?.[stage]?.status;
 
 const DESCRIPTION_UNCONFIRMED = 'The description save is unconfirmed. Check the card and any linked issue.';
+const COMMENT_UNCONFIRMED = 'The comment may have been posted. Check the issue before asking again.';
 const DESCRIPTION_CONFLICT = 'Check the current text on the card and any linked issue, then make a fresh proposal.';
 
 function mayCreateDescriptionIssue(args, card) {
@@ -47,6 +48,11 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
       text += ' PFactory cannot interrupt a running plan; CFactory may discard it instead, which cannot be undone.';
     return { startsWork: false, stages: [], github: false, text };
   }
+  if (action === 'comment_card') {
+    // #217: this text is spoken, so the body stays out of it
+    const text = `Add a comment to ${args.card_key}, '${cardBefore?.title || ''}', on its linked issue ${cardBefore?.issue_ref}.`;
+    return { startsWork: false, stages: [], github: true, text };
+  }
   if (action === 'delete_card') {
     const linked = cardBefore?.issue_ref ? `The linked issue ${cardBefore.issue_ref} stays open.` : 'Any linked issue is left open.';
     const text = `Delete ${args.card_key}, '${cardBefore?.title || ''}'. RFactory cannot undo this. ${linked}`;
@@ -85,4 +91,4 @@ function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED };

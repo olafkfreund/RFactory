@@ -1042,3 +1042,59 @@ test('#51: a build request naming a coding agent is an action, spoken and captio
   }
   assert.deepEqual(captionsHeard('Factory use Codex to build FCT-12').map(([kind]) => kind), ['action']); // no comma: captions bare wake
 });
+
+// #217: comment on a card by voice
+const commented = (text, captionsMode = false) => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ clock, captionsMode, onAddressed: (item) => out.push(item) });
+  hearing.heard({ id: 'a', text, speaker: 'Owner' });
+  clock.tick(4500);
+  return out;
+};
+
+test('a spoken comment carries the card and the exact body', () => {
+  for (const [text, body] of [
+    ['Factory, comment on FCT-12: the build is red.', 'the build is red.'],
+    ['Factory, add a comment to card fct 12, please check', 'please check'],
+    ['Factory, can you comment on FCT 12 - ship it?', 'ship it?'],
+  ]) assert.deepEqual(commented(text).map(({ kind, target }) => [kind, target.card_key, target.body]), [['comment', 'FCT-12', body]], text);
+  assert.deepEqual(commented('Factory comment on FCT-12 the build is red', true).map((item) => item.kind), ['comment']);
+});
+
+test('a comment with no key or body asks instead, and feature requests stay actions', () => {
+  for (const text of ['comment on FCT-12', 'comment on FCT-12.', 'comment on FCT-12:', 'comment on FCT-12 -', 'comment on FCT-12 ?', 'comment on FCT-1,024: red', 'comment on FCT-1.024: red', "comment on FCT-12's build", 'comment on the login card'])
+    assert.deepEqual(commented(`Factory, ${text}`).map(({ kind, target }) => [kind, target]), [['comment-clarify', undefined]], text);
+  for (const [text, kind] of [['add a comment box to the login card', 'action'], ['add a comment thread feature to the backlog', 'action']])
+    assert.equal(commented(`Factory, ${text}`)[0].kind, kind, text);
+});
+
+test('a comment is held for its body, and a grown or rewritten body dispatches again in the same slot', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ clock, onAddressed: (item) => out.push(item) });
+  const say = (text, wait = 4500) => { hearing.heard({ id: 'a', text, speaker: 'Owner' }); clock.tick(wait); };
+  say('Factory, comment on FCT-12:', 3000);
+  assert.deepEqual(out, []);
+  say('Factory, comment on FCT-12: the build');
+  say('Factory, comment on FCT-12: the build is red');
+  say('Factory, comment on FCT-12: the build is red. Please look');
+  say('Factory, comment on FCT-12: the build is bad. Please look');
+  say('Factory, comment on FCT-12: the build is bad, please look!');
+  assert.deepEqual(out.map(({ kind, target }) => [kind, target.body]), [
+    ['comment', 'the build'], ['comment', 'the build is red'], ['comment', 'the build is red. Please look'],
+    ['comment', 'the build is bad. Please look'],
+  ]);
+  assert.ok(out.every((item) => item.target.slot === out[0].target.slot));
+});
+
+test('a comment may follow a clarification in the same slot', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ clock, onAddressed: ({ kind }) => out.push(kind) });
+  for (const text of ['Factory, comment on FCT-12', 'Factory, comment on FCT-12: red']) {
+    hearing.heard({ id: 'a', text, speaker: 'Owner' });
+    clock.tick(4500);
+  }
+  assert.deepEqual(out, ['comment-clarify', 'comment']);
+});

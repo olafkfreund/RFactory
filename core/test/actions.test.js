@@ -497,3 +497,25 @@ test('the card text names the agent only when a build is owed; without one it is
   assert.equal(text('run_card', { agent: 'codex' }, built), text('run_card', {}, built));
   assert.equal(text('code_card', { agent: 'codex' }, built), text('code_card', {}, built));
 });
+
+test('comment_card needs the call-speech flag and a body that notifies and triggers nobody', () => {
+  const check = (args, extra = { comment: true }) => validate(proposal('comment_card', args), { ...context, ...extra });
+  const body = 'The build is red.\nSee the log, please: a/b and src/x.';
+  assert.deepEqual(check({ card_key: 'FCT-9', body }).payload, { action: 'comment_card', args: { card_key: 'FCT-9', body } });
+  assert.equal(check({ card_key: 'FCT-9', body: 'word '.repeat(400) }).ok, true);
+  for (const extra of [{}, { comment: 'true' }])
+    assert.equal(check({ card_key: 'FCT-9', body }, extra).ok, false, JSON.stringify(extra));
+  for (const bad of [undefined, '', '   ', 'word '.repeat(400) + 'x', 'ping @name', 'mail a@b.com', '/approve', 'ok\n  /close',
+    'token ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'bell \x07', 5])
+    assert.equal(check({ card_key: 'FCT-9', body: bad }).ok, false, JSON.stringify(bad));
+  assert.equal(check({ card_key: 'FCT-8', body }).ok, false);
+  assert.equal(check({ card_key: 'FCT-9', body, issue_ref: 'o/r#1' }).ok, false);
+});
+
+test('comment_card effects name the issue, never the body, and need no elevation', () => {
+  const args = { card_key: 'FCT-12', body: 'secret words' };
+  const effects = deriveEffects('comment_card', args, { card_key: 'FCT-12', title: 'Login timeout', issue_ref: 'owner/repo#5' });
+  assert.deepEqual(effects, { startsWork: false, stages: [], github: true,
+    text: "Add a comment to FCT-12, 'Login timeout', on its linked issue owner/repo#5." });
+  assert.equal(cardWriteNeedsElevation('comment_card', args, effects), false);
+});

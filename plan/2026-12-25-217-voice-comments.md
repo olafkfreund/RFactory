@@ -228,9 +228,44 @@ comments stay on the issue.
 
 ## Deviations
 
-None yet.
+- Step 1 to 5: line numbers in the steps were stale after #207 to #220; code was found by name.
+- Step 3: `COMMENT_UNCONFIRMED` lives in `core/src/actions/effects.js` so the writer and `web/actions.js` share it.
+- Step 5 (added): a queued comment of the same slot is replaced in the queue, because the queue limit
+  could otherwise drop the newest text and leave a cut one pending. A credential refusal also removes the
+  queued one, and withdraws one whose submit is still running (`c.latestComments`).
+- Step 5: the withdrawn id is forgotten before the resubmit, so a refused resubmit is not later reported as "already handled".
+- Step 6: `rfactory actions` already prints `args` unfiltered; the `rfactory-client.js` field list only
+  shapes the `heard` event stream, so its test is in the `heard` test.
+- Step 1 (review r1): a card number followed by "," or "." and a digit asks again; the earlier
+  lookahead and the body `.trim()` did nothing and are removed.
+- Step 4 (review r1): the unused `COMMENT_UNCONFIRMED` choice in the approve catch is removed.
+- Step 5 (review r1): a newer caption of a pending or submitting comment skips the batch and queue limits.
+  An id withdrawn right after its submit is not kept.
 
 ## Evidence
+
+Each step's tests were run with `node --test <file>`, red before the change and green after.
+
+| Step | Red | Green |
+|---|---|---|
+| 1 `core/test/hearing.test.js` | 61 pass, 4 fail | 65 pass, 0 fail |
+| 2 `core/test/actions.test.js` | 78 pass, 2 fail | 80 pass, 0 fail (one run at 79/1: a test input, one long run of x, was read as a credential) |
+| 3 `core/test/cfactory-write.test.js` | 43 pass, 2 fail (`write-action-not-allowed`) | 45 pass, 0 fail |
+| 4 `web/test/actions.test.js` (`comment\|withdraw`) | 0 pass, 5 fail | 5 pass; whole file 209 pass, 0 fail |
+| 5 `web/test/call.test.js` (`comment`) | 0 pass, 5 fail | 6 pass; whole file 208 pass, 0 fail |
+| 6 `web/test/app.test.js`, `core/test/rfactory.test.js` | app 1 fail; rfactory `heard` 18 pass, 1 fail | both files 102 pass, 0 fail |
+| 7 `core/test/readme.test.js` | docs only | 7 pass, 0 fail |
+
+The queue and in-flight cases of step 5 were added after the code, so they have no red run.
+
+Full suites: `cd core && node --test` 844 pass, 0 fail, 1 skipped; `cd web && node --test` 1070 pass,
+0 fail, 2 skipped. `graphify update .` was run. No live call, image build or deploy.
+
+After review r1: red before the fix, `web/test/call.test.js` (`comment|credential`) 11 pass, 2 fail and
+`core/test/hearing.test.js` (`comment`) 3 pass, 1 fail; green 13/0 and the whole hearing file 65/0;
+`web/test/actions.test.js` (`comment|withdraw`) 5/0. The coverage-only cases have no red run; each was
+checked by removing its line, which fails one test. Full suites: core 844 pass, 0 fail, 1 skipped;
+web 1073 pass, 0 fail, 2 skipped.
 
 ## Review triage
 
@@ -262,3 +297,29 @@ All findings were checked against the code; the regex ones were run in node.
 | Credential substitution is not needed | medium | fixed: removed; step 5 stays heavy for the replacement |
 | Desktop exclusion entry is not needed | low | fixed: removed (that regex cannot match a comment) |
 | Bare-wake `accepted` change is untested | low | fixed: captionsMode row |
+
+### claude-correct r1 (diff)
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A grown comment is dropped by a full batch or queue while the cut one stays pending | low | fixed: a replacement skips both limits; call test |
+| "FCT-1,000 users affected" comments on FCT-1 | low | fixed: a number followed by `,` or `.` and a digit asks again; rows added |
+
+### claude-secure r1 (diff)
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A replacement of a submitted or submitting comment hits the queue-full drop | low | fixed: same change; both states tested |
+
+### claude-proof r1 (diff)
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A credential caption during the first submit leaves a withdrawn id; the next clean one says "already handled" | high | fixed: the id is kept only when not refused; the mock now withdraws an id once; test |
+| Removing `checkBinding` from the comment send leaves tests green | medium | rejected: `checkBinding` is built only for `entry.authorized` (approved notes and agents), and neither can propose `comment_card`, so it is always unset here. A spoken comment re-checks card, repository and issue_ref at approval, like other call writes. The argument stays for the writer's uniform signature |
+| Both `c.comments` deletes are uncovered | medium | fixed: credential and refused-resubmit cases added |
+| `c.queue.splice` is uncovered | low | fixed: in-flight case added |
+| The issue_ref checks at submit are uncovered | low | fixed: unbound unparsable and credential cases |
+| The punctuation-only body lookahead is uncovered | low | fixed: rows added |
+| Unneeded lookahead, `.trim()` and catch ternary | low | fixed: removed |
+| The relinked-card line at approval is uncovered | low | fixed: kept (without it the state is `refused`, not `expired`); the state is asserted |
