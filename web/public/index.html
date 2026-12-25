@@ -127,6 +127,22 @@
   <section id="actions" class="panel" hidden>
     <h2 class="panel-title">Pending actions <span id="actions-count" class="count">0</span></h2>
     <p id="actions-status" class="status-line" role="status" aria-live="polite"></p>
+    <form id="propose" class="call-form" hidden>
+      <label for="propose-op">Operation</label>
+      <select id="propose-op">
+        <option value="issue_create">New issue</option>
+        <option value="issue_comment">Comment</option>
+        <option value="issue_close">Close issue</option>
+        <option value="issue_reopen">Reopen issue</option>
+      </select>
+      <span id="propose-number-field"><label for="propose-number">Issue number</label>
+        <input id="propose-number" class="call-input" type="number" min="1" step="1"></span>
+      <span id="propose-title-field"><label for="propose-title">Title</label>
+        <input id="propose-title" class="call-input" type="text" maxlength="200" autocomplete="off"></span>
+      <span id="propose-body-field"><label for="propose-body">Text</label>
+        <textarea id="propose-body" class="call-input" rows="4" maxlength="4000"></textarea></span>
+      <button type="submit" class="btn">Propose</button>
+    </form>
     <ul id="actions-pending"></ul>
   </section>
 

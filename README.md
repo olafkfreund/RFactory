@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab, Linear and local Git web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, offers GitHub, GitLab, Linear and local Git web standups without Factory, and opt-in approved issue writes for GitHub and GitLab. | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads and for GitHub and GitLab writes. | #2 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives agents scoped reads and human-approved card proposals. | read tools and action proposals | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -61,7 +61,7 @@ See the [standalone core S1 results](core/RESULTS.md).
 
 ## Without the Factories
 
-RFactory can show a read-only standup of one GitHub repository with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
+RFactory can show a standup of one GitHub repository with no Factory running. It is read-only unless you turn on [approved writes](#approved-writes-github-and-gitlab). Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -187,7 +187,7 @@ Each standup reads fresh, non-archived issues. Completed issues count as done, s
 
 ### GitLab
 
-RFactory can also show a read-only standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
+RFactory can also show a standup of one `gitlab.com` project (including nested subgroups) with no Factory running. Put this in a scope file (the `brain` block is required; see [Brain highlights](#brain-highlights) to use it here):
 
 ```json
 {
@@ -212,11 +212,31 @@ RFactory can also show a read-only standup of one `gitlab.com` project (includin
 
 Start `node web/server.js` with `RFACTORY_SCOPE_FILE` (that file), `RFACTORY_ALLOWED_EMAILS` and `PORT`. The server listens on `127.0.0.1` and trusts the `X-Forwarded-Email` header, so it must sit behind the identity proxy (`deploy/oauth2-proxy.yaml`).
 
-Use a project-scoped `read_api` token (or a dedicated read-only account token) in a file with mode `0600` and never in the environment; renewing it means replacing the file and restarting the server.
+It is read-only unless you turn on [approved writes](#approved-writes-github-and-gitlab). For `token_file`, use a project-scoped `read_api` token (or a dedicated read-only account token) in a file with mode `0600` and never in the environment; renewing it means replacing the file and restarting the server.
 
 State rules (first match wins): mapped labels under `mapping.labels` (unmapped labels starting with `status_label_prefix` or conflicting mapped labels become `unknown`), closed-unmerged merge requests (`unknown`), closed issues or merged merge requests (`done`), exact `blocked` label (`blocked`), failing `head_pipeline` (`failed` or `canceled`) on an open merge request or linked open merge request (`blocked`), open merge request or linked open merge request via `Closes` (`in_progress`), open issue (`left`), and anything else (`unknown`).
 
-In this mode calls, the desktop, shares, lookups, changes, and the review panel are off.
+In this mode calls, the desktop, shares, lookups and the review panel are off, and changes are off unless approved writes are on.
+
+### Approved writes (GitHub and GitLab)
+
+With writes on, an approver can propose a change on the page, and a change is sent only after an approver approves it. The four operations are: open an issue, comment on an issue, close an issue and reopen an issue. Labels, edits, assignees, board moves, merge and delete are left out, as are writes to Jira, Linear and local Git.
+
+Set `"writes_enabled": true` in the scope, start with `RFACTORY_WRITES=on`, and add three fields under `source`:
+
+- `write_token_file`: a second token in a `0600` file, different from `token_file` (the read token stays read-only). GitHub: a fine-grained token for that repository with Issues read and write and Metadata read. GitLab: a project access token or dedicated account token with the `api` scope and at least the Reporter role.
+- `write_origin`: the exact origin people use for the page, for example `https://standup.example.com` (no path). Proposals, approvals and rejections from any other origin are refused.
+- `write_identities`: approver email (lower case) to that person's GitHub login or numeric GitLab user id, as an object such as `{ "<approver email>": "octo-login" }` for GitHub or `{ "<approver email>": 1234 }` for GitLab.
+
+The identity map is your declaration of who is who; RFactory does not verify it with OAuth. Immediately before each send it asks the source whether that account may write (GitHub `write` or `admin`; an active GitLab member at Reporter or above), and re-reads the issue. If the issue changed, nothing is sent. An approver without a mapping cannot approve.
+
+Titles are 1 to 200 characters and text at most 4000, both trimmed. Text that looks like a credential, lines starting with `/` (GitLab quick actions), control characters other than newline and tab, and format or other invisible characters (including the joiners inside some emoji) are refused.
+
+Each approval sends once and is never retried. If the result is `uncertain`, check the source before you propose it again. The action record is in `RFACTORY_ACTIONS_DIR` (default `/var/lib/rfactory/actions`), which the service user must be able to write.
+
+The server trusts the `X-Forwarded-Email` header, so **any local process on the host can forge the identity header** (and `Origin`) and approve writes. Run it only on a host where you trust every local process.
+
+To turn writes off, set `writes_enabled` to `false` **and** unset `RFACTORY_WRITES` (or set it to `off`), then restart. Changing only one stops the server from starting. Writes already made stay at the source.
 
 ### Local Git
 

@@ -512,9 +512,40 @@ function renderJiraAction(doc, a, op, store, now) {
   return li;
 }
 
+// Approve and Reject, or the result of a decided card
+function actionState(doc, li, a, store) {
+  if (a.state !== 'pending') {
+    li.appendChild(el(doc, 'div', `${a.state}${a.detail ? `: ${a.detail}` : ''}`, 'evidence'));
+  } else if (store.canApprove) {
+    const row = el(doc, 'div', undefined, 'action-buttons');
+    for (const verb of ['approve', 'reject']) {
+      const b = el(doc, 'button', verb === 'approve' ? 'Approve' : 'Reject', 'btn');
+      b.setAttribute('type', 'button');
+      b.addEventListener('click', () => decide(doc, a, verb));
+      row.appendChild(b);
+    }
+    li.appendChild(row);
+  }
+}
+
+// #208: a standalone change to the source itself
+function renderSourceAction(doc, a, store, now) {
+  const li = el(doc, 'li', undefined, 'card');
+  li.appendChild(el(doc, 'span', a.args.number ? `#${a.args.number}` : 'new issue', 'card-key'));
+  li.appendChild(el(doc, 'span', a.description || a.effects?.text || a.action, 'action-text'));
+  if (a.issue_title) li.appendChild(el(doc, 'div', `Issue: ${a.issue_title}`, 'evidence'));
+  li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args: a.args }, null, 2), 'action-payload'));
+  li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
+  li.appendChild(el(doc, 'div', `Proposed by ${a.proposed_by}`, 'evidence'));
+  if (a.state === 'pending') li.appendChild(el(doc, 'div', `${Math.max(0, Math.round((Date.parse(a.expires_at) - now) / 60000))} min left`, 'evidence'));
+  actionState(doc, li, a, store);
+  return li;
+}
+
 function renderAction(doc, a, store, now) {
   const op = jiraOperation(a);
   if (op) return renderJiraAction(doc, a, op, store, now);
+  if (a.source_kind) return renderSourceAction(doc, a, store, now);
   const li = el(doc, 'li', undefined, 'card');
   li.appendChild(el(doc, 'span', a.card_key || 'new card', 'card-key'));
   if (a.evidence) {
@@ -576,7 +607,8 @@ function renderActions(doc, now = Date.now()) {
     if (!list.length) ul.appendChild(el(doc, 'li', 'None', 'none'));
   }
   doc.getElementById('actions-count').textContent = String(pending.length);
-  doc.getElementById('actions').hidden = !all.length && !pending.length;
+  doc.getElementById('actions').hidden = !store.writes && !all.length && !pending.length;
+  if (store.writes) doc.getElementById('propose').hidden = !store.canApprove;
   doc.getElementById('history').hidden = !history.length;
 }
 
@@ -601,6 +633,7 @@ async function decide(doc, a, verb) {
     status.textContent = decided(r, body);
   } catch { status.textContent = 'Failed: network'; }
   if (a.origin === 'approved_note') await Promise.all([loadActions(doc, true), loadNotes(doc)]);
+  if (a.source_kind) await loadActions(doc); // source pages have no event stream
 }
 
 async function loadActions(doc, postCallOnly = false) {
@@ -612,7 +645,8 @@ async function loadActions(doc, postCallOnly = false) {
     const data = await r.json();
     if (seq !== store.seq) return;
     store.canApprove = !!data.can_approve;
-    for (const [id, a] of store.items) if (a.origin === 'approved_note') store.items.delete(id);
+    // source cards live only in server memory and have no event stream, so the reply replaces them all
+    for (const [id, a] of store.items) if (a.origin === 'approved_note' || (!postCallOnly && a.source_kind)) store.items.delete(id);
     for (const a of [...data.history, ...data.pending]) {
       if (!postCallOnly || a.origin === 'approved_note') store.items.set(a.id, a);
       if (a.origin === 'approved_note') {
@@ -1790,6 +1824,36 @@ function wireProjectCall(doc, project) {
   return refresh();
 }
 
+const PROPOSE_FIELDS = { issue_create: ['title', 'body'], issue_comment: ['number', 'body'], issue_close: ['number'], issue_reopen: ['number'] };
+
+function wireProposals(doc) {
+  const get = (id) => doc.getElementById(id);
+  const op = get('propose-op');
+  const show = () => {
+    for (const field of ['number', 'title', 'body']) get(`propose-${field}-field`).hidden = !PROPOSE_FIELDS[op.value].includes(field);
+  };
+  op.value ||= 'issue_create';
+  show();
+  op.addEventListener('change', show);
+  get('propose').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const args = {};
+    for (const field of PROPOSE_FIELDS[op.value]) {
+      const { value = '' } = get(`propose-${field}`);
+      args[field] = field === 'number' ? Number(value) : value;
+    }
+    const status = get('actions-status');
+    try {
+      const r = await fetch('/api/actions', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-rfactory-action': '1' }, body: JSON.stringify({ action: op.value, args }) });
+      const body = await r.json();
+      status.textContent = decided(r, body);
+      if (r.ok) for (const field of ['number', 'title', 'body']) get(`propose-${field}`).value = '';
+    } catch { status.textContent = 'Failed: network'; }
+    await loadActions(doc);
+  });
+}
+
 function loadPanels(doc, agreedItems = false) {
   if (!projectIds.has(doc)) loadShares(doc);
   loadInvestigations(doc);
@@ -1815,6 +1879,12 @@ async function openPage(doc, location, config) {
     sourceKinds.set(doc, loaded.source);
     doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));
+    if (loaded.writes) {
+      storeOf(doc).writes = true;
+      wireProposals(doc);
+      setInterval(() => loadActions(doc), 30000);
+      return Promise.all([run(doc), loadActions(doc)]);
+    }
     return run(doc);
   }
   if (loaded?.projects !== true) { wireCall(doc); return loadPanels(doc); }

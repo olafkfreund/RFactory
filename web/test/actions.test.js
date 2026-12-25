@@ -2635,3 +2635,118 @@ test('a request that names no agent is as before', async () => {
   assert.equal((await approve(f, response.action)).text, 'FCT-9 changed and work started.');
   assert.deepEqual(f.calls[0].slice(0, 2), ['code_card', { card_key: 'FCT-9' }]);
 });
+
+function sourceSetup(options = {}) {
+  const clock = { t: Date.parse('2026-11-17T12:00:00Z'), now() { return this.t; } };
+  const entries = [], applied = [], reads = [];
+  const redactor = makeRedactor([KEY]);
+  const record = { append: async (entry) => { if (options.append) await options.append(entry); entries.push(redactor.logSafe(entry)); },
+    unfinished: () => options.unfinished || [] };
+  const sourceWriter = {
+    read: options.read || (async (number) => { reads.push(number); return { number, title: 'Old\u202etitle', state: 'open', updated_at: 'T1', ...options.issue }; }),
+    apply: async (...args) => { applied.push(args); return options.result || { outcome: 'done', detail: 'Confirmed.' }; },
+  };
+  const scope = { writes_enabled: true, source: { kind: 'github', owner: 'demo', repo: 'repo', write_identities: { 'owner@example.com': 'octo' } } };
+  const roles = { ...loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,other@example.com,member@example.com',
+    RFACTORY_APPROVERS: 'owner@example.com,other@example.com' }) };
+  const manager = createActionManager({ sourceWriter, record, redactor, clock, scope, enabled: true, roles });
+  return { manager, clock, entries, applied, reads, roles };
+}
+const comment = { action: 'issue_comment', args: { number: 5, body: ' hello ' } };
+async function sourceProposal(f, input = comment) {
+  await f.manager.recover();
+  const response = await f.manager.submitSource(input, 'owner@example.com');
+  assert.equal(response.status, 202, response.text);
+  return response.action;
+}
+
+test('a source proposal is frozen with safe text and approval sends it once', async () => {
+  const f = sourceSetup();
+  const a = await sourceProposal(f);
+  assert.deepEqual(a.args, { number: 5, body: 'hello' });
+  assert.equal(a.issue_title, 'Old\ufffdtitle');
+  assert.equal(a.repository_path, 'demo/repo');
+  assert.equal(a.origin, 'page');
+  assert.ok(!('kind' in a) && !('operation' in a));
+  const listed = f.manager.list(false, 'owner@example.com').pending[0];
+  assert.equal(listed.description, a.effects.text);
+  assert.deepEqual(a.effects.stages, []);
+  const approved = await f.manager.approve(a.id, 'Owner@example.com', a.hash);
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.action.state, 'done');
+  assert.equal((await f.manager.approve(a.id, 'owner@example.com', a.hash)).status, 409);
+  assert.equal(f.applied.length, 1);
+  const [action, args, context, isLive] = f.applied[0];
+  assert.deepEqual([action, args, context], ['issue_comment', { number: 5, body: 'hello' }, { updated_at: 'T1', identity: 'octo' }]);
+  assert.equal(isLive(), true);
+  assert.deepEqual(f.entries.map((e) => e.state), ['proposed', 'approved', 'executing', 'done']);
+  assert.equal(f.manager.list().history[0].state, 'done');
+});
+
+test('a source proposal needs an approver, a valid operation and a matching issue state', async () => {
+  const f = sourceSetup();
+  await f.manager.recover();
+  assert.equal((await f.manager.submitSource(comment, 'member@example.com')).status, 403);
+  assert.equal((await f.manager.submitSource({ action: 'issue_delete', args: { number: 5 } }, 'owner@example.com')).status, 400);
+  assert.equal(f.reads.length, 0);
+  assert.equal((await f.manager.submitSource({ action: 'issue_reopen', args: { number: 5 } }, 'owner@example.com')).status, 409);
+  const closed = sourceSetup({ issue: { state: 'closed' } });
+  assert.equal((await closed.manager.submitSource({ action: 'issue_close', args: { number: 5 } }, 'owner@example.com')).status, 409);
+  const create = await sourceProposal(sourceSetup(), { action: 'issue_create', args: { title: 't', body: '' } });
+  assert.equal(create.issue_title, null);
+});
+
+test('a wrong hash, non-approver, unmapped approver, expiry or failed record sends nothing', async () => {
+  const f = sourceSetup();
+  const a = await sourceProposal(f);
+  assert.equal((await f.manager.approve(a.id, 'owner@example.com', 'wrong')).status, 409);
+  assert.equal((await f.manager.approve(a.id, 'member@example.com', a.hash)).status, 403);
+  assert.equal((await f.manager.approve(a.id, 'other@example.com', a.hash)).status, 403);
+  assert.equal(f.manager.list().pending.length, 1);
+  f.clock.t += 11 * 60 * 1000;
+  assert.equal((await f.manager.approve(a.id, 'owner@example.com', a.hash)).status, 409);
+  let fail = false;
+  const g = sourceSetup({ append: async () => { if (fail) throw new Error('disk'); } });
+  const b = await sourceProposal(g);
+  fail = true;
+  assert.equal((await g.manager.approve(b.id, 'owner@example.com', b.hash)).status, 500);
+  assert.equal(f.applied.length + g.applied.length, 0);
+});
+
+test('a source approval stops being live on expiry or a revoked approver, and keeps the URL', async () => {
+  const url = 'https://github.com/demo/repo/issues/5';
+  const f = sourceSetup({ result: { outcome: 'done', detail: 'Confirmed.', url } });
+  const a = await sourceProposal(f);
+  assert.equal((await f.manager.approve(a.id, 'owner@example.com', a.hash)).action.url, url);
+  assert.equal(f.manager.list().history[0].url, url);
+  const isLive = f.applied[0][3];
+  assert.equal(isLive(), true);
+  f.clock.t += 11 * 60 * 1000;
+  assert.equal(isLive(), false);
+  f.clock.t -= 11 * 60 * 1000;
+  f.roles.has = () => false;
+  assert.equal(isLive(), false);
+});
+
+test('an unreadable issue answers 409 and leaves nothing pending', async () => {
+  const f = sourceSetup({ read: async () => { throw new Error('source-write-not-issue'); } });
+  await f.manager.recover();
+  const response = await f.manager.submitSource(comment, 'owner@example.com');
+  assert.deepEqual([response.status, response.text], [409, 'That issue could not be read.']);
+  assert.equal(f.manager.list().pending.length, 0);
+});
+
+test('a source refusal answers 409 and an unknown outcome is uncertain', async () => {
+  for (const [outcome, state, status] of [['refused', 'refused', 409], ['expired', 'expired', 409], ['failed', 'failed', 200], ['odd', 'uncertain', 200]]) {
+    const f = sourceSetup({ result: { outcome, detail: 'Fixed text.' } });
+    const a = await sourceProposal(f);
+    const response = await f.manager.approve(a.id, 'owner@example.com', a.hash);
+    assert.deepEqual([response.status, response.action.state], [status, state]);
+  }
+});
+
+test('recovery marks an executing source row uncertain', async () => {
+  const f = sourceSetup({ unfinished: [{ id: 'x', action: 'issue_close', source_kind: 'github', state: 'executing', args: { number: 1 } }] });
+  await f.manager.recover();
+  assert.equal(f.manager.list().history[0].state, 'uncertain');
+});

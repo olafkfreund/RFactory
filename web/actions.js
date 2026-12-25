@@ -5,6 +5,7 @@ const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = 
 const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
 const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { agreedCardDescription, closeEvidence } = require('@rfactory/core/src/notes.js');
+const { validateSourceOp } = require('@rfactory/core/src/sinks/source-write.js');
 const { CARD_KEY } = require('./reads.js');
 const { UUID } = require('./meetings.js');
 
@@ -97,7 +98,7 @@ function actionVisible(item, email, mayViewJira) {
   return (!item.operation && item.origin !== 'approved_note') || item.meeting_id === null || (!!email && mayViewJira?.(item, email) === true);
 }
 
-function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null, closePulls = null }) {
+function createActionManager({ readSource, writer, brain, record, redactor, clock = Date, scope, roles, enabled, rebind, grants = null, jiraFor = () => null, mayViewJira, displayName = () => null, closePulls = null, sourceWriter = null }) {
   const now = () => clock.now();
   const safe = (value) => redactor.logSafe(value);
   const listeners = new Set();
@@ -333,7 +334,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     }
   });
 
-  const description = (payload, effects, binding) => binding?.repositories.length > 1
+  const description = (payload, effects, binding) => payload.source_kind ? effects.text : binding?.repositories.length > 1
     ? `${describe(payload, effects).slice(0, -1)} in ${payload.repository_path}.` : describe(payload, effects);
 
   async function request(text, speaker, { captionsMode = false } = {}) {
@@ -616,6 +617,31 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     return reply(202, safe(description(payload, effects, entry.binding)), safe({ ...payload, hash }));
   }
 
+  // #208: a standalone proposal to change the source itself, from the page form only.
+  async function submitSource(input, email) {
+    if (!enabled || !scope.writes_enabled) return reply(403, 'Changes are turned off here.');
+    if (!roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    const op = validateSourceOp(input, redactor);
+    if (!op) return reply(400, "I can't do that.");
+    const { action, args } = op;
+    const { kind, owner, repo, project } = scope.source;
+    const repository_path = kind === 'gitlab' ? project : `${owner}/${repo}`;
+    let issue = null;
+    if (args.number !== undefined) {
+      try { issue = await sourceWriter.read(args.number); } catch { return reply(409, 'That issue could not be read.'); }
+      if ((action === 'issue_close' && issue.state !== 'open') || (action === 'issue_reopen' && issue.state !== 'closed'))
+        return reply(409, `Issue #${args.number} is already ${issue.state}.`);
+    }
+    const text = action === 'issue_create' ? `Open a new issue in ${repository_path}.`
+      : `${{ issue_comment: 'Comment on', issue_close: 'Close', issue_reopen: 'Reopen' }[action]} issue #${args.number} in ${repository_path}.`;
+    const payload = Object.freeze({ id: randomUUID(), action, origin: 'page', source_kind: kind, repository_path, args,
+      issue_title: issue ? issue.title.replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, '\ufffd') : null,
+      issue_updated_at: issue?.updated_at ?? null, effects: Object.freeze({ stages: [], startsWork: false, text }),
+      proposed_by: String(email).trim().toLowerCase(), proposed_at: new Date(now()).toISOString(),
+      expires_at: new Date(now() + LIFETIME).toISOString() });
+    return enqueue(payload, generation, {});
+  }
+
   async function approve(id, email, hash, source = 'page') {
     if (!recovered) return reply(503, 'Actions are recovering.');
     if (!roles.has(email, 'approver') || !['page', 'cli'].includes(source)) return reply(403, 'Forbidden.');
@@ -636,6 +662,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     }
     if (!live(entry)) { await expire(entry); return reply(409, 'This action has expired.'); }
     if (entry.authorized && (!visible(entry.payload, email) || !entry.authorized(email))) return reply(409, 'The approved note is unavailable.');
+    const identities = scope.source?.write_identities;
+    const identityKey = String(email).trim().toLowerCase();
+    if (entry.payload.source_kind && !(identities && Object.hasOwn(identities, identityKey)))
+      return reply(403, 'No source account is mapped to you, so you cannot approve this.');
     const reserved = entry.payload.effects.stages.length;
     if (entry.budget.used + reserved > LIMIT) return reply(409, 'The call has reached its work limit.');
     // Claim and reserve synchronously: another approval cannot pass these checks.
@@ -690,6 +720,21 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const text = outcome === 'done' ? `Updated Jira issue ${item.issue_key}.` : `Jira action ${outcome}.`;
         if (!item.meeting_id) emit('action-result', { generation: entry.generation, text }, entry.generation);
         return reply(outcome === 'refused' ? 409 : 200, text, item);
+      }
+      if (entry.payload.source_kind) {
+        const { args, issue_updated_at } = entry.payload;
+        let result = { outcome: state, detail: 'This action has expired.' };
+        if (!state) {
+          try {
+            result = await sourceWriter.apply(entry.payload.action, args, { updated_at: issue_updated_at, identity: identities[identityKey] },
+              () => live(entry) && roles.has(email, 'approver'));
+          } catch { result = { outcome: 'uncertain' }; }
+        }
+        const outcome = ['done', 'failed', 'refused', 'expired'].includes(result?.outcome) ? result.outcome : 'uncertain';
+        const detail = safe(result?.detail || 'The result could not be confirmed.');
+        const item = await finish(entry, outcome, { approved_by: base.approved_by, detail,
+          ...(result?.url ? { url: result.url } : {}) });
+        return reply(['refused', 'expired'].includes(outcome) ? 409 : 200, detail, item);
       }
       let repository, refusalDetail;
       if (!state && entry.authorized) repository = { id: entry.payload.repository_id };
@@ -905,7 +950,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     recovered = true;
   }
 
-  return { request, submit, submitAgent, submitAgreedCard, agreedRepository, agreedCardArgs, agreedCardDetailsEnabled, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
+  return { ...(sourceWriter ? { submitSource } : {}), request, submit, submitAgent, submitAgreedCard, agreedRepository, agreedCardArgs, agreedCardDetailsEnabled, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
     isJira: id => !!pending.get(id)?.payload.operation, isAgreedCard: id => !!pending.get(id)?.authorized, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }

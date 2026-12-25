@@ -166,9 +166,52 @@ the merge commit. Writes already made at the source stay and are undone there.
 
 ## Deviations
 
-None yet.
+- Step 1: a GitLab scope with `writes_enabled` but without all three write fields is still refused with
+  `invalid-scope` before the environment switch is read (an existing test expects it). A GitHub scope
+  with writes on also needs `owner` and `repo` to be plain names, since they become URL segments.
+- Step 2: the quick-action rule covers the title too. The write body is a stream, as in `jira-write.js`,
+  so it cannot be sent twice. "Matching reply" means an equal title (create) or body (comment), and the
+  same number and new state (close, reopen); anything else is `uncertain`.
+- Step 2: tests and module were written together; the red run was made by removing the module afterwards.
+- Step 2, provider docs (read 2026-12-25): GitHub `permission` is `admin`, `write`, `read` or `none`
+  (maintain maps to write), as planned. GitLab `members/all/{id}` documents `state` and `access_level`;
+  it documents no `membership_state`, which is not read. The GitLab issue page states no success codes:
+  201 (create) and 200 (update) are assumed, and 201 is documented for notes. A wrong assumption shows
+  as `uncertain`. The fine-grained "Metadata read" permission in the docs was not confirmed there.
+- Step 4: the route checks go through `sourceWrites()` (scope first, then `actions.submitSource`), so
+  read-only apps never touch `actions`. `standaloneApp` also prunes the record daily, as CFactory mode
+  does. The existing GitLab `composeStandalone` test no longer expects `writes_enabled` to be refused.
+- Step 5: the test page shim in `app.test.js` gained the form element ids.
+- Diff review, step 2: text also refuses every `\p{Default_Ignorable_Code_Point}` character except the emoji
+  selector U+FE0F (variation selectors and Hangul fillers could carry a hidden message).
+- Diff review, step 1: the GitHub `projects`/`agents` refusal in `loadSourceWrite` is removed as unreachable.
+  Both stay refused, by `invalid-projects` and `invalid-agents`; a test covers that.
+- Diff review, step 5: each full reload drops stored source cards first, so a proposal the server lost on
+  restart disappears; a write in progress is absent until its result arrives.
 
 ## Evidence
+
+Host load was about 120, so single files took minutes.
+
+- Step 1: `node --test test/scope.test.js`. Red (`scope.js` at HEAD): 68 pass, 5 fail. Green: 73 pass, 0 fail.
+- Step 2: `node --test test/source-write.test.js`. Red (module removed): 0 pass, 1 fail (module not found).
+  Green: 16 pass, 0 fail.
+- Step 3: `node --test test/actions.test.js`. Red: 195 pass, 4 fail (no `submitSource`; the recovery test
+  passed already, as `recover()` covers these rows). Green: 199 pass, 0 fail.
+- Step 4: `node --test --test-name-pattern="standalone writes|highlight|composeStandalone" test/server.test.js`.
+  Red: 11 pass, 4 fail. First full-file run after the change: 127 pass, 3 fail (restricted apps read
+  `actions`); fixed, then `node --test test/server.test.js`: 130 pass, 0 fail.
+- Step 5: `node --test --test-name-pattern="source writes" test/app.test.js`. Red: 0 pass, 3 fail.
+  Green: `node --test test/app.test.js`: 78 pass, 0 fail.
+- Step 6: `node --test test/readme.test.js test/scope.test.js`. Red: 79 pass, 1 fail (email addresses in
+  the README example). Green: 80 pass, 0 fail.
+- Step 7: `cd core && node --test`: 816 tests, 815 pass, 0 fail, 1 skipped. `cd web && node --test`:
+  1011 tests, 1009 pass, 0 fail, 2 skipped. Then `graphify update .`.
+
+- Diff review fixes: red at first run were `test/source-write.test.js` (19 pass, 1 fail), the app restart test
+  (3 pass, 1 fail) and, on the unreachable `projects` key, `test/scope.test.js`. Then `cd core && node --test`:
+  820 tests, 819 pass, 0 fail, 1 skipped. `cd web && node --test`: 1014 tests, 1012 pass, 0 fail, 2 skipped.
+  Then `graphify update .`.
 
 ## Review triage
 
@@ -194,3 +237,32 @@ GitHub or GitLab docs.
 1. high, form hidden: same as claude-correct 1. Fixed, with the awaited empty-list test.
 2. high, no reload after decide or on the timer: same as claude-correct 2. Fixed.
 3. medium, `standaloneApp` has no way to take the token or a fake fetch: confirmed (`server.js:931`). Parameters named in step 4.
+
+Diff review, checked on 2026-12-25.
+
+### claude-correct r1 (diff)
+
+1. low, a proposal lost on restart stays on the page: confirmed. Fixed in `loadActions`; test red, then green.
+
+### claude-secure r1 (diff)
+
+1. low, invisible non-Cf characters pass: confirmed. Fixed more widely than proposed (all default-ignorable
+   characters except U+FE0F, so no list to maintain); test red, then green.
+
+### claude-proof r1 (diff)
+
+Coverage gaps were checked by breaking each line: the new test goes red, and the line is restored.
+
+1. medium, `done` only on a matching reply unproven: confirmed. Four `uncertain` cases added.
+2. medium, GitLab member `state` untested: confirmed. `awaiting` case added.
+3. medium, write `Content-Type` untested: confirmed. The fake provider asserts it.
+4. medium, GitHub feature refusals untested: confirmed for `investigations_enabled` and `notes_enabled`.
+   Rejected for `projects` and `agents`: earlier CFactory-only checks already refuse them, so the two keys in
+   `loadSourceWrite` were unreachable and are removed.
+5. low, `isLive` callback untested: confirmed. Expiry and revoked-role test added.
+6. low, result URL untested: confirmed. Kept (the plan names `url?`) and tested in the writer and on history.
+7. low, submit reload and field clearing untested: confirmed. Assertions added.
+8. low, unreadable issue path untested: confirmed. 409 test added.
+9. low, `logSafe` clause and inode comparison are unneeded: rejected. Both are redundant with the other
+   checks today, but the approved spec names each one; they are small and fail closed.
+

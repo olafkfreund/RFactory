@@ -96,6 +96,8 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
   const files = restricted ? STATIC : { ...STATIC, ...LIVE_STATIC, ...(desktop ? DESKTOP_STATIC : {}) };
   const reads = createReads({ scope: restricted ? null : scope });
   const { allowed } = reads; // null: everything below is as before #52
+  // #208: standalone source writes; scope first, so a read-only app never touches `actions`
+  const sourceWrites = () => !!(scope?.writes_enabled && actions?.submitSource);
   const send = (res, status, type, body) => { res.writeHead(status, { ...HEADERS, 'Content-Type': type }); res.end(body); };
   const json = (res, status, value) => send(res, status, 'application/json', JSON.stringify(value));
 
@@ -280,7 +282,8 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     if (!roles.has(email, 'member')) return json(res, 403, { error: 'forbidden' });
     const [url, ...search] = req.url.split('?');
     if (restricted && !((req.method === 'GET' && (Object.hasOwn(STATIC, url) || url === '/api/config')) ||
-        (req.method === 'POST' && url === '/api/standup'))) return json(res, 404, { error: 'not-found' });
+        (req.method === 'POST' && url === '/api/standup') || (((url === '/api/actions' && ['GET', 'POST'].includes(req.method)) ||
+          (req.method === 'POST' && /^\/api\/actions\/[\w-]{1,64}\/(approve|reject)$/.test(url))) && sourceWrites()))) return json(res, 404, { error: 'not-found' });
     const query = new URLSearchParams(search.join('?'));
     if (meetings && /^\/(?:api\/)?meetings(?:\/|$)/.test(url)) {
       return meetingRoute(req, res, url, query, email).catch(() => {
@@ -311,7 +314,7 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       return;
     }
     if (req.method === 'GET' && url === '/api/config') return json(res, 200, { commit, ...(restricted ? {} : call?.config || {}), projects: !!allowed,
-      ...(restricted || source.kind === 'github' ? { source: source.kind } : {}) });
+      ...(restricted || source.kind === 'github' ? { source: source.kind } : {}), ...(sourceWrites() ? { writes: true } : {}) });
     if (req.method === 'GET' && Object.hasOwn(files, url)) {
       const [file, type] = files[url];
       return send(res, 200, type, fs.readFileSync(path.join(PUBLIC, file)));
@@ -467,6 +470,15 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       };
       return handle().catch(() => json(res, 500, { error: 'internal' }));
     }
+    if (req.method === 'POST' && url === '/api/actions' && sourceWrites()) {
+      // the exact Origin as well as sameOrigin: after DNS rebinding a foreign Origin matches its own Host
+      if (req.headers.authorization !== undefined || !sameOrigin(req) || req.headers.origin !== scope.source.write_origin ||
+          !roles.has(email, 'approver')) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      return readJson(req, 32768).then(async (body) => {
+        const { status, text, action } = await actions.submitSource(body, email);
+        json(res, status, { text, ...(action ? { action } : {}) });
+      }).catch(() => json(res, 500, { error: 'internal' }));
+    }
     const decision = req.method === 'POST' && /^\/api\/(actions|shares|investigations)\/(?:([\w-]{1,64})\/(approve|reject)|(stop))$/.exec(url);
     if (decision && approvals[decision[1]] && !(decision[1] === 'actions' && decision[4])) {
       const [, kind, id, verb, stop] = decision;
@@ -475,6 +487,7 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       if (!stop && !roles.has(email, 'approver')) return forbidden();
       const handle = async () => {
         let source;
+        if (kind === 'actions' && sourceWrites() && req.headers.origin !== scope.source.write_origin) return forbidden();
         if (req.headers.origin !== undefined) {
           if (req.headers.authorization !== undefined || !sameOrigin(req) || !/^https?:\/\//.test(req.headers.origin)
               || new URL(req.headers.origin).origin !== req.headers.origin) return forbidden();
@@ -904,7 +917,7 @@ async function composeStandalone({ scope, token, env, createSource }) {
       refuseLinearEnv(env);
       if (scope.test_watch_enabled || scope.elevated_builds_enabled || scope.card_shares_enabled) throw new Error('unsupported-scope');
     }
-    if (scope.writes_enabled || scope.investigations_enabled || scope.notes_enabled ||
+    if ((scope.writes_enabled && kind !== 'gitlab') || scope.investigations_enabled || scope.notes_enabled ||
         scope.projects || scope.agents || scope.meeting_workspaces) throw new Error('unsupported-scope');
     if (kind === 'local-git') {
       if (scope.elevated_builds_enabled || scope.test_watch_enabled) throw new Error('unsupported-scope');
@@ -928,13 +941,23 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
-function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot }) {
+async function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot, sourceWriteToken, sourceFetch }) {
   let highlight = null;
   if (scope.summary_brain_enabled === true) {
     highlightSnapshot ??= require('@rfactory/core/src/brains/openai-compat.js').highlightSnapshot;
     highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env, apiKey });
   }
-  return createApp({ scope, source, redactor, roles, commit, highlight });
+  let actions = null;
+  if (scope.writes_enabled) { // #208: approved writes to the source; loadScope required the three fields
+    const record = require('./actions-record.js').createRecord({ dir: env.RFACTORY_ACTIONS_DIR || ACTIONS_DIR, redactor });
+    record.prune();
+    setInterval(() => record.prune(), 86400000).unref();
+    const sourceWriter = require('@rfactory/core/src/sinks/source-write.js').createSourceWriter({
+      ...scope.source, token: sourceWriteToken, ...(sourceFetch ? { fetch: sourceFetch } : {}) });
+    actions = require('./actions.js').createActionManager({ sourceWriter, record, redactor, scope, roles, enabled: true });
+    await actions.recover();
+  }
+  return createApp({ scope, source, redactor, roles, commit, highlight, actions });
 }
 
 function composeProviders({ extras, redactor, fetcher }) {
@@ -959,8 +982,9 @@ async function main() {
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
   if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
-    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
-      .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
+    const app = await standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, apiKey: extras.summaryKey,
+      sourceWriteToken: extras.sourceWriteToken, commit: process.env.RFACTORY_COMMIT || '' });
+    return app.listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
   // With call lookups off, loadScope validates the read mount but retains only the write binding.
