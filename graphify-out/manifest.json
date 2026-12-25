@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "core/src/actions/allowlist.js": {
-    "mtime": 1798209476.5654156,
-    "seen": 1798210415.8996303,
-    "ast_hash": "d2991109bd5db4fd0044998c0bd72818",
+    "mtime": 1798210646.490062,
+    "seen": 1798210712.5320492,
+    "ast_hash": "a339aacbe0aea49729309ae266483967",
     "semantic_hash": ""
   },
   "core/src/actions/effects.js": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "core/test/actions.test.js": {
-    "mtime": 1798209483.2802317,
-    "seen": 1798210415.899767,
-    "ast_hash": "c1e7dc7ee6fac2370647e3cc974873c9",
+    "mtime": 1798210645.9653568,
+    "seen": 1798210712.5321786,
+    "ast_hash": "17a6e8d9890f3073e8e90dd9c5802f4e",
     "semantic_hash": ""
   },
   "core/test/board.test.js": {
@@ -798,9 +798,9 @@
     "semantic_hash": ""
   },
   "web/call.js": {
-    "mtime": 1798210205.7980945,
-    "seen": 1798210415.9003048,
-    "ast_hash": "2e35ebc5b69b0017843acf4bac33b372",
+    "mtime": 1798210646.490758,
+    "seen": 1798210712.5327225,
+    "ast_hash": "92026224292ba1d216fb25b9844dd56d",
     "semantic_hash": ""
   },
   "web/desktop-routes.js": {
@@ -882,9 +882,9 @@
     "semantic_hash": ""
   },
   "web/test/call.test.js": {
-    "mtime": 1798210181.9664364,
-    "seen": 1798210415.9005723,
-    "ast_hash": "86e0e219246d8e48e9a4ed45ad585970",
+    "mtime": 1798210645.969907,
+    "seen": 1798210712.532972,
+    "ast_hash": "88cd8332f00a735beba94953a5accf9b",
     "semantic_hash": ""
   },
   "web/test/containerfile.test.js": {
@@ -4926,9 +4926,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-25-217-voice-comments.md": {
-    "mtime": 1798210265.8970728,
-    "seen": 1798210415.901713,
-    "ast_hash": "fc4aba8c3db06e45fd793edb72eac576",
+    "mtime": 1798210660.953643,
+    "seen": 1798210712.5340211,
+    "ast_hash": "218aed41e7d48adcdffb8d1f8dffd9f5",
     "semantic_hash": ""
   },
   "spec/2026-12-25-217-voice-comments.md": {
