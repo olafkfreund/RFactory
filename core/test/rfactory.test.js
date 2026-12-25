@@ -27,7 +27,7 @@ const PROJECT = 'alpha-id';
 const OTHER = 'beta-id';
 const SCOPED = [
   ['standup'], ['review'], ['actions'], ['shares'], ['investigations'],
-  ['join', LINK], ['leave'], ['heard'],
+  ['join', LINK], ['leave'], ['heard'], ['investigate', 'why'],
 ];
 const REMOTE = [['status'], ['projects'], ...SCOPED];
 
@@ -247,6 +247,45 @@ async function app(t, { scoped = true, calls = true } = {}) {
   }));
   return { world, url, ...(await cli(t, url)) };
 }
+
+test('investigate sends the seen call generation as a CLI proposal, and nothing without a call', async (t) => {
+  const usage = await cli(t, 'http://127.0.0.1:1');
+  await usage.signedIn();
+  await Promise.all([
+    ['investigate', 'why'], ['investigate', '--project', PROJECT], ['investigate', '--project', PROJECT, ' '],
+    ['investigate', '--project', PROJECT, 'why', 'again'], ['status', '--repo', 'r'],
+  ].map((args) => usage.run(args, 2)));
+
+  const seen = [];
+  let running = true, refuse = false, stale = false;
+  const url = await listen(t, http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const path = req.url.split('?')[0];
+    if (path === '/api/config') return json(res, 200, { projects: true });
+    if (path === '/api/projects') return json(res, 200, [{ id: PROJECT, name: 'Alpha', slug: 'alpha', repository_ids: [1] }]);
+    if (path === '/api/call/status') return json(res, 200, running ? { running: true, generation: 7 } : { running: false });
+    seen.push({ method: req.method, path: req.url, action: req.headers['x-rfactory-action'], body: JSON.parse(body) });
+    if (stale) return json(res, 409, { error: 'stale-generation' });
+    return refuse ? json(res, 403, { error: 'forbidden' })
+      : json(res, 202, { investigation: { id: 'abc-1', state: 'pending' } });
+  }));
+  const { run, signedIn } = await cli(t, url);
+  await signedIn();
+  const args = ['investigate', '--project', PROJECT, '--repo', 'alpha', 'why does it fail', '--json'];
+  assert.deepEqual(JSON.parse((await run(args)).stdout), { investigation: { id: 'abc-1', state: 'pending' } });
+  assert.deepEqual(seen, [{ method: 'POST', path: '/api/investigations?project=' + PROJECT, action: 'cli',
+    body: { generation: 7, request: 'why does it fail', repository: 'alpha' } }]);
+  refuse = true;
+  await run(['investigate', '--project', PROJECT, 'why'], 3);
+  assert.deepEqual(seen.at(-1).body, { generation: 7, request: 'why' });
+  refuse = false;
+  stale = true;
+  assert.match((await run(['investigate', '--project', PROJECT, 'why'], 4)).stderr, /Request failed \(HTTP 409\)\. \(stale-generation\)/);
+  running = false;
+  assert.match((await run(['investigate', '--project', PROJECT, 'why'], 4)).stderr, /no running call/);
+  assert.equal(seen.length, 3);
+});
 
 test('every subcommand validates usage and remote commands require a session', async (t) => {
   const { run, session } = await cli(t, 'http://127.0.0.1:1');

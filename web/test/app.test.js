@@ -390,6 +390,21 @@ test('investigation panel keeps an agent request literal and apart from the term
   }
 });
 
+test('investigation panel attributes a CLI proposal and keeps its request literal', () => {
+  const { doc, byId } = shim();
+  byId.investigation = new Node('section');
+  const list = byId['investigation-list'] = new Node('ul');
+  const request = 'Check <b>this</b>';
+  handleCall(doc, { type: 'investigation-updated', investigation: { id: 'cli', state: 'proposed',
+    origin: { kind: 'cli', email: 'a@example.com' }, proposed_by: 'CLI: a@example.com', request,
+    approval_text: 'terms', repo: 'o/r', sha: 'abcdef0123456789' } });
+  const fields = list.firstChild.children;
+  assert.deepEqual(fields.slice(0, 4).map(n => n.textContent),
+    ['terms', 'Proposed from the CLI by a@example.com', 'Request from the CLI:', request]);
+  assert.equal(fields[3].children.length, 0);
+  assert.ok(!fields.some(n => /display name/.test(n.textContent)));
+});
+
 test('investigation panel: limits, approval for approvers only, unconfirmed states, hostile report stays text', async () => {
   const { doc, byId } = shim();
   byId['investigation-list'] = new Node('ul'); byId['investigation-status'] = new Node('p'); byId.investigation = new Node('section');

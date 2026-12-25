@@ -919,12 +919,12 @@ async function agentFixture(options = {}) {
       return options.context ? options.context(id) : { ...f.context, repository_id: id, repo: target.binding.repositories.find(r => r.id === id).path };
     },
   };
-  const propose = (name = 'build', args = { request: 'why...', repository: 'demo' }, generation = 1, project = binding.projectId) =>
+  const propose = (name = 'build', args = { request: 'why...', repository: 'demo' }, generation = 1, project = binding.projectId, origin) =>
     f.manager.requestAgent(name, project, generation, args, b => {
       assert.equal(b, target.binding);
       reads.push('view');
       return bounded;
-    });
+    }, origin);
   f.live = true;
   await f.manager.recover();
   await f.manager.startCall(1, target);
@@ -1061,6 +1061,23 @@ test('agent investigation proposal names one repository of the binding', async (
   }
   const f = await agentFixture({ binding: { ...binding, repositories: binding.repositories.slice(0, 1) } });
   assert.equal((await f.propose('build', { request: 'why' })).investigation.repository_id, 1);
+});
+
+test('a CLI proposal keeps its origin and terms-only text, holds its slot and survives a restart', async () => {
+  const f = await agentFixture();
+  const email = 'owner@example.com';
+  const made = await f.propose(email, { request: 'why tests fail', repository: 'demo' }, 1, undefined, { kind: 'cli', email });
+  assert.equal(made.status, 202);
+  const entry = f.manager.list().pending[0];
+  assert.deepEqual([entry.origin, entry.proposed_by], [{ kind: 'cli', email }, 'CLI: ' + email]);
+  assert.doesNotMatch(entry.approval_text, /why tests fail/);
+  assert.equal((await f.manager.request('why demo', 'Caller')).status, 409); // a person's proposal is not replaced
+  assert.equal(f.manager.list().pending[0].id, made.investigation.id);
+  const restarted = setup({ record: { unfinishedInvestigations: () => [{ ...f.rows[0], state: 'starting', card_key: 'RF-1' }],
+    append: async () => {} } });
+  await restarted.manager.recover();
+  const { active, history } = restarted.manager.list();
+  assert.deepEqual([...active, ...history].map(i => i.origin)[0], { kind: 'cli', email });
 });
 
 test('agent investigation proposal yields to a spoken request at its claim point', async () => {

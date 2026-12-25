@@ -1287,13 +1287,14 @@ function renderInvestigation(doc) {
   clear(ul);
   for (const s of [...store.items.values()].reverse()) {
     const li = el(doc, 'li', undefined, 'card');
-    const agent = s.origin?.kind === 'mcp';
+    const agent = Boolean(s.origin); // an agent key or the CLI: the request is shown apart from the terms
+    const cli = s.origin?.kind === 'cli';
     const target = `Investigate in ${s.repo} @ ${String(s.sha).slice(0, 7)}`;
     const summary = agent ? target : `${target}: ${s.request}`;
     li.appendChild(el(doc, 'span', s.approval_text && s.state === 'proposed' ? s.approval_text : summary, 'action-text'));
     if (agent) {
-      li.appendChild(el(doc, 'div', `Proposed by agent key ${s.origin.key_name}`, 'evidence'));
-      li.appendChild(el(doc, 'div', `Request from agent key ${s.origin.key_name}:`));
+      li.appendChild(el(doc, 'div', cli ? `Proposed from the CLI by ${s.origin.email}` : `Proposed by agent key ${s.origin.key_name}`, 'evidence'));
+      li.appendChild(el(doc, 'div', cli ? 'Request from the CLI:' : `Request from agent key ${s.origin.key_name}:`));
       li.appendChild(el(doc, 'pre', s.request, 'action-payload'));
     }
     const limits = s.limits || {};
