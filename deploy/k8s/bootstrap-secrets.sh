@@ -91,7 +91,7 @@ try:
                 not isinstance(allow, list) or not 1 <= len(allow) <= 50:
             raise ValueError('invalid projects')
         for project in allow:
-            if not isinstance(project, dict) or not {'id'} <= set(project) <= {'id', 'jira_read', 'jira_write', 'confluence_notes'} or \
+            if not isinstance(project, dict) or not {'id'} <= set(project) <= {'id', 'jira_read', 'jira_write', 'confluence_notes', 'build_agents', 'hearing_capture'} or \
                     not isinstance(project['id'], str) or \
                     not re.fullmatch(r'repo:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', project['id']) or project['id'] in allowed:
                 raise ValueError('invalid projects')
