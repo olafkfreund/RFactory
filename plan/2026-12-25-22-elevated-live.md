@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 22
 tiers:
   1: "light — documentation correction, checked by grep against web/actions.js and core/src/actions/effects.js"
