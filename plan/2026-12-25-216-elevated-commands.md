@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 216
 spec: spec/2026-12-25-216-elevated-commands.md
 tiers:
