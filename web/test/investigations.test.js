@@ -1447,6 +1447,13 @@ test('a grant revoke leaves a spoken investigation alone, pending or running', a
   assert.equal(f.calls.some(([name]) => name === 'stop'), false);
 });
 
+test('news that a grant was given ends nothing', async () => {
+  const f = await commandCall(), p = await proposed(f), { grant } = f.grants;
+  f.grants.emit('granted');
+  f.grants.grant = grant;
+  assert.equal(f.manager.list().pending[0].id, p.id);
+});
+
 test('a command is not proposed on a dead call or beside a running one', async () => {
   const grants = fakeGrants(), dead = setup({ grants, elevated: true });
   await dead.manager.recover();

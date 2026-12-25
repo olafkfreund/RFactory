@@ -931,6 +931,7 @@ test('#216 a command run is offered and started only on the page, by an approver
   const body = { generation, repository_id };
   assert.equal((await request('POST', command, { body, email: member }))[0], 403);
   assert.equal((await request('POST', command, { body, headers: { Origin: 'https://foreign.example' } }))[0], 403);
+  assert.equal((await request('POST', command, { body, headers: { Authorization: 'Bearer cli-session' } }))[0], 403);
   assert.deepEqual(await request('POST', command, { body }), [409, { error: 'Needs elevation' }]);
   assert.deepEqual(await request('POST', command, { body: { ...body, generation: generation - 1 } }), [409, { error: 'stale-generation' }]);
   assert.deepEqual(await request('POST', command, { body, project: BETA }), [409, { error: 'not-this-project' }]);

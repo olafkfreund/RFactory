@@ -706,7 +706,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     recovered = true;
   }
   grants?.subscribe((event) => {
-    if (event.type !== 'grant-updated') return;
+    if (event.type !== 'grant-updated' || event.state === 'granted') return;
     const reason = `grant-${event.state}`;
     if (pending && pending.payload.grant_id === event.grant_id) expire(pending, reason);
     for (const entry of [...slots]) if (entry.payload.grant_id === event.grant_id) void stopEntry(entry, reason);

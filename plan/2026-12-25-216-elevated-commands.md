@@ -294,3 +294,8 @@ Rounds below: each checked against the code.
 - Live, running-slot, `command_started` and cut-tail branches untested (low):
   tests added.
 - Three clauses that could not change a result (low): deleted.
+- agy-diff r1 (NOT READY), medium, a CLI session with an approver's token could
+  propose a command run: confirmed. It could not approve one. Fixed: the command
+  route refuses a request with `Authorization`; the test failed first (409, not 403).
+- agy-diff r1, low, the grant listener did not skip `granted`, as step 2 says:
+  confirmed, no effect with today's `web/grants.js`. Fixed, with a test that failed first.

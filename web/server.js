@@ -538,7 +538,8 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     }
     const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke|command)$/.exec(url);
     if (pairing) {
-      if (!roles.has(email, 'approver') || !sameOriginStrict(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      // #216: a command is proposed on the page only, never by a CLI session
+      if (!roles.has(email, 'approver') || !sameOriginStrict(req) || (pairing[1] === 'command' && req.headers.authorization !== undefined)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       readJson(req).then(async (body) => {
         if (!body || body.generation !== call.generation) return json(res, 409, { error: 'stale-generation' });
         if (allowed && call.project?.id !== query.get('project')) return json(res, 409, { error: 'not-this-project' });
