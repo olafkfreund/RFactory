@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildStandup, speakStandupHeadline, speakNextCards } = require('../src/standup.js');
+const { buildStandup, speakStandupHeadline, speakNextCards, speakSnapshot } = require('../src/standup.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const freshness = (state) => ({ state, last_polled_at: null });
@@ -162,4 +162,18 @@ test('backlog cards are counted, never listed, even without criteria', () => {
   assert.equal(result.counts.backlog, 2);
   for (const s of ['done', 'now', 'missing', 'next', 'issues', 'unknown']) assert.equal(result[s].length, 0);
   assert.match(speakStandupHeadline(result, makeRedactor([])), /2 in backlog/);
+});
+
+test('speakSnapshot answers standup and next from a plain source snapshot, redacted', () => {
+  const redactor = makeRedactor(['planted-secret-value']);
+  const items = [{ id: 'o/r#1', title: 'Fix planted-secret-value', state: 'left' },
+    ...[2, 3, 4].map((n) => ({ id: `o/r#${n}`, title: `t${n}`, state: 'left' })), { id: 'o/r#5', title: 'busy', state: 'blocked' }];
+  const snap = { items, counts: { done: 1, in_progress: 2, blocked: 1, left: 4, unknown: 0 } };
+  const standup = speakSnapshot('standup', snap, redactor);
+  assert.equal(standup, 'Repository: 1 done, 2 in progress, 1 blocked, 4 left, 0 unknown.');
+  assert.equal(speakSnapshot('standup', { ...snap, truncated: true }, redactor), `${standup} The repository has more items than were read.`);
+  const next = speakSnapshot('next', snap, redactor);
+  assert.match(next, /^Next: o\/r#1: Fix .*; o\/r#2: t2; o\/r#3: t3\.$/);
+  assert.doesNotMatch(next, /planted-secret-value/);
+  assert.equal(speakSnapshot('next', { items: [items[4]], counts: {} }, redactor), 'Nothing is waiting to start.');
 });

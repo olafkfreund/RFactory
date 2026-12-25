@@ -37,6 +37,7 @@ async function setup(scopeFile, env, { needSource = true, spawn, sourceFactory =
   if (keyed && (needSource || scope.brain.kind !== 'openai-compat')) throw fail(4, 'unsupported-scope');
   if (!((scope.source.kind === 'cfactory' && scope.brain.kind === 'claude-cli') ||
         (scope.source.kind === 'github' && ['openai-compat', 'ollama'].includes(scope.brain.kind)) ||
+        (!needSource && scope.source.kind === 'github' && scope.brain.kind === 'claude-cli') || // calls (#207)
         (!needSource && (scope.brain.kind === 'ollama' || keyed) &&
          ['gitlab', 'jira', 'linear', 'local-git'].includes(scope.source.kind)))) {
     throw fail(4, 'unsupported-scope');

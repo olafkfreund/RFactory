@@ -13,7 +13,7 @@ const { toSpeech } = require('@rfactory/core/src/call/speech.js');
 const { checkFacts, checkFactsDetailed } = require('@rfactory/core/src/facts.js');
 const { FACTORY, GITHUB, JIRA } = require('@rfactory/core/src/lookups.js');
 const { summarise } = require('@rfactory/core/src/items.js');
-const { buildStandup, speakStandupHeadline, speakNextCards } = require('@rfactory/core/src/standup.js');
+const { buildStandup, speakStandupHeadline, speakNextCards, speakSnapshot } = require('@rfactory/core/src/standup.js');
 const { createShareDesktop } = require('./share-desktop.js');
 const { createStt } = require('./stt.js');
 const { hashLink } = require('./schedule.js');
@@ -330,7 +330,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const raw = await c.view.snapshot();
     const items = raw.items;
     c.snapshot = { items, counts: summarise(items), unknown: items.filter((item) => item.state === 'unknown'),
-      fetched_at: raw.fetched_at, newest_update: raw.newest_update };
+      fetched_at: raw.fetched_at, newest_update: raw.newest_update, truncated: raw.truncated };
     c.fetchedAt = now();
     return c.snapshot;
   }
@@ -582,7 +582,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const timer = clock.setTimeout(() => { queueSpeech(c, 'One moment.', generation); }, 3000);
     const standup = question.kind === 'standup' || question.kind === 'next';
     let snap;
-    try { snap = await (standup ? standupView(c) : snapshot(c)); }
+    const board = standup && typeof c.view.standupData === 'function';
+    try { snap = await (board ? standupView(c) : snapshot(c)); }
     catch (error) {
       clock.clearTimeout(timer);
       if (c.generation !== generation || c.stopping) return;
@@ -593,8 +594,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (c.generation !== generation || c.stopping) { clock.clearTimeout(timer); return; }
     if (standup) {
       clock.clearTimeout(timer);
-      const text = question.kind === 'next' ? speakNextCards(snap, redactor) : speakStandupHeadline(snap, redactor);
-      emit({ type: 'answer', text, counts: snap.counts });
+      const text = !board ? speakSnapshot(question.kind, snap, redactor)
+        : question.kind === 'next' ? speakNextCards(snap, redactor) : speakStandupHeadline(snap, redactor);
+      emit({ type: 'answer', text, ...(board ? { counts: snap.counts } : { snapshot: snap }) });
       await queueSpeech(c, text, generation);
       return;
     }
@@ -1016,6 +1018,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const resolvedAvatar = Array.isArray(choices) ? choices[Math.floor(random() * choices.length)] : choices;
     const env = { ...process.env };
     delete env.RFACTORY_AVATAR;
+    // #207: the bot needs no source credential
+    if (source.kind === 'github' && scope?.source?.token_env) delete env[scope.source.token_env];
     if (resolvedAvatar) env.RFACTORY_AVATAR = resolvedAvatar;
     env.RFACTORY_LISTEN = selected;
     env.RFACTORY_LANGUAGE = language;

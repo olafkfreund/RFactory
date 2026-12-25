@@ -39,7 +39,7 @@ function fakeClock() {
   };
 }
 
-function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, sourceStandup, tts, maleTts, avatar, random, desktop, stt, listen, language, sttUrl, sttSecretFile, extra } = {}) {
+function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, sourceStandup, tts, maleTts, avatar, random, desktop, stt, listen, language, sttUrl, sttSecretFile, extra, standalone } = {}) {
   const clock = fakeClock();
   const children = [], events = [], kills = [], spoken = [], spawnOptions = [];
   const snapshot = { items: [{ id: 'FCT-1', state: 'blocked', title: 'Blocked' }], fetched_at: 'today', newest_update: 'today' };
@@ -61,7 +61,7 @@ function setup({ create = createCallManager, brainTurn, ttsSay, sourceSnapshot, 
   };
   const originalKill = process.kill;
   process.kill = (pid, signal) => { kills.push([pid, signal]); };
-  const manager = create({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), standupData: sourceStandup || (async () => standup) },
+  const manager = create({ spawn: child, source: { snapshot: sourceSnapshot || (async () => snapshot), ...(standalone ? {} : { standupData: sourceStandup || (async () => standup) }) },
     brain: { turn: brainTurn || (async () => ({ text: 'FCT-1 is blocked.' })) },
     tts: tts || { voice: 'espeak-ng', say: async (s) => ({ wav: ttsSay ? await ttsSay(s) : Buffer.from(s), voice: 'espeak-ng' }) },
     maleTts, avatar, random, redactor: makeRedactor([]), clock, quietMs: 1500, botCmd: ['fake-bot'], desktop, stt, listen, language, sttUrl, sttSecretFile, ...extra });
@@ -1034,6 +1034,37 @@ test('standup speaks a local headline and emits only text and counts', async () 
     assert.ok(f.messages().some((m) => m.type === 'speak' && answer.text.includes(Buffer.from(m.wav, 'base64').toString())));
     const stopping = f.manager.stop(); f.children[0].close(); await stopping;
   } finally { f.restore(); }
+});
+
+test('a source without standupData speaks standup and next from its snapshot, never the brain', async () => {
+  let turns = 0;
+  const f = setup({ standalone: true, brainTurn: async () => { turns++; throw new Error('brain-called'); },
+    sourceSnapshot: async () => ({ items: [{ id: 'o/r#1', title: 'First', state: 'left' }], fetched_at: 'F', newest_update: 'N', truncated: true }) });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', 'Factory, stand up.');
+    let spoken = await finishSpeech(f);
+    const answers = () => f.events.filter((e) => e.type === 'answer');
+    assert.equal(answers()[0].text, 'Repository: 0 done, 0 in progress, 0 blocked, 1 left, 0 unknown. The repository has more items than were read.');
+    assert.equal(answers()[0].snapshot.items.length, 1);
+    await f.heard('2', "Factory, what's next?");
+    await finishSpeech(f, spoken);
+    assert.equal(answers()[1].text, 'Next: o/r#1: First.');
+    assert.equal(turns, 0);
+    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+  } finally { f.restore(); }
+});
+
+test('a github source drops its token_env variable from the bot environment', async () => {
+  process.env.RF_TEST_GITHUB_TOKEN = 'synthetic-token-value';
+  const f = setup({ extra: { source: { kind: 'github', snapshot: async () => ({ items: [] }) },
+    scope: { source: { kind: 'github', token_env: 'RF_TEST_GITHUB_TOKEN' } } } });
+  try {
+    await f.manager.start('link');
+    assert.equal(Object.hasOwn(f.spawnOptions[0].env, 'RF_TEST_GITHUB_TOKEN'), false);
+    assert.equal(process.env.RF_TEST_GITHUB_TOKEN, 'synthetic-token-value');
+    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+  } finally { delete process.env.RF_TEST_GITHUB_TOKEN; f.restore(); }
 });
 
 test('standup cache is separate and a warm question snapshot keeps its read time', async () => {

@@ -1754,6 +1754,46 @@ test('composeStandalone refuses each CFactory switch and a missing token, and re
   assert.deepEqual([made[0].bin, made[0].token], ['/bin/x', 'tok-12345678']);
 });
 
+test('composeStandalone allows calls only for github + claude-cli, without the Factory switches', async () => {
+  const { composeStandalone } = require('../server.js');
+  const made = [];
+  const createSource = (o) => { made.push(o); return { async start() {} }; };
+  const scope = { source: { kind: 'github' }, brain: { kind: 'claude-cli' } };
+  const ok = { scope, token: 'tok-12345678', env: { RFACTORY_CALLS: '1' }, createSource };
+  assert.ok(await composeStandalone(ok));
+  made.length = 0;
+  const refused = [
+    ...['writes_enabled', 'investigations_enabled', 'notes_enabled', 'agents', 'meeting_workspaces', 'shares_enabled', 'lookups_enabled']
+      .map((field) => ({ scope: { ...scope, [field]: true } })),
+    { env: { RFACTORY_CALLS: '1', RFACTORY_DESKTOP: '1' } },
+    ...['jira', 'gitlab', 'linear', 'local-git'].map((kind) => ({ scope: { ...scope, source: { kind } } })),
+    ...['ollama', 'openai-compat'].map((kind) => ({ scope: { ...scope, brain: { kind } } })),
+    { scope: { source: { kind: 'github' } } },
+  ];
+  for (const bad of refused) {
+    await assert.rejects(composeStandalone({ ...ok, ...bad }), { message: 'unsupported-scope' }, JSON.stringify(bad));
+  }
+  assert.equal(made.length, 0);
+});
+
+test('standalone github: only an approver from the page origin starts a call', async (t) => {
+  const call = fakeCall();
+  const APPROVER = 'approver@example.com';
+  const request = await listen(t, createApp({ scope: {}, source: { kind: 'github' }, redactor: makeRedactor([]),
+    roles: rolesFor(`${ME},${APPROVER}`, APPROVER), call }));
+  const post = (email, headers) => request('/api/call', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ link: 'https://meet.google.com/abc-defg-hij' }) }, email);
+  const page = { 'X-RFactory-Action': '1', Origin: request.base };
+  for (const [email, headers] of [[ME, page], [APPROVER, { Origin: request.base }], [APPROVER, { ...page, Origin: 'https://evil.example' }]]) {
+    const r = await post(email, headers);
+    assert.equal(r.status, 403);
+  }
+  assert.equal(call.started.length, 0);
+  assert.equal((await post(APPROVER, page)).status, 202);
+  assert.equal(call.started.length, 1);
+});
+
 test('main() starts a GitHub scope with the fake MCP binary; a failing start-up leaks no token', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-github-'));
   const saved = { ...process.env };
@@ -1789,6 +1829,28 @@ test('main() starts a GitHub scope with the fake MCP binary; a failing start-up 
     assert.ok(body.fetched_at && body.truncated === false);
     assert.equal((await fetch(url, { method: 'POST', headers: { 'X-Forwarded-Email': 'x@example.com' } })).status, 403);
   } finally { await new Promise((r) => server.close(r)); }
+  process.env.RFACTORY_CALLS = '1';
+  // what main() hands the call manager: `scope` is what removes the token variable from the bot's environment
+  const callModule = require('../call.js');
+  const { createCallManager } = callModule;
+  let args;
+  callModule.createCallManager = (options) => createCallManager(args = options);
+  let calling;
+  try { calling = await require('../server.js').main(); } finally { callModule.createCallManager = createCallManager; }
+  try {
+    await new Promise((r) => (calling.listening ? r() : calling.once('listening', r)));
+    assert.equal(args.scope?.source.kind, 'github');
+    assert.ok(args.source && args.brain && args.redactor);
+    for (const k of ['avatar', 'listen', 'language']) assert.ok(k in args && args[k] === args.scope[k], k);
+    for (const k of ['actions', 'shares', 'notes', 'investigations', 'desktop', 'meetings']) assert.equal(k in args, false, k);
+    const base = `http://127.0.0.1:${calling.address().port}`;
+    const config = await (await fetch(`${base}/api/config`, { headers: { 'X-Forwarded-Email': ME } })).json();
+    assert.equal(config.source, 'github');
+    assert.equal(config.listen, 'auto');
+    const start = await fetch(`${base}/api/call`, { method: 'POST', headers: { 'X-Forwarded-Email': ME, 'Content-Type': 'application/json',
+      'X-RFactory-Action': '1', Origin: base }, body: JSON.stringify({ link: 'https://meet.google.com/abc-defg-hij' }) });
+    assert.equal(start.status, 403);
+  } finally { await new Promise((r) => calling.close(r)); delete process.env.RFACTORY_CALLS; }
   let written = '';
   process.stderr.write = (chunk, ...rest) => { written += chunk; return stderr.call(process.stderr, chunk, ...rest); };
   const failingPidFile = path.join(dir, 'failing-child.pid');

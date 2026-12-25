@@ -1044,6 +1044,20 @@ test('GitHub mode: no call panel, no streams, only /api/config-driven standup re
   assert.equal(p.streams.length, 0);
 });
 
+test('GitHub mode with calls on keeps the call panel: Join posts with the action header', async (t) => {
+  const p = await projectPage(t, '/', { config: { source: 'github', projects: false, listen: 'auto' }, elevation: true,
+    routes: { '/api/standup': [200, { ...base, items: [], unknown: [] }], '/api/call': [202, { ok: true }] } });
+  assert.notEqual(p.byId.call.hidden, true);
+  assert.equal(p.streams.length, 1);
+  p.byId['call-link'].value = 'https://meet.google.com/abc-defg-hij';
+  p.byId['call-listen'].value = 'auto';
+  await p.click('call-join');
+  const i = p.requests.findIndex(([method, url]) => method === 'POST' && url === '/api/call');
+  assert.ok(i >= 0);
+  assert.equal(p.headers[i]['X-RFactory-Action'], '1');
+  assert.equal(p.byId['call-elevation'].hidden, true);
+});
+
 test('GitHub reply renders the five lists, hides the CFactory sections and shows the summary', () => {
   const { doc, byId } = shim();
   for (const id of ['stale', 'summary-card']) byId[id] = new Node('x');
@@ -1074,6 +1088,8 @@ test('standalone page: highlights destination for all five sources', async (t) =
       assert.equal(byId.destination.textContent, serverDestination);
       render(doc, { ...reply, destination: 'ollama qwen2.5 (rfactory-host)' });
       assert.equal(byId.destination.textContent, 'Summary counts by the server; highlights chosen by ollama qwen2.5 (rfactory-host) and checked against the list.');
+      render(doc, { ...reply, destination: 'the call' });
+      assert.equal(byId.destination.textContent, 'Answer given in the call.');
     });
   }
 });
