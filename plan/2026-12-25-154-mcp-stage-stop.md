@@ -69,9 +69,24 @@ Revert the merge. Or, without a code change, set `stage_stop_enabled: false` (al
 
 ## Deviations
 
-None yet.
+- The README sentence leaves out "on the page": the CLI can approve too.
+- The plan's O4 (the stop is confirmed) has no line in the intent; it repeats O5 of plan 2026-12-23-154.
+- The other-provider diff review was done by agy, since Codex is out of quota until 2026-12-27.
 
 ## Evidence
+
+Run from the worktree root on 2026-12-25 (full suites again after the diff review).
+
+- 1 red: `node --test web/test/agents.test.js web/test/actions.test.js` → new tests, old web/actions.js: 227 tests, 3 fail
+- 1: `node --test web/test/agents.test.js web/test/actions.test.js web/test/agent-tools.test.js` → 253 pass, 0 fail
+- 1: `(cd core && node --test)` → 787 tests, 786 pass, 0 fail, 1 skipped
+- 1: `(cd web && RF_TEST_CHROME="$(readlink -f "$(command -v chromium)")" CHROMIUM_BIN="$(command -v chromium)" node --test)` → 992 pass, 0 fail
+- 1: `graphify update .` → graph updated
+- O1: `node --test web/test/agents.test.js web/test/actions.test.js web/test/agent-tools.test.js` → 253 pass, 0 fail
+- O2: `node --test web/test/agents.test.js web/test/actions.test.js web/test/agent-tools.test.js` → 253 pass, 0 fail
+- O3: `node --test web/test/agents.test.js web/test/actions.test.js web/test/agent-tools.test.js` → 253 pass, 0 fail
+
+Live checks (Post-merge): not run.
 
 ## Review triage
 
@@ -80,3 +95,9 @@ None yet.
 - claude-plan 3 (medium, `agent-keys` directory missing): accepted. `mkdir -p` added.
 - claude-plan 4 (low, approval is not page-only): accepted. `approve()` accepts `cli`; wording of O2 fixed in intent, spec and plan.
 - claude-plan 5 (low, `mcp.sh` prints each answer twice): accepted. `sed` fixed in the scratchpad script.
+- claude-diff r1: 1 findings
+- claude-diff r1 F1 (low) intent, spec and plan still say `status: draft` with the implementation in the tree => deferred: #154 (correct; process only, no code or test. The lead records the approvals under the owner's pre-approval, one commit each, before committing the implementation, then this line can read fixed with the commit)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] the spec was overwritten with the plan and the approvals were missing => fixed (the manager's commit script; history rebuilt before the push, no code involved)
+- agy-diff r1 F2 the plan lists O4, the intent does not => fixed (recorded under Deviations)
+- agy-diff r1 F3 the README wording differs from the plan => fixed (recorded under Deviations)
