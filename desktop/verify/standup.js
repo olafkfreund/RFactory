@@ -454,7 +454,9 @@ function reportRun(events, runLog, mode, waits, options = {}) {
       } else {
         const need = interrupting ? 2 : 1;
         const speech = lastSpeech(window, record.ended_at);
-        const finished = speech?.state === 'idle' && speech.result === 'done';
+        // speech that ended before the last answer belongs to an earlier one
+        const finished = speech?.state === 'idle' && speech.result === 'done' &&
+          window.indexOf(speech) > window.findLastIndex(event => event.type === 'answer');
         check(heard >= need && answered >= need && finished, turn.id,
           `heard ${heard}/2, answered ${answered}${finished ? '' : ', speech did not finish'}`);
       }

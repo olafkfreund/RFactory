@@ -176,3 +176,7 @@ Round 1: 3 findings; 2 fixed, 1 left to the lead.
    `after` was skipped: accepted. `FAIL` comes first, except for `no question`; same test, docs updated.
 3. The plan is still `status: draft`: accepted, not done here. The lead records the owner's approval in its own
    commit before committing the code.
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] a second answer that was never spoken could pass as an interruption => fixed (the last finished speech must come after the last answer; test in desktop/verify/standup.test.js failed first)
+- agy-diff r1 F2 no test for that case => fixed (same test)
+- agy-diff r1 F3 a missed first answer waits twice => rejected: it is bounded, still fails the turn, and only costs time in a run that already failed

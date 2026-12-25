@@ -863,6 +863,11 @@ test('overlap turns, pair lines and a manifest that covers every joined set', ()
     ['after', 'p5', undefined, undefined], ['leave', 'p1', undefined, undefined]]);
 });
 
+test('a second answer that was never spoken does not pass as an interruption', () => {
+  const report = overlapRun({ pairs: { interrupt: ([a, b]) => [[1, asked(a)], [3, talking], [4, answer], [6, asked(b)], [7, quiet], [8, answer]] } });
+  assert.ok(report.some(line => /^FAIL standup-interrupt\b.*speech did not finish/.test(line)), report.join('\n'));
+});
+
 test('a pair turn waits for the second answer and ends at the turn wait', () => {
   const turn = turns(6, 'platform', undefined, 'overlap').find(item => item.id === 'interrupt');
   const state = (rows, now) => turnState(turn, rows.map(([seconds, event]) => at(seconds, event)), { askedAt: stamp(0), now: stamp(now) }).state;
