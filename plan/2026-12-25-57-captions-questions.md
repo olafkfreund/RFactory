@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 57
 tiers:
   1: "standard — one branch of the heard check in `evaluate()` accepts more captions text; pinned by positive and negative tests in desktop/verify/standup.test.js"
