@@ -266,3 +266,5 @@ Coverage gaps were checked by breaking each line: the new test goes red, and the
 9. low, `logSafe` clause and inode comparison are unneeded: rejected. Both are redundant with the other
    checks today, but the approved spec names each one; they are small and fail closed.
 
+- agy-diff r1: 1 finding (READY)
+- agy-diff r1 F1 low, `createSourceWriter` does not itself check owner, repo or project before building the URL => rejected: its only caller passes `scope.source`, and `loadScope` already refuses `.` and `..` for owner, repo and every GitLab project segment.
