@@ -2,71 +2,63 @@
 status: draft
 issue: 237
 tiers:
-  1: "standard — one new input field through three model adapters and a prompt sentence, pinned by tests in each adapter and the call"
+  1: "standard — one sentence in two model prompts; the text is pinned by a test, the behaviour is checked against the real model"
 reviewers:
   - agy (plan) # step 1 is standard; Codex is out of quota until 2026-12-27
   - agy (diff) # a provider that did not implement (the manager, Claude, implements)
 files:
-  - core/src/brains/claude-cli.js
-  - core/src/brains/openai-responses.js
-  - core/src/brains/gemini.js
   - core/src/brains/claude-lookup-system-prompt.txt
+  - core/src/brains/claude-qa-system-prompt.txt
   - core/test/claude-cli.test.js
-  - core/test/openai-responses.test.js
-  - core/test/gemini.test.js
-  - web/call.js
-  - web/test/call.test.js
   - graphify-out/**
   - plan/2026-12-25-237-honest-fallback.md
 dependencies: []
 ---
 
-# Plan: an answer never says RFactory can't do what it can (#237)
+# Plan: an answer never says RFactory can't change cards or take notes (#237)
 
 ## Why
 
-A spoken change or note that isn't recognised is answered as an ordinary question. The answering model has only read-only tools and is told nothing about what the call can do, so it says "I can't update descriptions. My tools here are read-only" (live, 2026-12-25), half a minute after RFactory updated that card.
+A spoken change or note that isn't recognised is answered as an ordinary question. The answering model has only read-only tools and knows nothing about what the call can do, so it says "I can't update descriptions. My tools here are read-only" (live, 2026-12-25), half a minute after RFactory updated that card.
 
 ## Proposed outcome
 
-- **O1.** In a call with card changes, notes or screen sharing on, a spoken request for one of these that ends up as a question gets "I didn't catch that request, please say it again in one sentence", not "I can't".
-- **O2.** The answer never says such a request was done.
-- **O3.** In a call without the ability, the model is not told it exists, and may say it isn't available.
-- **O4.** Ordinary questions, typed questions and calls without lookups get the same input as today.
+- **O1.** When the question is really a request to change a card, take a note or share the screen, the answer says RFactory didn't catch it as a request and invites the person to say it again in one sentence.
+- **O2.** Such an answer never says that RFactory can't do it, and never that it was done.
+- **O3.** Ordinary questions and code reviews are answered as before.
 
 ## Design
 
-The server knows the call's abilities, so it tells the model. `lookupAnswer` in `web/call.js` adds `callCan` to the brain options of a spoken question: "change cards" when `actions` exists and the project is writable (the test `notes.startCall` already uses), "take notes" when `notes` exists under the same condition, "share the board" when `shares` exists. An empty list is not sent. The three adapters add it to their input as a trusted field `call_can`, next to `earlier_turns`; it holds only these fixed words, never user text.
+One passage in the two answering prompts (with and without lookups; the OpenAI and Gemini adapters share the lookup prompt): the question may be a request to change a card, take a note or share the screen that was not recognised as one; you can't do it from here and don't know whether this call allows it, so don't say that RFactory can or can't, or that it was done; say that you didn't catch it as a request, and that they can say it again in one sentence starting with "Hey Factory". Asking for a review, a summary or facts is a question: answer it.
 
-One sentence in the shared lookup prompt: when the question is really a request for something listed in `call_can`, say only that you didn't catch the request and ask to hear it again in one sentence that starts with "Hey Factory"; never say that RFactory can't do it, and never say it was done. For a request that is not listed, say it isn't available in this call.
+This is true in every call, whether changes, notes and sharing are on or off.
 
-**Rejected:** a fixed spoken reply on every fallback (many are real questions, such as "plan B for the release?"); a prompt sentence without `call_can` (false where changes are off).
+**Rejected:** telling the model what the call can do (`call_can`, the first draft): the review showed that notes, sharing, card changes and other abilities each depend on different switches, so the list would be wrong in some calls; a fixed spoken reply on every fallback (many are real questions).
 
-**Risk:** the wording is up to the model, so tests prove the input and the prompt, and a live call proves the answer. The prompt text is not part of the destination approval hash, so no approval changes.
+**Risk:** the wording is up to the model, so the tests pin the prompt and a check with the real model covers the two live sentences. Where changes are off, a person is invited to repeat a request that will not work; the answer makes no promise, and that beats a false "I can't" where they are on.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 asks to repeat | adapter and call tests for `call_can`, prompt test; then a live call with a cut request | post-merge |
-| O2 never claims it was done | prompt test; the same live call | post-merge |
-| O3 only real abilities are listed | call tests with actions, notes and shares each off, and a read-only project | pre-merge |
-| O4 others are unchanged | tests that the field is absent for typed questions and an empty list | pre-merge |
+| O1 asks to repeat | the two live sentences sent to the real model with the new prompt | pre-merge |
+| O2 no false claim | the same answers, compared with the old prompt | pre-merge |
+| O3 questions unchanged | three ordinary questions and a review request sent the same way; the core suite | pre-merge |
 
 ## Steps
 
-1. Tests first in the four test files: the field reaches each adapter's input and is absent when not given; the prompt names `call_can`; the call sends the right list per feature, and none for a typed question. Then change `web/call.js`, the three adapters and the prompt as designed → verify by `node --test` on the four files (new cases fail first, then pass), then the full core and web suites
+1. `core/test/claude-cli.test.js`: assert that both prompts carry the passage. Then add it to the two prompt files. Then send the two live sentences and four ordinary ones to the real model with the old and the new prompt, on a synthetic snapshot → verify by `node --test core/test/claude-cli.test.js` (fails first, then passes), the recorded answers, and the full core suite
    Deps: none
-   Traps: a worktree's web tests load core from the main checkout, so run web tests with core from this worktree or repeat them after the merge; never run npm ci in a worktree
+   Traps: only synthetic data goes to the model; never run npm ci in a worktree
    Skills: none
 
 ## Post-merge
 
-1. After the next RFactory deploy, in a test call say "Hey Factory, update the description of FCT <n>, write it on two separate lines" and stop there. The answer asks to repeat the request.
+1. After the next RFactory deploy, say a cut-off change request in a test call and hear the answer.
 
 ## Tests
 
-`node --test` in `core` and in `web`: all pass.
+`node --test` in `core`: all pass.
 
 ## Rollback
 
@@ -79,3 +71,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] "take notes" would be missing where notes work => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-plan r1 F2 [blocker] "share the board" would be listed where no desktop exists => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-plan r1 F3 [blocker] a snapshot key could forge the field in the Claude adapter => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-plan r1 F4 [blocker] reviews and other abilities could be refused => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-plan r1 F5 the writable test does not match how changes are accepted => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-plan r1 F6 the answer path without lookups was forgotten => fixed (plan/2026-12-25-237-honest-fallback.md)
