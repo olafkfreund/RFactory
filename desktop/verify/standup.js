@@ -22,7 +22,7 @@ const updates = [
 const wake = 'Hey Factory, ';
 const answerKinds = ['question', 'standup', 'next'];
 const modes = ['platform', 'audio'];
-const scenarios = ['standup', 'demo'];
+const scenarios = ['standup', 'demo', 'overlap'];
 // #57 demo: fixed roles, one WAV per line; the decision note names its kind and the words that prove it was heard
 const demoLines = [
   ['p1-update', 'p1', 'update', updates[0]],
@@ -53,6 +53,7 @@ function turns(n, mode, joined, scenario = 'standup', createCard = false) {
   if (joined && joined.some(id => !guests.some(guest => guest.id === id))) throw new Error('invalid guest');
   const present = joined ? guests.filter(guest => joined.includes(guest.id)) : guests;
   if (!present.length) return [];
+  if (scenario === 'overlap') return overlapTurns(guests, present, mode);
   if (scenario === 'demo') {
     const lines = [...(mode === 'platform' ? [['warmup', 'p1', 'ask', 'can you hear us?']] : []), ...demoLines.filter(([id]) => createCard || id !== 'cleanup')];
     // a project with several repositories refuses a card request that names none
@@ -64,10 +65,7 @@ function turns(n, mode, joined, scenario = 'standup', createCard = false) {
     });
   }
   const script = [];
-  function add(guest, id, kind, phrase) {
-    const wav = id.startsWith('p') || guest.id === 'p1' ? id : `${guest.id}-${id}`;
-    script.push({ id, guest, kind, wav, text: kind === 'update' ? phrase : wake + phrase });
-  }
+  const add = (guest, id, kind, phrase) => script.push(line(guest, id, kind, phrase));
   const first = present[0];
   if (mode === 'platform') add(first, 'warmup', 'ask', 'can you hear us?');
   for (const guest of present) {
@@ -80,7 +78,39 @@ function turns(n, mode, joined, scenario = 'standup', createCard = false) {
   return script;
 }
 
+function line(guest, id, kind, phrase) {
+  const wav = id.startsWith('p') || guest.id === 'p1' ? id : `${guest.id}-${id}`;
+  return { id, guest, kind, wav, text: kind === 'update' ? phrase : wake + phrase };
+}
+
+const lastQuestion = 'is anything marked urgent?';
+// #57 overlap: two people at once, an interruption while the bot speaks, then one normal question
+function overlapTurns(guests, present, mode) {
+  if (present.length < 5) return [];
+  const askLine = guest => line(guest, `${guest.id}-ask`, 'ask', questions[guests.indexOf(guest)]);
+  const pair = (id, one, two, after) => {
+    const { guest, wav, text } = askLine(two);
+    return { ...askLine(one), id, kind: 'pair', second: { guest, wav, text }, after };
+  };
+  return [
+    ...(mode === 'platform' ? [line(present[0], 'warmup', 'ask', 'can you hear us?')] : []),
+    pair('overlap', present[0], present[1], 'now'),
+    pair('interrupt', present[2], present[3], 'answer'),
+    line(present[4], 'after', 'ask', lastQuestion),
+    line(present[0], 'leave', 'leave', 'goodbye.'),
+  ];
+}
+
 function manifest(n, mode, scenario = 'standup', createCard = false) {
+  if (scenario === 'overlap') {
+    // whoever joins, their lines must exist
+    return participants(n).flatMap((guest, i) => [
+      ...(mode === 'platform' ? [line(guest, 'warmup', 'ask', 'can you hear us?')] : []),
+      line(guest, `${guest.id}-ask`, 'ask', questions[i]),
+      line(guest, 'after', 'ask', lastQuestion),
+      line(guest, 'leave', 'leave', 'goodbye.'),
+    ]);
+  }
   if (scenario === 'demo') return turns(n, mode, undefined, scenario, createCard);
   // The first joined guest owns the shared turns, so prebuild each guest's WAVs.
   return [...turns(n, mode), ...participants(n).slice(1).flatMap(({ id }) =>
@@ -237,6 +267,20 @@ function evaluate(turn, events, options, waits) {
   const expected = normalize(turn.text.slice(wake.length));
   const question = questionsList[0];
   const heardWait = turn.kind === 'leave' ? waits.leave : waits.heard;
+  if (turn.kind === 'pair') {
+    // two questions, one or two answers (a newer question aborts a running lookup): counts are judged in reportRun
+    if (terminal) return finish(failed('call ended'));
+    if (question) result.question = question;
+    // an apology is emitted as an answer; an aborted lookup logs nothing
+    if (events.some(event => event.type === 'log' && /^(brain|source) failed\b/.test(event.message))) return finish(failed('lookup failed'));
+    const answers = events.filter(event => event.type === 'answer');
+    if (answers.length >= 2) return finish(settle(answers.at(-1)));
+    if (!readerAlive) return finish(failed('event reader exited'));
+    if (!question) return finish(timeout(waits.heard, 'no question'));
+    // one answer so far: the second lookup may still be running, so only the turn wait ends it
+    if (time(now) < time(askedAt) + waits.turn * 1000) return finish(pending);
+    return finish(lastSpeech(events, now)?.state === 'speaking' ? failed('bot still speaking') : done());
+  }
   if (question && (questionsList.length !== 1 || turn.kind === 'update' ||
     // #188: the two action turns share their words; only the delete verb tells a late transcript apart
     (turn.kind === 'action' && DELETES.test(question.text) !== (turn.id === 'cleanup')) ||
@@ -310,6 +354,9 @@ function evaluate(turn, events, options, waits) {
   return finish(timeout(turn.kind === 'leave' ? waits.leave : waits.turn, missingWhat[turn.kind] ?? 'no answer'));
 }
 
+const lastSpeech = (events, at) =>
+  events.findLast(event => event.type === 'bot-speech' && time(event.received_at) <= time(at));
+
 function turnState(turn, windowEvents, options) {
   return evaluate(turn, windowEvents, options, defaultWaits).state;
 }
@@ -349,6 +396,7 @@ function reportRun(events, runLog, mode, waits, options = {}) {
   const actionsOff = off(options, 'actions');
   const shareChecks = turn => ['proposed', 'started', 'stopped'].map(step => `${turn.id}-${step}`);
   const checksFor = turn => turn.id === 'warmup' ? ['warmup']
+    : turn.kind === 'pair' ? [turn.id]
     : turn.kind === 'update' ? [`${turn.id}-no-wake`]
       : [`${turn.id}-heard`, `${turn.id}-speaker`,
         ...(turn.kind === 'ask' ? [`${turn.id}-answered`] : turn.kind === 'share' ? shareChecks(turn)
@@ -374,7 +422,7 @@ function reportRun(events, runLog, mode, waits, options = {}) {
     }
     const window = events.slice(record.cursor, record.end_cursor);
     const scoredAsk = turn.kind === 'ask' && turn.id !== 'warmup';
-    if (['note', 'share', 'action'].includes(turn.kind) || scoredAsk) {
+    if (['note', 'share', 'action', 'pair'].includes(turn.kind) || scoredAsk) {
       scored = true;
       sawBotSpeech ||= window.some(event => event.type === 'bot-speech' && time(event.received_at) <= time(record.ended_at));
     }
@@ -389,6 +437,28 @@ function reportRun(events, runLog, mode, waits, options = {}) {
       audibleFailure ??= `${turn.id}: ${idle?.result ?? (ok ? 'no playback result' : reason)}`;
     }
     if (turn.id === 'warmup') value('warmup', question ? 'heard=yes' : 'heard=no');
+    else if (turn.kind === 'pair') {
+      const names = [turn.guest.name, turn.second.guest.name];
+      const asked = window.filter(event => event.type === 'question');
+      const heard = mode === 'audio' ? Math.min(asked.length, 2) : names.filter(name => asked.some(event => event.speaker === name)).length;
+      const answered = window.filter(event => event.type === 'answer').length;
+      value(`${turn.id}-heard`, `${heard}/2`);
+      value(`${turn.id}-answered`, answered);
+      const interrupting = turn.after === 'answer';
+      // audio may hear neither speaker; any other failure is real, and the shell stops scoring on it
+      if (!ok && !(mode === 'audio' && reason === 'no question')) check(false, turn.id, reason);
+      else if (mode === 'audio') report('NOT CHECKED', turn.id, 'overlapped audio is cut by design (#173)');
+      else if (interrupting && !record.second_at) check(false, turn.id, 'the second question was not asked: no answer to the first');
+      else if (interrupting && lastSpeech(window, record.second_at)?.state !== 'speaking') {
+        report('NOT CHECKED', turn.id, 'the bot was not speaking when the second question started');
+      } else {
+        const need = interrupting ? 2 : 1;
+        const speech = lastSpeech(window, record.ended_at);
+        const finished = speech?.state === 'idle' && speech.result === 'done';
+        check(heard >= need && answered >= need && finished, turn.id,
+          `heard ${heard}/2, answered ${answered}${finished ? '' : ', speech did not finish'}`);
+      }
+    }
     else if (turn.kind === 'update') {
       check(ok, `${turn.id}-no-wake`, reason);
       if (ok) value(`${turn.id}-no-wake`, 'no false wake observed');
@@ -544,7 +614,10 @@ function main([command, ...args]) {
   } else if (command === 'turns' && args.length >= 3) {
     const [n, mode, ...ids] = args;
     const joined = ids.flatMap(id => id.split(/[,\s]+/).filter(Boolean));
-    for (const turn of turns(n, mode, joined, scenario, createCard)) console.log([turn.id, turn.guest.id, turn.wav].join('\t'));
+    for (const turn of turns(n, mode, joined, scenario, createCard)) {
+      console.log([turn.id, turn.guest.id, turn.wav,
+        ...(turn.second ? [turn.second.guest.id, turn.second.wav, turn.after] : [])].join('\t'));
+    }
   } else if (command === 'state' && args.length === 5) {
     const [id, file, start, askedAt, mode] = args;
     const turn = turns(10, mode, undefined, scenario, createCard).find(item => item.id === id);
@@ -582,7 +655,7 @@ function main([command, ...args]) {
 if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); }
   catch {
-    console.error('usage: [VERIFY_SCENARIO=standup|demo] standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | decide <turn id> <events file> <cursor> <run log> <mode> (demo) | judge <events file> <run log> <mode> | access <http status> <body>');
+    console.error('usage: [VERIFY_SCENARIO=standup|demo|overlap] standup.js manifest <n> <mode> | turns <n> <mode> <joined ids> | state <turn id> <events file> <cursor> <asked_at> <mode> | decide <turn id> <events file> <cursor> <run log> <mode> (demo) | judge <events file> <run log> <mode> | access <http status> <body>');
     process.exitCode = 2;
   }
 }

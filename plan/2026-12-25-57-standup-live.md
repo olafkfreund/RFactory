@@ -136,9 +136,18 @@ Revert the PR. Test tooling and docs only.
 
 ## Deviations
 
-None yet.
+- After the diff review: a pair turn fails with `lookup failed` on any `brain failed` / `source failed` log in
+  its window, and audio mode reports `FAIL`, not counts only, for any pair failure except `no question`.
 
 ## Evidence
+
+- `node --test desktop/verify/*.test.js` -> 184 pass, 0 fail (after the diff-review fixes; the new judge test failed first).
+- `shellcheck desktop/verify/standup.sh` -> no output.
+- `cd core && node --test` -> 786 pass, 0 fail, 1 skipped.
+- `cd web && node --test` -> 988 pass, 0 fail, 2 skipped.
+- `grep -c VERIFY_SCENARIO=overlap docs/multi-participant-test.md` -> the section is there.
+- `graphify update .` -> graph updated.
+- Not run: any live call (the lead runs them).
 
 ## Review triage
 
@@ -156,3 +165,14 @@ claude-plan:
 6. L2/L3 pointed at the main checkout: accepted. The lead passes the worktree until merged `main` is pulled.
 7. Found while checking the findings (not in the review): "quiet after one answer" would end `interrupt`
    between the first speech and the second lookup. Done early only at two answers, else at the turn limit.
+
+claude-diff:
+
+Round 1: 3 findings; 2 fixed, 1 left to the lead.
+
+1. A pair turn counted the apology after a failed lookup as an answer: accepted. The pair branch of `evaluate()`
+   fails with `lookup failed`; judge test added.
+2. Audio mode reported a stuck pair turn only as `NOT CHECKED`, so the report could have no `FAIL` line while
+   `after` was skipped: accepted. `FAIL` comes first, except for `no question`; same test, docs updated.
+3. The plan is still `status: draft`: accepted, not done here. The lead records the owner's approval in its own
+   commit before committing the code.

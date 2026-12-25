@@ -262,7 +262,7 @@ esac
 
 // Standup forks these local fakes through the same entry points as a live run.
 function standup({ script = path.join(__dirname, 'standup.sh'), postReply = { ok: true, generation: 7 }, statusGeneration = 7,
-  busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false,
+  busy = false, args = ['5'], env = {}, missing = [], interrupt = '', noNotes = false, noAnswer = '', wrongAsk = '', audio = '', leaveStatusPolls = 0, cacheAudio = false,
   actionsOff = false, decisionFail = '', leaveExtra = [], seedWavs = [], runs = 1,
   screen = 'Factory (AI) · CFactory board · read-only · as of 12:00', noOcr = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-run-'));
@@ -370,14 +370,29 @@ if (script.endsWith('/callevents.js')) {
   const { turns } = require(path.join(path.dirname(script), 'standup.js'));
   const spoken = turns(10, 'platform', [guest], process.env.VERIFY_SCENARIO || 'standup',\n    process.env.VERIFY_STANDUP_CREATE_CARD === '1');
   const actionsOff = /(?:^|,)actions=404(?:,|$)/.test(process.env.VERIFY_FEATURES || '');
+  const overlap = process.env.VERIFY_SCENARIO === 'overlap' && turns(10, 'platform', undefined, 'overlap');
+  // #57 overlap: one question per guest; the first guest of a pair gets the answer, the second ends the speech
+  const pairRows = (turn, first) => {
+    const line = first ? turn : turn.second;
+    const rows = [{ type: 'question', kind: 'question', speaker: process.env.VERIFY_OBSERVER_NAME, text: line.text.slice('Hey Factory, '.length) }];
+    if ('${noAnswer}' === turn.id) return rows;
+    if (first) return [...rows, { type: 'bot-speech', state: 'speaking' }, { type: 'answer', text: 'synthetic' }];
+    if (turn.after === 'answer') rows.push({ type: 'answer', text: 'synthetic' });
+    return [...rows, { type: 'bot-speech', state: 'idle', result: 'done', received_at: new Date(Date.now() + 1000).toISOString() }];
+  };
   setInterval(() => {
     if (fs.existsSync(path.join(work, 'end'))) process.exit(0);
     for (const file of fs.readdirSync(work).filter(file => file.startsWith('ask-'))) {
       fs.unlinkSync(path.join(work, file));
       const id = file.slice(4);
-      const turn = spoken.find(turn => turn.id === id);
+      const turn = (overlap || spoken).find(turn => turn.id === id);
       record('turn ' + id + ' ' + guest);
-      if (turn.kind !== 'update') {
+      console.log('asking ' + id);
+      if (turn.kind === 'pair') {
+        const first = turn.guest.id === 'p' + (['Ana', 'Ben', 'Chloe', 'Dev', 'Elin'].indexOf(process.env.VERIFY_OBSERVER_NAME) + 1);
+        // the second voice is heard after the first, as on a real stream
+        setTimeout(() => fs.appendFileSync(path.join(path.dirname(work), 'events.jsonl'), events(pairRows(turn, first))), first ? 0 : 200);
+      } else if (turn.kind !== 'update') {
         const kind = turn.kind === 'ask' || (turn.kind === 'action' && actionsOff) ? 'question' : turn.kind;
         const rows = [{ type: 'question', kind,
           speaker: process.env.VERIFY_OBSERVER_NAME, text: turn.text.slice('Hey Factory, '.length) }];
@@ -610,6 +625,29 @@ test('standup skips to spoken leave after an ambiguous turn', () => {
   assert.ok(result.log.includes('turn leave p1'));
   assert.ok(!result.log.includes('turn followup p1'));
   assert.ok(!result.log.includes(standupDelete));
+  assertStandupReaped(result, 5);
+});
+
+test('standup overlap plays both pair lines and judges them', () => {
+  const result = standup({ env: { VERIFY_SCENARIO: 'overlap' } });
+  assert.ifError(result.error);
+  for (const turn of ['overlap p1', 'overlap p2', 'interrupt p3', 'interrupt p4', 'after p5', 'leave p1']) {
+    assert.ok(result.log.includes(`turn ${turn}`), turn);
+  }
+  for (const line of ['PASS standup-overlap', 'PASS standup-interrupt', 'PASS standup-after-answered', 'PASS standup-leave']) {
+    assert.ok(result.stdout.split('\n').includes(line), line + result.stdout);
+  }
+  assertStandupReaped(result, 5);
+});
+
+test('standup overlap skips the second ask when the first interrupt question gets no answer', () => {
+  const result = standup({ noAnswer: 'interrupt', env: { VERIFY_SCENARIO: 'overlap' } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(!result.log.includes('turn interrupt p4'));
+  assert.match(result.stdout, /^FAIL standup-interrupt: the second question was not asked/m);
+  assert.match(result.stdout, /^PASS standup-after-answered$/m);
+  assert.match(result.stdout, /^PASS standup-leave$/m);
   assertStandupReaped(result, 5);
 });
 
