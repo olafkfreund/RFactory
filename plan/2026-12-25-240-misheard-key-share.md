@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 240
 tiers:
   1: "light — three patterns in one file, with existing hearing tests"
