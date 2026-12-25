@@ -1437,6 +1437,7 @@ function wireElevation(doc) {
     get('grant-verify').hidden = !can_verify || !scheduled || !display_ready || !!grant;
     if (get('grant-verify').hidden) get('grant-code').value = '';
     get('grant-revoke').hidden = !can_approve || !grant;
+    get('grant-revoke-note').hidden = get('grant-revoke').hidden;
   }
 
   async function loadSchedule() {

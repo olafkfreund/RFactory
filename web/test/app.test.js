@@ -530,7 +530,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
-      'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
+      'grant-verify-button', 'grant-code', 'grant-revoke', 'grant-revoke-note', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
   const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
@@ -583,6 +583,10 @@ test('elevation controls get generation from grant status, scope mutations and c
     };
     assert.ok(p.urls().includes(grants + suffix));
     assert.equal(get('grant-request').hidden, false);
+    // The nodes here are synthetic, so check the shipped page has the warning.
+    assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8'),
+      /id="grant-revoke-note"[^>]*>Revoke may also discard a running plan, which cannot be undone\.</);
+    assert.equal(get('grant-revoke-note').hidden, true);
     assert.equal(get('grant-verify').hidden, true);
     get('grant-scope').value = 'tests';
     state.pending = true;
@@ -603,6 +607,7 @@ test('elevation controls get generation from grant status, scope mutations and c
     await settle();
     assert.match(get('grant-status').textContent, /Elevated.*tests.*<script>owner.*expires/);
     assert.equal(get('grant-revoke').hidden, false);
+    assert.equal(get('grant-revoke-note').hidden, false);
     await p.click('grant-revoke');
     mutation('POST', `${grants}/revoke`, { grant_id: 'grant-1', generation: 42 });
     assert.equal(get('schedule-slots').all().some((node) => node.tag === 'img'), false);
