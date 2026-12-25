@@ -44,9 +44,10 @@ function hasAllowedFields(proposal, repositories, stageStop, comment) {
     (repositories && action === 'create_card' && key === 'repository_id'));
 }
 
-// #217: no mention or email notifies anyone, and no line runs a comment command
+// #217: no mention or email notifies anyone, no line runs a comment command, and no hidden character makes the
+// approver see other text than is posted
 const commentable = (value, redactor) => bounded(value, 1, 2000) && !!value.trim() && previewableText(value, redactor) &&
-  !/@[\p{L}\p{N}_-]/u.test(value) && !/^\s*\//m.test(value);
+  !/@[\p{L}\p{N}_-]/u.test(value) && !/^\s*\//m.test(value) && !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 
 function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop, projectId, comment }) {
   const refuse = () => ({ ok: false, reason: "I can't do that." });

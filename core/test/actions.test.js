@@ -506,7 +506,7 @@ test('comment_card needs the call-speech flag and a body that notifies and trigg
   for (const extra of [{}, { comment: 'true' }])
     assert.equal(check({ card_key: 'FCT-9', body }, extra).ok, false, JSON.stringify(extra));
   for (const bad of [undefined, '', '   ', 'word '.repeat(400) + 'x', 'ping @name', 'mail a@b.com', '/approve', 'ok\n  /close',
-    'token ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'bell \x07', 5])
+    'token ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'bell \x07', 'do not \u202eship', 'ship\u200b it', 'a\u2028b', 5])
     assert.equal(check({ card_key: 'FCT-9', body: bad }).ok, false, JSON.stringify(bad));
   assert.equal(check({ card_key: 'FCT-8', body }).ok, false);
   assert.equal(check({ card_key: 'FCT-9', body, issue_ref: 'o/r#1' }).ok, false);

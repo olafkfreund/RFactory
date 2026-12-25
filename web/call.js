@@ -665,9 +665,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
               defaultRepositoryOnly: false, comment: true,
             });
             if (result.action) {
-              // a later caption with a credential was refused while this submit ran: withdraw it, keep no id
-              if (c.latestComments?.get(slot)?.refused) await actions.withdraw(result.action.id);
-              else (c.comments ??= new Map()).set(slot, result.action.id);
+              // a later caption with a credential was refused, and that was said, while this submit ran: withdraw it silently
+              if (c.latestComments?.get(slot)?.refused && await actions.withdraw(result.action.id)) return;
+              (c.comments ??= new Map()).set(slot, result.action.id);
             }
             text = result.text;
           }
@@ -864,7 +864,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         if (queued >= 0) c.queue.splice(queued, 1);
         const earlier = c.comments?.get(question.target.slot);
         c.comments?.delete(question.target.slot);
-        if (earlier) void actions.withdraw(earlier).catch(() => {});
+        // an already handled comment stays known, so a later caption does not queue a second one
+        if (earlier) void actions.withdraw(earlier).then(gone => { if (!gone) c.comments.set(question.target.slot, earlier); }).catch(() => {});
       }
     }
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });

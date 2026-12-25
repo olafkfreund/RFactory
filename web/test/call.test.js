@@ -4059,8 +4059,18 @@ test('a credential caption during the first submit does not block the next clean
   await f.say(`${commentLine} abcd efgh 1234 5678`);
   release();
   await speakAll(f);
+  assert.ok(!f.speech.includes('Comment proposal ready.'), 'a withdrawn proposal is not announced');
   await f.say(`${commentLine} Please look.`);
   assert.deepEqual([f.submissions.length, f.withdrawn], [2, ['a1']]);
+  await endCall(f);
+});
+
+test('a credential caption after the comment was handled does not lead to a second one', async t => {
+  const f = commentCall(t, { handled: true, secrets: ['abcdefgh12345678'] });
+  await f.start();
+  for (const line of [commentLine, `${commentLine} abcd efgh 1234 5678`, `${commentLine} Please look.`]) await f.say(line);
+  assert.equal(f.submissions.length, 1);
+  assert.ok(f.speech.some(text => text.startsWith('The earlier comment was already handled')));
   await endCall(f);
 });
 

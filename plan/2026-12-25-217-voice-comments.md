@@ -323,3 +323,11 @@ All findings were checked against the code; the regex ones were run in node.
 | The punctuation-only body lookahead is uncovered | low | fixed: rows added |
 | Unneeded lookahead, `.trim()` and catch ternary | low | fixed: removed |
 | The relinked-card line at approval is uncovered | low | fixed: kept (without it the state is `refused`, not `expired`); the state is asserted |
+
+### agy-diff r1
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| Hidden characters (direction overrides, zero width, line separators) pass the text rule, so the approver could see other text than is posted | high | fixed: such text is refused; the test failed first |
+| A credential caption after the comment was handled forgets it, so a later clean caption queues a second comment | low | fixed: a handled comment stays known; the test failed first |
+| A proposal withdrawn during its submit is still announced as waiting for approval | low | fixed: nothing more is said, the credential refusal was already spoken; the test failed first |
