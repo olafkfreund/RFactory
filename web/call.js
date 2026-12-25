@@ -32,13 +32,17 @@ const providerName = (provider) => provider === 'openai' ? 'OpenAI' : provider =
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
 const CREDENTIAL_REFUSED = 'That request seems to contain a credential, so I did not pass it on. Please ask again without it.';
+const PARTIAL_DIFF = ' I only read part of the change.';
 const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
 // #51: a spoken lookup answer is at most 3 sentences, without markdown; the page keeps the full text
 function spoken(text, jiraBound) {
   if (jiraBound) text = text.replace(/\b(Jira(?: issue)?) ([A-Z][A-Z0-9_]*_[A-Z0-9_]*)-(\d+)\b/gi,
       (_, label, project, number) => `${label} ${[...project].map((c) => c === '_' ? 'underscore' : c).join(' ')} ${number}`);
-  const plain = String(text).replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim();
+  // `_` stays inside names (github_read.js, __init__.py); it goes only as paired emphasis around a word
+  const plain = String(text).replace(/[`*#>]+/g, '')
+    .replace(/(?<![\w/.])(_{1,3})([^\s_](?:\S*?[^\s_])?)\1(?=$|\s|[^\w\s]+(?:\s|$))/g, '$2')
+    .replace(/\s+/g, ' ').trim();
   return firstSentences(plain, 3);
 }
 
@@ -454,7 +458,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         const beforeReads = ctx.reads.length;
         const beforeRounds = ctx.rounds;
         ctx.roundLimited = false;
-        let text, outcome, cost = null, model = choice.model === 'default' ? null : choice.model;
+        let text, outcome, note = '', cost = null, model = choice.model === 'default' ? null : choice.model;
         try {
           if (provider === 'anthropic') checkClaudeModel(approved);
           const remaining = usd(budget - c.lookupSpend);
@@ -474,10 +478,13 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           const checked = checkFactsDetailed(redactor.toModel(result.text), snap, {
             dedupeRefusals: c.listen === 'platform', repo: repositoryName(c.project)?.toLowerCase() ?? null,
             ...(c.project?.bound ? { repos: c.project.githubs.map((g) => `${g.owner}/${g.repo}`) } : {}),
+            files: answerReads.flatMap((read) => read.files ?? []),
             jiraBound: !!c.project?.jira, jiraListed: answerReads.some((read) => read.tool === 'jira_list'),
             evidence: answerReads.filter((read) => read.evidence).flatMap((read) => read.evidence) });
           text = checked.text;
-          outcome = checked.cut || ctx.roundLimited ? 'answered-partial' : 'answered';
+          // added after the spoken cut, or the cut would drop it
+          if (answerReads.some((read) => read.partial)) note = PARTIAL_DIFF;
+          outcome = checked.cut || ctx.roundLimited || note ? 'answered-partial' : 'answered';
         } catch (error) {
           cost = error.cost ?? cost;
           if (typeof error.model === 'string') model = redactor.toModel(error.model);
@@ -492,7 +499,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         const reads = ctx.reads.slice(beforeReads);
         recordLookup(c, question, { outcome, provider, model, reads, rounds: ctx.rounds - beforeRounds, cost });
         emitLimits(c);
-        if (outcome !== 'aborted' && !stale()) responses.push({ provider, model, text, snapshot: snap, sources: sourcesOf(reads), ...(privateTurn && !outcome.startsWith('answered') ? { failed: true } : {}) });
+        if (outcome !== 'aborted' && !stale()) responses.push({ provider, model, text, note, snapshot: snap, sources: sourcesOf(reads), ...(privateTurn && !outcome.startsWith('answered') ? { failed: true } : {}) });
       }
     } catch (error) {
       const outcome = expired ? 'timeout' : signal.aborted ? 'aborted' : 'error';
@@ -510,15 +517,15 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     if (stale()) return;
     if (privateTurn) {
       const result = responses[0];
-      privateReply(result ?? { text: SORRY }, !result || interrupted || result.failed ? 'failed' : 'answered');
+      privateReply(result ? { ...result, text: result.text + (result.note ?? '') } : { text: SORRY }, !result || interrupted || result.failed ? 'failed' : 'answered');
       return;
     }
     if (!interrupted) {
-      for (const { provider, model, text, ...response } of responses) {
+      for (const { provider, model, text, note = '', ...response } of responses) {
         if (stale()) return;
         const brief = choices.length > 1 ? firstSentences(text, 2) : text;
-        if (response.snapshot || attributed) emit({ type: 'answer', text: brief, ...response, ...(attributed ? { provider, model } : {}) });
-        const speech = spoken(brief, !!c.project?.jira);
+        if (response.snapshot || attributed) emit({ type: 'answer', text: brief + note, ...response, ...(attributed ? { provider, model } : {}) });
+        const speech = spoken(brief, !!c.project?.jira) + note;
         await queueSpeech(c, attributed ? `${providerName(provider)}: ${speech}` : speech, generation);
       }
     }
