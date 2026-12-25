@@ -287,6 +287,9 @@ for a in on off; do
   published $a 'notes' "$C"
   published $a 'notes reader writer' "$R,$W,$C"
 done
+# project settings without key files are accepted with agents on; one whose keys are not published here is refused
+published on '' '"build_agents":["claude","codex"],"hearing_capture":true'
+atl_fixture on '"github_read":{}'; FAKE_AGENTS=on refused
 # a reader and a writer shared by two repositories of one Jira project are published once
 published off 'reader writer' "$R,$W" "$R,$W"
 # one value under two names inside one group
