@@ -94,7 +94,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     return safe({ ...entry.payload, hash: entry.hash, state: entry.state,
       ...(entry.origin ? { origin: entry.origin } : {}),
       ...(entry.project_id ? { project_id: entry.project_id } : {}),
-      ...(entry.state === 'proposed' ? { approval_text: entry.origin?.kind === 'mcp'
+      ...(entry.state === 'proposed' ? { approval_text: entry.origin
         ? investigationTermsText(entry.payload) : investigationApprovalText(entry.payload) } : {}),
       ...(entry.approved_by ? { approved_by: entry.approved_by } : {}),
       ...(entry.card_key ? { card_key: entry.card_key } : {}),
@@ -353,7 +353,8 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     return reply(202, `Approve the investigation on the RFactory page.${boardRunning ? ' To show the log, stop the board share first.' : ''}`,
       publicEntry(entry));
   }
-  async function requestAgent(name, project, callGeneration, { request, repository }, viewOf) {
+  async function requestAgent(name, project, callGeneration, { request, repository }, viewOf,
+    origin = { kind: 'mcp', key_name: safe(name) }) {
     if (!enabled || !scope.investigations_enabled) return reply(403, OFF);
     const target = callTarget;
     const live = () => generation === callGeneration && !!target?.binding &&
@@ -382,12 +383,13 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (context?.error || context?.repository_id !== selected.id) return sourceError();
     if (typeof context.repo !== 'string' || UNSAFE_DISPLAY.test(context.repo) ||
         (context.test_command !== null && UNSAFE_DISPLAY.test(context.test_command))) return badRequest();
-    const payload = proposalPayload(context, selected, project, request, 'MCP: ' + name, false);
+    const payload = proposalPayload(context, selected, project, request,
+      origin.kind === 'cli' ? 'CLI: ' + origin.email : 'MCP: ' + name, false);
     if (!revalidate(payload, now(), { scope, repo: context.repo, redactor })) return badRequest();
     if (atCapacity()) return unavailable();
     agentProposals++;
     const entry = { payload, hash: hashPayload(payload), generation: callGeneration, isLive: live,
-      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), view: target.view, token: 0 };
+      origin: Object.freeze(origin), view: target.view, token: 0 };
     const item = row(entry, 'proposed', { approval_text: investigationTermsText(payload) });
     try { await record.append(item); }
     catch { return reply(500, 'The investigation could not be recorded.'); }

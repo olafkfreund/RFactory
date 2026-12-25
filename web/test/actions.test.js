@@ -438,18 +438,27 @@ test('stop proposals require a queued or dispatched attempt with valid identity 
   assert.equal((await submitStop(f)).status, 202);
 });
 
-test('only a flagged submission with the scope switch on can propose a stop', async () => {
+test('only a flagged submission or an agent with the scope switch on can propose a stop', async () => {
   const refusal = { status: 400, text: "I can't do that." };
+  const agent = f => f.manager.submitAgent('agent', binding.projectId, 1, stopProposal, () => projectView(f));
   for (const stageStop of [undefined, false]) {
-    const f = await stopFixture({ stageStop });
+    const f = await stopFixture({ stageStop }, true);
+    await f.manager.startCall(1, { binding, view: projectView(f), grantCtx: { isLive: () => true } });
     assert.deepEqual(await submitStop(f), refusal);
+    assert.deepEqual(await agent(f), refusal);
     assert.deepEqual(f.manager.list().pending, []);
   }
   const f = await stopFixture({ propose: async () => stopProposal }, true);
   await f.manager.startCall(1, { binding, view: projectView(f), grantCtx: { isLive: () => true } });
   assert.deepEqual(await f.manager.request('stop', 'Caller'), refusal);
-  assert.deepEqual(await f.manager.submitAgent('agent', binding.projectId, 1, stopProposal, () => projectView(f)), refusal);
   assert.deepEqual(f.manager.list().pending, []);
+  assert.deepEqual(await f.manager.submitAgent('agent', binding.projectId, 1, stopProposal,
+    () => projectView(f, 3)), refusal); // a card of another repository
+  assert.deepEqual(f.manager.list().pending, []);
+  const queued = await agent(f);
+  assert.equal(queued.status, 202);
+  assert.equal(queued.action.stop.run_id, stopRun.run_id);
+  assert.deepEqual(f.calls, []);
 });
 
 test('stop uses no work budget even when all ten slots have been used', async () => {

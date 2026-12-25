@@ -73,6 +73,7 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   let call = null, host = null, bridge = null, dir = null, timer = null, pollTimer = null, retryTimer = null, joinWait = null;
   let leftTimer = null, rosterTimer = null, noAudioTimer = null, noticeTimer = null, captionsDialogTimer = null;
   let captionsDismiss = null;
+  let captionsNotice; // last reported banner state (#136 O2)
   let closing = false, heardPcm = false, segment = 0;
   let holdChat = false, chatSent = false, captionsKnown = false, captionsOn = false;
   let avatarPage = null, displayReady = false, pairingUpdate = Promise.resolve();
@@ -278,10 +279,14 @@ async function run({ stdin, stdout, deps = {}, env = process.env }) {
   async function clearCaptionsNotice(page) {
     if (!captionsOn || closing) return;
     try {
-      await page.evaluate((notice) => {
+      const word = await page.evaluate((notice) => {
         const el = document.getElementById('vibeconf-status');
-        if (el && el.textContent.startsWith(notice)) { el.textContent = 'Participating in Meet'; el.className = 'status active'; }
+        if (!el) return 'no-banner';
+        if (!el.textContent.startsWith(notice)) return 'absent';
+        el.textContent = 'Participating in Meet'; el.className = 'status active';
+        return 'cleared';
       }, 'Notice: an unhandled Meet dialog appeared: "Captions and translation"');
+      if (word && word !== captionsNotice) { captionsNotice = word; log(`captions notice: ${word}`); }
     } catch { /* page busy or navigating: the next tick retries */ }
   }
 

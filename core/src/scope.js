@@ -34,6 +34,33 @@ function readProviderKey(file, provider, pattern) {
   return { key, identity };
 }
 
+const remoteBrainShape = (brain) => {
+  const url = URL.parse(brain.base_url);
+  return typeof brain.key_file === 'string' && path.isAbsolute(brain.key_file) && !Object.hasOwn(brain, 'api_key_env') &&
+    url?.protocol === 'https:' && !url.username && !url.password && !/[?#]/.test(url.href);
+};
+
+// The key of a remote highlight brain. `secrets` holds every source credential: the key must be none of
+// them, and neither the URL nor the model may carry one.
+function readSummaryKey(brain, secrets) {
+  if (!remoteBrainShape(brain)) throw new Error('invalid-summary-brain');
+  let key;
+  try {
+    const fd = fs.openSync(brain.key_file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (stat.isFile() && (stat.mode & 0o7777) === 0o600) key = fs.readFileSync(fd, 'utf8').trim();
+    } finally { fs.closeSync(fd); }
+  } catch { throw new Error('summary-key-file'); }
+  if (key === undefined) throw new Error('summary-key-file-mode');
+  if (!/^[\x21-\x7e]{8,512}$/.test(key)) throw new Error('invalid-summary-key');
+  const redactor = makeRedactor([...secrets, key]);
+  if (secrets.includes(key) || [brain.base_url, String(brain.model)].some((value) => redactor.toModel(value) !== value)) {
+    throw new Error('invalid-summary-brain');
+  }
+  return key;
+}
+
 // auto: Meet keeps its captions, the other platforms use own transcription when it is configured.
 function resolveListen({ listen = 'auto', platform, sttConfigured }) {
   if (!LISTEN.has(listen)) throw new Error('invalid-listen');
@@ -222,11 +249,11 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     if (env.RFACTORY_SUMMARY_BRAIN !== 'on') throw new Error('summary-brain-enabled');
     const { brain } = scope;
     const url = typeof brain?.base_url === 'string' && URL.parse(brain.base_url);
-    if (!STANDALONE_SOURCES.has(scope.source?.kind) || brain?.kind !== 'ollama' ||
+    if (!STANDALONE_SOURCES.has(scope.source?.kind) || !['ollama', 'openai-compat'].includes(brain?.kind) ||
         !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href) ||
         typeof brain.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/.test(brain.model) ||
         !['rfactory-host', 'other-machine'].includes(brain.destination) ||
-        Object.hasOwn(brain, 'api_key_env') || Object.hasOwn(brain, 'key_file') ||
+        (brain.kind === 'ollama' ? Object.hasOwn(brain, 'api_key_env') || Object.hasOwn(brain, 'key_file') : !remoteBrainShape(brain)) ||
         brain.approved_hash !== destinationHash(brain)) throw new Error('invalid-summary-brain');
   } else if (env.RFACTORY_SUMMARY_BRAIN !== undefined && env.RFACTORY_SUMMARY_BRAIN !== 'off') throw new Error('summary-brain-enabled-env');
   if (Object.hasOwn(scope, 'card_shares_enabled') &&
@@ -515,7 +542,12 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (agents) { for (const a of agents) secrets.push(a.key); extras.agents = agents; }
   if (openAiKeys.size) { secrets.push(...openAiKeys.values()); extras.openAiKeys = openAiKeys; }
   if (googleKeys.size) { secrets.push(...googleKeys.values()); extras.googleKeys = googleKeys; }
+  // Last, so every source credential is in `secrets`.
+  if (scope.summary_brain_enabled === true && scope.brain.kind === 'openai-compat') {
+    extras.summaryKey = readSummaryKey(scope.brain, secrets);
+    secrets.push(extras.summaryKey);
+  }
   return scope;
 }
 
-module.exports = { loadScope, linearBinding, validateLocalGit, validGitlabProject, resolveListen, projectProviders, CLAUDE };
+module.exports = { loadScope, linearBinding, validateLocalGit, validGitlabProject, resolveListen, projectProviders, CLAUDE, readSummaryKey };
