@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 208
 spec: spec/2026-12-25-208-standalone-writes.md
 tiers:
