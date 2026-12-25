@@ -87,7 +87,7 @@ In this mode calls, the desktop, shares, lookups, changes and the review panel a
 
 ### Brain highlights
 
-The standup page of any standalone source can ask an Ollama model to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
+The standup page of any standalone source can ask a model (Ollama, or a remote OpenAI-compatible API) to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
 
 ```json
 {
@@ -98,7 +98,18 @@ The standup page of any standalone source can ask an Ollama model to pick up to 
 
 Set `RFACTORY_SUMMARY_BRAIN=on` in the server environment as well. To approve a destination, first set the scope switch to `false` and `RFACTORY_SUMMARY_BRAIN=off`. From the repository root run `node core/bin/rfactory-standup.js approve-destination --scope <file>`. Paste the printed hash into `brain.approved_hash`, then switch the scope and environment on.
 
-The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`.
+
+For a remote OpenAI-compatible API, use this `brain` block instead. Item titles then go to that provider.
+
+```json
+{
+  "brain": { "kind": "openai-compat", "base_url": "https://llm.example.com/v1", "model": "example-model", "key_file": "/etc/rfactory/brain-key", "approved_hash": "fe94473fbbd30a538a3f96179112379221f1b6a5c81888979aa05c9767961bc4", "destination": "other-machine" },
+  "summary_brain_enabled": true
+}
+```
+
+The URL must be `https:`, and `api_key_env` is refused. The `key_file` path is absolute and names a regular file, not a symlink, with mode `0600`, holding the key alone (8 to 512 printable ASCII characters, no spaces). The key must differ from every source credential. The server reads it once at start-up, so restart after rotating it. Approve the destination as above; that command sends the key to the endpoint. The `standup` and `ask` commands do not use this brain.
 
 ### Jira
 
@@ -261,7 +272,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 - A key whose agent entry has `"meetings": true` also gets `meetings { project }`: the project's latest meetings, at most 20, each with only `id`, `state`, `started_at` and `ended_at`. The project needs an entry in `meeting_workspaces`; meeting membership does not apply to agent keys. An older image rejects the field and does not start, so remove it before rolling back.
 - To create a key, run `umask 077; printf 'rfk_%s' "$(LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 32)" > ~/.config/rfactory/agent-keys/<name>`.
 - Add the agent to `agents` in `scope.cluster.json` (`{ "name": "<name>", "scope": "read", "key_file": "/run/rfactory/keys/agent-<name>", "projects": ["repo:<id>"] }`). Set `RFACTORY_AGENTS=on` for RFactory and run [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
-- To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write. A spoken request in the call can also propose `delete_card` to remove one card of the call's project: it needs page approval, RFactory cannot undo it, the linked issue is left open, and agent keys cannot propose it.
+- To allow proposals, set the same agent entry to `"scope": "write"`. With calls and writes enabled, `propose_action` accepts `{ "action": "create_card", "args": { "title": "Fix the build" } }` in an authorized live call. In a multi-repository project, include the numeric `args.repository_id` for creation. A signed-in human approver must approve the queued proposal before it can write. With `stage_stop_enabled` also on, it can propose `{ "action": "stop_stage", "args": { "card_key": "FCT-1", "stage": "test" } }` (`plan`, `code` or `test`) for a queued or running stage; an approver approves it as for a spoken stop. A spoken request in the call can also propose `delete_card` to remove one card of the call's project: it needs page approval, RFactory cannot undo it, the linked issue is left open, and agent keys cannot propose it.
 - With calls and investigations enabled, a write key can use `propose_investigation` in an authorized live call. Pass the investigation text as `request`. For a project with multiple repositories, also pass `repository` as an exact path or a unique last path segment. A signed-in approver reviews the request and terms on the page before the investigation runs. A spoken request replaces a pending agent proposal. All agent keys together may propose at most two investigations per call.
 - Forward local port `8090` to port `8090` on the RFactory deployment.
 - For Claude Code, point the HTTP MCP client at `http://127.0.0.1:8090/mcp` with the key in an `Authorization: Bearer` header. Keep the key out of command lines, shell history, the environment, and Git.
@@ -271,7 +282,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 ## Elevated builds
 
 - By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
-- When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card`, `run_card` and `delete_card` require an active `branch-write` grant (amending slice 1 decision 6 for those actions). `plan_card`, `test_card`, and card edits (`create_card`, `update_card`, `move_card`, `reprioritise_card`) remain unchanged.
+- When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card`, `run_card`, `delete_card` and `create_card` require an active `branch-write` grant (amending slice 1 decision 6), and so do `update_card`, `move_card` and `reprioritise_card` when they set a tier or status or would start the code stage. `plan_card`, `test_card` and other card edits need no grant. Two things create a card without a grant, each still needing an approver: a card from an agreed meeting item, proposed after the call (backlog, no tier), and an approved investigation, which creates a card and starts a read-only run.
 - `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`. With `stage_stop_enabled` also on, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not, and a restart forgets them. Check the board when told to.
 
 ## Updating the feature list

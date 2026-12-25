@@ -257,7 +257,7 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
         const selected = outcome.ids.map(id => raw.items.find(item => item.id === id)).filter(Boolean);
         if (selected.length) {
           summary += ' Highlights: ' + selected.map(item => `${item.id} (${WORDS[item.state]})`).join(', ');
-          destination = `ollama ${scope.brain.model} (${scope.brain.destination})`;
+          destination = `${scope.brain.kind} ${scope.brain.model} (${scope.brain.destination})`;
         } else summary_error = 'summary-invalid';
       }
     }
@@ -928,11 +928,11 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
-function standaloneApp({ scope, source, redactor, roles, commit, env, highlightSnapshot }) {
+function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot }) {
   let highlight = null;
   if (scope.summary_brain_enabled === true) {
     highlightSnapshot ??= require('@rfactory/core/src/brains/openai-compat.js').highlightSnapshot;
-    highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env });
+    highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env, apiKey });
   }
   return createApp({ scope, source, redactor, roles, commit, highlight });
 }
@@ -959,7 +959,7 @@ async function main() {
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
   if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
-    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, commit: process.env.RFACTORY_COMMIT || '' })
+    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
