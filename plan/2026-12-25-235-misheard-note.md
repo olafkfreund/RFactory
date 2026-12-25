@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 235
 tiers:
   1: "standard — one more regular expression decides that speech is a note request; pinned by positive and negative tests in core/test/hearing.test.js"
