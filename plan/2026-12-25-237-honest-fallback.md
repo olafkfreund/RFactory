@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 237
 tiers:
   1: "standard — one sentence in two model prompts; the text is pinned by a test, the behaviour is checked against the real model"
