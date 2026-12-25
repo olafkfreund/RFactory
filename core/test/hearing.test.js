@@ -946,10 +946,8 @@ test('#235: a misheard note is a note in both listening modes, with or without t
     assert.deepEqual(captionsHeard(greeting + audio), [['note', audio]], greeting);
   }
   assert.deepEqual(captionsHeard('Factory please no decision yet'), []);
-  const heard = [];
-  createHearing({ clock: fakeClock(), notes: true, onAddressed: ({ kind, text }) => heard.push([kind, text]) })
-    .heard({ id: 'a', speaker: 'Participant', source: 'audio', text: `Hey Factory, ${audio}`, settled: true });
-  assert.deepEqual(heard, [['note', audio]]);
+  for (const line of [captions, audio])
+    assert.deepEqual(captionsHeard(`Hey Factory, ${line}`, { captionsMode: false, source: 'audio' }), [['note', line]], line);
 });
 
 test('#190 captions: plain mentions, noun uses and mid-block names stay silent', () => {

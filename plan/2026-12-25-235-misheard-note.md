@@ -83,6 +83,8 @@ None yet.
 
 - 1 red: `node --test core/test/hearing.test.js` → 64 pass, 2 fail (the notes list and the #235 test), before the change
 - 1: `node --test core/test/hearing.test.js` → 66 pass, 0 fail
+- 1: `cd core && node --test` → 845 pass, 0 fail, 1 skipped
+- 1: `cd web && node --test` → 1074 pass, 0 fail, 2 skipped (a first run had 5 failures: the borrowed core module was older than #217)
 - O1: `node --test core/test/hearing.test.js` → both heard lines are notes in captions and in settled audio
 - O2: `node --test core/test/hearing.test.js` → eight questions and negations keep their kind
 - O3: `node --test core/test/hearing.test.js` → the notes-off test runs the same lines and passes
@@ -96,3 +98,6 @@ None yet.
 - agy-plan r1 F4 "action for ?" would match => fixed (plan/2026-12-25-235-misheard-note.md)
 - agy-plan r1 F5 the reason given for the miss is wrong => fixed (plan/2026-12-25-235-misheard-note.md)
 - agy-plan r1 F6 captions that grow or are corrected later are not covered => rejected: true for every kind of request today, recorded under Risk
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] the captions line is not sent through settled audio => fixed (core/test/hearing.test.js)
+- agy-diff r1 F2 the full suites are missing from the evidence => fixed (plan/2026-12-25-235-misheard-note.md)
