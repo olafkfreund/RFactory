@@ -44,7 +44,7 @@ for (const mode of ['platform', 'audio']) {
       const heard = [];
       const hearing = createHearing({ notes: true, stageStop: true, testWatch: true,
         captionsMode: mode === 'platform', onAddressed: item => heard.push(item.kind) });
-      for (const turn of manifest(10, mode)) {
+      for (const turn of [...manifest(10, mode), ...manifest(10, mode, 'overlap').filter(item => item.wav === 'after')]) {
         if (turn.kind !== 'update') assert.match(turn.text, /^Hey Factory, /);
         const text = comma ? turn.text : turn.text.replace('Hey Factory,', 'Hey Factory');
         hearing.heard({ id: turn.wav, speaker: turn.guest.name, text, settled: true,
@@ -805,4 +805,128 @@ test('demo CLI: scenario switch and decide', t => {
   fs.writeFileSync(log, JSON.stringify(decision('card', 'actions', actionId, 'reject')) + '\n');
   assert.equal(run({ VERIFY_SCENARIO: 'demo' }, 'decide', 'card', events, '0', log, 'platform').stdout.trim(), 'wait');
   assert.equal(run({}, 'decide', 'card', events, '0', log, 'platform').status, 2);
+});
+
+// #57 overlap scenario
+const at = (seconds, event) => ({ ...event, received_at: stamp(seconds) });
+const talking = { type: 'bot-speech', state: 'speaking' };
+const quiet = { type: 'bot-speech', state: 'idle', result: 'done' };
+const asked = speaker => ({ type: 'question', kind: 'question', speaker, text: 'synthetic' });
+
+function overlapRun({ mode = 'platform', missing = [], pairs = {} } = {}) {
+  const joined = participants().map(guest => guest.id).filter(id => !missing.includes(id));
+  const events = [];
+  const log = participants().map(guest => ({ rec: 'guest', id: guest.id, joined: joined.includes(guest.id) }));
+  let clock = 0;
+  for (const turn of turns(6, mode, joined, 'overlap')) {
+    const cursor = events.length;
+    const start = clock;
+    const extra = {};
+    if (turn.kind === 'pair') {
+      const names = [turn.guest.name, turn.second.guest.name];
+      const rows = pairs[turn.id]?.(names, start) ?? [[1, asked(names[0])], [2, asked(names[1])], [3, talking], [4, answer],
+        ...(turn.after === 'answer' ? [[6, answer]] : []), [9, quiet]];
+      events.push(...rows.map(([offset, event]) => at(start + offset, event)));
+      if (turn.after === 'answer') extra.second_at = stamp(start + 5);
+    } else if (turn.kind === 'leave') {
+      events.push(at(start + 1, { ...asked(turn.guest.name), kind: 'leave' }), at(start + 2, stopping), at(start + 3, stopped));
+    } else if (turn.id !== 'warmup') {
+      events.push(at(start + 1, { ...asked(turn.guest.name), text: turn.text.slice('Hey Factory, '.length) }),
+        at(start + 2, speaking), at(start + 3, answer), at(start + 5, idle));
+    }
+    clock += 100;
+    log.push({ rec: 'turn', id: turn.id, cursor, asked_at: stamp(start), end_cursor: events.length, ended_at: stamp(start + 96), ...extra });
+  }
+  log.push({ rec: 'stop', idle: true, fallback: false });
+  return judge(events, log, mode, { scenario: 'overlap' });
+}
+
+test('overlap turns, pair lines and a manifest that covers every joined set', () => {
+  for (const mode of ['platform', 'audio']) {
+    for (let n = 5; n <= 10; n++) {
+      const ids = participants(n).map(guest => guest.id);
+      const waves = new Map(manifest(n, mode, 'overlap').map(item => [item.wav, item]));
+      for (let mask = 0; mask < 2 ** n; mask++) {
+        const joined = ids.filter((_, i) => mask & (1 << i));
+        const script = turns(n, mode, joined, 'overlap');
+        if (joined.length < 5) assert.deepEqual(script, []);
+        for (const spoken of script.flatMap(turn => [turn, ...(turn.second ? [turn.second] : [])])) {
+          assert.equal(waves.get(spoken.wav)?.text, spoken.text);
+          assert.equal(waves.get(spoken.wav).guest.id, spoken.guest.id);
+        }
+      }
+    }
+  }
+  const script = turns(6, 'platform', undefined, 'overlap');
+  assert.deepEqual(script.map(turn => [turn.id, turn.guest.id, turn.second?.guest.id, turn.after]), [
+    ['warmup', 'p1', undefined, undefined], ['overlap', 'p1', 'p2', 'now'], ['interrupt', 'p3', 'p4', 'answer'],
+    ['after', 'p5', undefined, undefined], ['leave', 'p1', undefined, undefined]]);
+});
+
+test('a second answer that was never spoken does not pass as an interruption', () => {
+  const report = overlapRun({ pairs: { interrupt: ([a, b]) => [[1, asked(a)], [3, talking], [4, answer], [6, asked(b)], [7, quiet], [8, answer]] } });
+  assert.ok(report.some(line => /^FAIL standup-interrupt\b.*speech did not finish/.test(line)), report.join('\n'));
+});
+
+test('a pair turn waits for the second answer and ends at the turn wait', () => {
+  const turn = turns(6, 'platform', undefined, 'overlap').find(item => item.id === 'interrupt');
+  const state = (rows, now) => turnState(turn, rows.map(([seconds, event]) => at(seconds, event)), { askedAt: stamp(0), now: stamp(now) }).state;
+  assert.equal(state([], 59), 'pending');
+  assert.equal(state([], 60), 'failed');
+  const one = [[1, asked('Chloe')], [2, talking], [3, answer], [5, quiet]];
+  assert.equal(state(one, 30), 'pending');
+  assert.equal(state(one, 95), 'done');
+  assert.equal(state(one.slice(0, 3), 95), 'failed');
+  const two = [...one, [8, talking], [9, answer]];
+  assert.equal(state(two, 11), 'pending');
+  assert.equal(state([...two, [12, quiet]], 14), 'done');
+});
+
+test('overlap report in captions mode, and an interruption that did not happen', () => {
+  const good = overlapRun();
+  for (const line of ['PASS standup-overlap', 'standup-overlap-heard 2/2', 'standup-overlap-answered 1', 'PASS standup-interrupt',
+    'standup-interrupt-answered 2', 'PASS standup-after-answered', 'PASS standup-leave']) assert.ok(good.includes(line), line + '\n' + good.join('\n'));
+  assert.deepEqual(good.filter(line => line.startsWith('FAIL ') && !line.includes('notes')), []);
+
+  const late = overlapRun({ pairs: { interrupt: ([a, b]) => [[1, asked(a)], [2, talking], [3, answer], [4, quiet],
+    [6, asked(b)], [7, talking], [8, answer], [9, quiet]] } });
+  assert.ok(late.includes('NOT CHECKED standup-interrupt: the bot was not speaking when the second question started'), late.join('\n'));
+
+  const lost = overlapRun({ pairs: { interrupt: ([a]) => [[1, asked(a)], [2, talking], [3, answer], [9, quiet]] } });
+  assert.ok(lost.includes('FAIL standup-interrupt: heard 1/2, answered 1'));
+  assert.ok(lost.includes('PASS standup-after-answered'));
+});
+
+test('overlap report in audio mode gives counts only', () => {
+  const report = overlapRun({ mode: 'audio' });
+  assert.ok(report.includes('NOT CHECKED standup-overlap: overlapped audio is cut by design (#173)'));
+  assert.ok(report.includes('standup-interrupt-heard 2/2'));
+  assert.ok(report.includes('PASS standup-after-answered'));
+});
+
+test('a missing guest still has state and judge lines for the closing ask', () => {
+  assert.ok(overlapRun({ missing: ['p1'] }).includes('PASS standup-after-answered'));
+  const turn = turns(6, 'platform', ['p2', 'p3', 'p4', 'p5', 'p6'], 'overlap').find(item => item.id === 'after');
+  assert.equal(turn.guest.id, 'p6');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'standup-overlap-'));
+  try {
+    const file = path.join(dir, 'events.jsonl');
+    fs.writeFileSync(file, [at(1, { ...asked('Farid'), text: turn.text.slice('Hey Factory, '.length) }), at(2, answer)]
+      .map(event => JSON.stringify(event) + '\n').join(''));
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'standup.js'), 'state', 'after', file, '0', stamp(0), 'platform'],
+      { encoding: 'utf8', env: { ...process.env, VERIFY_SCENARIO: 'overlap' } });
+    assert.match(result.stdout, /^done /);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a pair turn fails on a failed lookup, and audio mode still reports a stuck pair', () => {
+  const broken = ([a]) => [[1, asked(a)], [2, { type: 'log', message: 'brain failed: boom' }], [3, talking], [4, answer], [9, quiet]];
+  for (const mode of ['platform', 'audio']) {
+    const report = overlapRun({ mode, pairs: { overlap: broken } });
+    assert.ok(report.includes('FAIL standup-overlap: lookup failed'), report.join('\n'));
+  }
+  const stuck = overlapRun({ mode: 'audio', pairs: { overlap: ([a]) => [[1, asked(a)], [2, talking], [3, answer]] } });
+  assert.ok(stuck.includes('FAIL standup-overlap: bot still speaking'), stuck.join('\n'));
 });
