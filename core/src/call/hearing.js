@@ -20,7 +20,8 @@ const BARE = /^[\s"'“‘(]*factory$/i;
 const SHARED = String.raw`(?:board|screen|issues?[\s-]+list)`;
 const BARE_SHARE = new RegExp(String.raw`^[^.!?…]*\b${SHARED}\b`, 'i');
 const BARE_ACTION = new RegExp(ACTION.source + String.raw`\s+(?:the|a|an|my|our|card|fct)\b`, 'i');
-const FCT_KEY = String.raw`fct(?:\s*-\s*|\s+)(\d+)`;
+// #239: captions write "SCT 172" or "car.ct 172" for "card FCT 172"
+const FCT_KEY = String.raw`(?:[fs]ct|car\.ct)(?:\s*-\s*|\s+)(\d+)`;
 const TEST_WATCH = new RegExp(`^tell me when the tests on ${FCT_KEY} finish[.!?…]*$`, 'i');
 const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
 const MOVE_FRAGMENT = /^(?: card)? [a-z][a-z0-9]* ?\d+(?: to)?$/;

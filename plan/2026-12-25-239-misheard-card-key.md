@@ -65,4 +65,14 @@ None yet.
 
 ## Evidence
 
+- 1 red: `node --test core/test/hearing.test.js` → 66 pass, 1 fail, before the pattern change
+- 1: `node --test core/test/hearing.test.js` → 67 pass, 0 fail
+- 1: `node --test` in core and in web → 847 pass and 1074 pass, 0 fail
+- O2: `node --test core/test/hearing.test.js` → "ABC 12", "act 12", "caract 12" and "car, ct 12" are not card keys
+
 ## Review triage
+
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 test watches and a bare stop with a misheard key are not tested => fixed (core/test/hearing.test.js)
+- agy-diff r1 F2 card sharing, bare requests and moves still expect "fct" => deferred: #240
+- agy-diff r1 F3 the docs omit "car.ct 172" => fixed (docs/hearing.md)

@@ -1118,3 +1118,25 @@ test('a comment may follow a clarification in the same slot', () => {
   }
   assert.deepEqual(out, ['comment-clarify', 'comment']);
 });
+
+test('#239: a card key heard as SCT or car.ct is still the FCT card, other words are not', () => {
+  const heardAs = (text) => {
+    const out = [];
+    createHearing({ testWatch: true, stageStop: true, onAddressed: (item) => out.push(item) })
+      .heard({ id: 'a', text: `Hey Factory, ${text}`, speaker: 'Owner', settled: true });
+    return out.map(({ kind, key, target }) => [kind, key ?? target?.card_key, target?.body]);
+  };
+  for (const key of ['card SCT 172', 'sct-172', 'car.ct 172']) {
+    assert.deepEqual(heardAs(`comment on ${key}. The login page works.`), [['comment', 'FCT-172', 'The login page works.']], key);
+    assert.deepEqual(heardAs(`stop the build on ${key}.`), [['stop', 'FCT-172', undefined]], key);
+    assert.deepEqual(heardAs(`stop ${key}`).map(([kind]) => kind), ['stop-clarify'], key);
+    assert.deepEqual(heardAs(`tell me when the tests on ${key} finish`),
+      key.startsWith('card ') ? [['question', undefined, undefined]] : [['watch', 'FCT-172', undefined]], key);
+  }
+  for (const key of ['ABC 12', 'act 12', 'caract 12', 'car, ct 12']) {
+    assert.deepEqual(heardAs(`comment on ${key}. The login page works.`), [['comment-clarify', undefined, undefined]], key);
+    assert.deepEqual(heardAs(`stop the build on ${key}.`).map(([kind]) => kind), ['stop-clarify'], key);
+    assert.deepEqual(heardAs(`tell me when the tests on ${key} finish`).map(([kind]) => kind), ['question'], key);
+    assert.deepEqual(heardAs(`stop ${key}`).map(([kind]) => kind), ['question'], key);
+  }
+});
