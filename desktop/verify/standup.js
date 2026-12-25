@@ -225,7 +225,7 @@ const noteSpec = turn => turn.note ?? { kind: 'action', pattern: /\brunbook\b/i,
 function evaluate(turn, events, options, waits) {
   const { askedAt, now, readerAlive = true, notesBefore = [], mode = 'platform', seenBefore = [], createCard = false } = options;
   // with changes off the server answers a card request as a question (web/call.js, question.kind rewrite)
-  if (turn.kind === 'action' && off(options, 'actions')) turn = { ...turn, kind: 'ask' };
+  if (turn.kind === 'action' && off(options, 'actions')) turn = { ...turn, kind: 'ask', exact: true };
   const result = {};
   const finish = state => ({ ...result, state });
   const timeout = (seconds, reason) => time(now) >= time(askedAt) + seconds * 1000 ? failed(reason) : pending;
@@ -291,7 +291,9 @@ function evaluate(turn, events, options, waits) {
       // #190/#202: Meet's captions change words; a note turn needs its own note pattern, the card turn "card ... login",
       // a leave turn only its kind (the product's anchored LEAVE match), the rest the exact text
       // (the "please" lead-in may be lost, which is what it is there for)
-      : turn.kind === 'note' ? !noteSpec(turn).pattern.test(question.text)
+      // #57: a scripted question as in audio ("back clock" for "backlog")
+      : turn.kind === 'ask' && !turn.exact ? !sharesContent(question.text, turn.text)
+        : turn.kind === 'note' ? !noteSpec(turn).pattern.test(question.text)
         : turn.kind === 'action' ? !/\bcard\b.*\blogin\b/i.test(question.text)
         : turn.kind === 'leave' ? false
         : ![expected, expected.replace(/^please /, '')].includes(normalize(question.text))))) return finish(failed('ambiguous'));
