@@ -70,6 +70,13 @@ None yet.
 
 ## Evidence
 
+- 1 red: `node --test core/test/claude-cli.test.js` → 27 pass, 1 fail, before the prompt change
+- 1: `node --test core/test/claude-cli.test.js` → 28 pass, 0 fail
+- 1: `cd core && node --test` → 846 pass, 0 fail, 1 skipped
+- O1: `claude -p --system-prompt-file <new prompt>` → for a cut-off change, a misheard note and a misheard share: "I didn't catch that as a request. Please say it again in one sentence starting with "Hey Factory"", with both prompts
+- O2: `claude -p --system-prompt-file <old prompt>` → "I can't update FCT-12", "I can't record that action item", "I can't share a screen from here"; none of these with the new prompts
+- O3: `claude -p --system-prompt-file <new prompt>` → what is blocked, last updated, who works on what and a board summary give the same facts as before; "review the code of FCT-12" and "what should we do about the login timeout?" are still answered as questions (sent without lookup tools)
+
 ## Review triage
 
 - agy-plan r1: 6 findings
