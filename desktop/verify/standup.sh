@@ -7,6 +7,7 @@
 # VERIFY_SCENARIO=demo runs the share, notes and card scenario; VERIFY_STANDUP_CREATE_CARD=1 approves its card only when
 # VERIFY_STANDUP_DISPOSABLE_PROJECT equals VERIFY_PROJECT_ID (docs/multi-participant-test.md, "Demo scenario").
 # VERIFY_STANDUP_CARD_REPO names the repository in the demo card line; needed when the project has several.
+# VERIFY_SCENARIO=overlap has two guests speak at once, then one interrupt the bot (docs, "Overlap scenario").
 set -euo pipefail
 umask 077
 # shellcheck source=desktop/verify/lib.sh disable=SC1091
@@ -28,7 +29,7 @@ n=${1:-6} mode=${VERIFY_LISTEN:-platform}
 [[ $# -le 1 && $n =~ ^([5-9]|10)$ ]] || die 'usage: standup.sh [N], N is 5 to 10'
 [[ $mode == platform || $mode == audio ]] || die 'invalid VERIFY_LISTEN'
 scenario=${VERIFY_SCENARIO:-standup}
-[[ $scenario == standup || $scenario == demo ]] || die 'invalid VERIFY_SCENARIO'
+[[ $scenario == standup || $scenario == demo || $scenario == overlap ]] || die 'invalid VERIFY_SCENARIO'
 export VERIFY_SCENARIO=$scenario
 # it goes into a tab-separated manifest line
 [[ ${VERIFY_STANDUP_CARD_REPO:-} =~ ^[A-Za-z0-9._\ -]{0,100}$ ]] || die 'invalid VERIFY_STANDUP_CARD_REPO'
@@ -379,10 +380,33 @@ ambiguous_pause() {
   return 0
 }
 
+# the current turn's observer of guest $1 printed line $2
+wait_log() {
+  local deadline=$((SECONDS + ${VERIFY_JOIN_WAIT:-240}))
+  while ! grep -Fxq "$2" "$work/$1/observer.log"; do
+    if unsafe_since "$cursor" "$expected_kind" || reader_early || ! kill -0 "${guests[$1]}" 2>/dev/null || (( SECONDS >= deadline )); then return 1; fi
+    sleep 0.1
+  done
+}
+
+# #57 overlap: play a pair turn's second line, at once or 1s after the first answer; 1 = it was not played
+ask_second() {
+  if [[ $after == answer ]]; then
+    local limit=$((SECONDS + ${VERIFY_TURN_WAIT:-95}))
+    until tail -n "+$((cursor + 1))" "$ev" | jq -es 'any(.[]; .type == "answer")' >/dev/null 2>&1; do
+      if unsafe_since "$cursor" "$expected_kind" || reader_early || (( SECONDS >= limit )); then return 1; fi
+      sleep 0.1
+    done
+    sleep 1
+  fi
+  cp -- "$wavs/$wav2.wav" "$work/$id2/$turn.wav" || return 1
+  touch "$work/$id2/ask-$turn"
+}
+
 if (( ${#joined[@]} >= 5 )); then
   node "$verify/standup.js" turns "$n" "$mode" "${joined[@]}" >"$work/turns"
   scored=true scanned=0
-  while IFS=$'\t' read -r turn id wav; do
+  while IFS=$'\t' read -r turn id wav id2 wav2 after; do
     [[ $scored == true || $turn == leave ]] || continue
     unsafe_since "$scanned" && break
     reader_early && break
@@ -397,13 +421,15 @@ if (( ${#joined[@]} >= 5 )); then
     dir="$work/$id"
     cp -- "$wavs/$wav.wav" "$dir/$turn.wav"
     touch "$dir/ask-$turn"
-    deadline=$((SECONDS + ${VERIFY_JOIN_WAIT:-240}))
-    while ! grep -Fxq "asked $turn" "$dir/observer.log"; do
-      if unsafe_since "$cursor" "$expected_kind" || reader_early || ! kill -0 "${guests[$id]}" 2>/dev/null || (( SECONDS >= deadline )); then break; fi
-      sleep 0.1
-    done
+    second_at='' second=false played=true
+    if [[ -n $id2 ]] && ask_second; then
+      second=true
+      if wait_log "$id2" "asking $turn"; then second_at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ); fi
+    fi
+    wait_log "$id" "asked $turn" || played=false
+    if [[ $second == true ]] && ! wait_log "$id2" "asked $turn"; then played=false; fi
     asked_at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
-    if grep -Fxq "asked $turn" "$dir/observer.log"; then
+    if [[ $played == true ]]; then
       while :; do
         if [[ $scenario == demo ]]; then
           decision=$(node "$verify/standup.js" decide "$turn" "$ev" "$cursor" "$run" "$mode") || decision='wait'
@@ -426,7 +452,8 @@ if (( ${#joined[@]} >= 5 )); then
     ended_at=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
     scanned=$(wc -l <"$ev")
     jq -nc --arg id "$turn" --argjson cursor "$cursor" --arg asked_at "$asked_at" --argjson end_cursor "$scanned" \
-      --arg ended_at "$ended_at" '{rec:"turn",$id,$cursor,$asked_at,$end_cursor,$ended_at}' >>"$run"
+      --arg ended_at "$ended_at" --arg second_at "$second_at" '{rec:"turn",$id,$cursor,$asked_at,$end_cursor,$ended_at}
+        + (if $second_at == "" then {} else {$second_at} end)' >>"$run"
     case "$result" in
       done*|'failed no question') ;;
       'failed unexpected'|'failed playback'|'failed event reader exited'|'failed decision') break ;;

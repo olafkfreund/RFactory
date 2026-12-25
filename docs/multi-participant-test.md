@@ -157,7 +157,31 @@ xvfb-run -a desktop/verify/standup.sh 6           # the call
 
 The report has no question or answer text. The kept events do: they hold board text of the test project, so keep the directory local and delete it after the results are posted.
 
-**Limits.** The guests have two voices at different speeds, not ten voices. The script does not test people talking over each other, an interruption, or both listening modes in one call. Those stay open on the issue.
+**Limits.** The guests have two voices at different speeds, not ten voices. One call runs in one listening mode. People talking over each other and interruptions are the overlap scenario below.
+
+## Overlap scenario
+
+`VERIFY_SCENARIO=overlap` runs two people talking at once and an interruption on the same runner, with the same environment and guests.
+
+```sh
+VERIFY_SCENARIO=overlap xvfb-run -a desktop/verify/standup.sh 6
+```
+
+| Turn | Who (of the joined guests) | The second guest starts |
+|---|---|---|
+| `warmup` (captions only) | 1st | |
+| `overlap` | 1st and 2nd, one question each | at once |
+| `interrupt` | 3rd and 4th, one question each | 1 s after the first answer, while the bot speaks |
+| `after` | 5th: "is anything marked urgent?" | |
+| `leave` | 1st | |
+
+The product does not stop talking when someone interrupts: the new question waits its turn, and a newer question replaces a lookup that is still running. So the report prints `standup-<turn>-heard k/2` and `-answered k` for both pair turns, and judges them like this:
+
+- captions: `overlap` needs at least 1 heard, 1 answer and speech that finished; `interrupt` needs 2 heard, 2 answers and speech that finished. `interrupt` is `NOT CHECKED` if the bot was not speaking when the second question started: run it again.
+- audio: both are `NOT CHECKED`, because the bot drops what overlaps its own speech ([#173](https://github.com/olafkfreund/RFactory/issues/173)). `after` and `leave` are the checks.
+- both modes: a pair turn is `FAIL` if a lookup failed, or if it ended any other way than done (audio: except `no question`), for example with the bot still speaking.
+
+A pair turn with one answer ends at `VERIFY_TURN_WAIT`, so this takes longer than the turns suggest. If the first `interrupt` question gets no answer, the second is not asked and `interrupt` fails.
 
 ## Demo scenario
 
