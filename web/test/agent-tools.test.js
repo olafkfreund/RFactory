@@ -399,3 +399,15 @@ test('the agent review tool never asks for attempts, even with the switch on', a
   assert.equal(one.attempts, undefined);
   assert.deepEqual(asked, [undefined]);
 });
+
+test('approvals drop the report of a command run', async () => {
+  const report = { findings: 'quoted output' };
+  const items = [{ id: 'cmd', project_id: 'repo:1', grant_id: 'g1', report, output: 'raw' }, { id: 'plain', project_id: 'repo:1', report }];
+  const investigations = { list: () => ({ pending: items, running: items[0], active: items, history: items }) };
+  const { tools } = setup({ investigations });
+  const { investigations: seen } = await result(tools, 'approvals', { project: 'repo:1' });
+  for (const list of [seen.pending, seen.active, seen.history]) {
+    assert.deepEqual(list, [{ id: 'cmd', project_id: 'repo:1' }, { id: 'plain', project_id: 'repo:1', report }]);
+  }
+  assert.deepEqual(seen.running, { id: 'cmd', project_id: 'repo:1' });
+});

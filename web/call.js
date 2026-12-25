@@ -1123,7 +1123,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       }
       notes?.startCall(generation, { ...(c.meetingId ? { meetingId: c.meetingId } : {}), project: binding ? { id: binding.projectId, name: binding.name, repositories: binding.repositories } : null,
         writable: !!(actions && (!binding || binding.writable)) });
-      if (investigations) Promise.resolve(investigations.startCall(generation, { ...target, isLive: () => isLive(c) })).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
+      if (investigations) Promise.resolve(investigations.startCall(generation, { ...target, isLive: () => isLive(c),
+        ...(binding ? { grantCtx: { sessionId: c.sessionId, linkHash: c.linkHash, projectId: c.projectId, isLive: () => isLive(c) } } : {}) })).catch((error) => logFor(c, `investigations start failed: ${error.message}`));
       if (shares) Promise.resolve(shares.startCall(generation, { desktop: shareDesktop, ...target })).catch((error) => logFor(c, `shares start failed: ${error.message}`));
       if (binding) emit({ type: 'project', id: binding.projectId, name: binding.name, repositories: binding.repositories });
       emit({ type: 'voice', voice: c.voice });

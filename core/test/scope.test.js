@@ -441,6 +441,22 @@ test('investigations_enabled needs both switches and writes; the env alone canno
   } finally { f.cleanup(); }
 });
 
+test('elevated_commands_enabled is a boolean that needs investigations', () => {
+  const f = fixture();
+  try {
+    f.scope.elevated_commands_enabled = 'yes';
+    assert.throws(() => f.load(), /elevated-commands-enabled/);
+    f.scope.elevated_commands_enabled = false;
+    assert.deepEqual(f.load(), f.scope);
+    f.scope.elevated_commands_enabled = true;
+    assert.throws(() => f.load(), /elevated-commands-need-investigations/);
+    f.scope.investigations_enabled = true;
+    f.scope.writes_enabled = true;
+    f.scope.source.write_key_file = f.keyFile;
+    assert.deepEqual(f.load([], { RFACTORY_WRITES: 'on', RFACTORY_INVESTIGATIONS: 'on' }), f.scope);
+  } finally { f.cleanup(); }
+});
+
 test('elevated_builds_enabled needs both switches and writes; the env alone cannot turn elevated-builds on', () => {
   const f = fixture();
   try {
