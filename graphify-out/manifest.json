@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "core/test/claude-cli.test.js": {
-    "mtime": 1798221358.87616,
-    "seen": 1798221544.372469,
-    "ast_hash": "84ad1700aaf495ffa3229dc4cc7ad7e1",
+    "mtime": 1798221735.3197954,
+    "seen": 1798221822.5031416,
+    "ast_hash": "a40f0ddb6254fca09560e9753561646c",
     "semantic_hash": ""
   },
   "core/test/cli.test.js": {
@@ -1038,9 +1038,9 @@
     "semantic_hash": ""
   },
   "core/src/brains/claude-qa-system-prompt.txt": {
-    "mtime": 1798221360.1460595,
-    "seen": 1798221544.373428,
-    "ast_hash": "a8cf1dc0cd60b60f610a2d9b92615a19",
+    "mtime": 1798221735.3195877,
+    "seen": 1798221822.5040555,
+    "ast_hash": "94cfd7a9451a456fb38756bd545a8e21",
     "semantic_hash": ""
   },
   "core/src/brains/claude-system-prompt.txt": {
@@ -1614,9 +1614,9 @@
     "semantic_hash": ""
   },
   "core/src/brains/claude-lookup-system-prompt.txt": {
-    "mtime": 1798221360.1459043,
-    "seen": 1798221544.373423,
-    "ast_hash": "ab7c53c805d009c95a3dee0d354a3e71",
+    "mtime": 1798221735.3194244,
+    "seen": 1798221822.5040505,
+    "ast_hash": "0fdd71fffa2a9c35d34e50cc1352271b",
     "semantic_hash": ""
   },
   "intent/2026-11-26-51-in-call-agents.md": {
@@ -4944,9 +4944,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-25-237-honest-fallback.md": {
-    "mtime": 1798221536.3519576,
-    "seen": 1798221544.3740354,
-    "ast_hash": "f8a07e4a3cd3a930d3035dbb5e92e7c3",
+    "mtime": 1798221808.4147692,
+    "seen": 1798221822.5046492,
+    "ast_hash": "43aadc0f8b437dc2ee46a85c9ece3eb2",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {

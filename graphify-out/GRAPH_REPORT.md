@@ -1,7 +1,7 @@
 # Graph Report - 237-w15  (2026-12-25)
 
 ## Corpus Check
-- 666 files · ~1,154,237 words
+- 666 files · ~1,154,430 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4f45ee12`
+- Built from commit: `dc485f32`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -539,16 +539,16 @@
 10. `run()` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
+- `Share` --references--> `stopShare()`  [INFERRED]
+  spec/2026-11-17-3-agent-workspace.md → core/src/desktop/session.js
+- `Verification` --references--> `stopShare()`  [INFERRED]
+  spec/2026-11-17-3-agent-workspace.md → core/src/desktop/session.js
 - `Prerequisites (named revisions)` --references--> `createActionManager()`  [INFERRED]
   plan/2026-11-17-3-agent-workspace.md → web/actions.js
 - `Design` --references--> `checkElevation()`  [INFERRED]
   spec/2026-12-12-22-dispatch-elevation.md → web/actions.js
 - `Evidence` --references--> `submitSource()`  [INFERRED]
   plan/2026-12-25-208-standalone-writes.md → web/actions.js
-- `Steps` --references--> `createHearing()`  [INFERRED]
-  plan/2026-12-24-192-partial-caption.md → core/src/call/hearing.js
-- `3. Tests` --references--> `createHearing()`  [INFERRED]
-  spec/2026-11-26-62-bot-name-factory.md → core/src/call/hearing.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2488,7 +2488,7 @@ Nodes (11): Alternatives rejected, Brain call, CLI, Design, Documentation, Page,
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `browser.js`, `rfb.js`?**
-  _High betweenness centrality (0.067) - this node is a cross-community bridge._
+  _High betweenness centrality (0.089) - this node is a cross-community bridge._
 - **Are the 18 inferred relationships involving `makeRedactor()` (e.g. with `redact.js` and `containsNormalisedSecret()`) actually correct?**
   _`makeRedactor()` has 18 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
@@ -2496,8 +2496,8 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `logSafeWindow`, `redact.js`, `compareAfter`, `redact.test.js`, `ref_node_path`, `Plan: Refuse a spoken request that carries a wrapped credential`, `createApp`, `core/test/notes.test.js`, `mapCard`, `cfactory-write.test.js`, `ref_node_child_process`, `setup`, `lookups.test.js`, `rfactory-notes.test.js`, `server.js`, `e2e-inventory.js`, `spike hello-call.test.js`, `cli.test.js`, `e2e-remove.js`, `core/test/actions.test.js`, `bot run()`, `rfactory.test.js`, `gateway.test.js`, `cfactory.test.js`, `source-write.test.js`, `Plan: the web page gives a standup for a GitHub repo, with no Factory (slice "web-github" of #2)`, `cfactory.js`, `resolveListen`, `loadScope`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+  _High betweenness centrality (0.046) - this node is a cross-community bridge._
 - **Should `app.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0855614973262032 - nodes in this community are weakly interconnected._
 - **Why does `RFB` connect `RFB` to `Display`, `rfb.js`, `RSAAESAuthenticationState`, `Debug`, `Websock`, `browser.js`?**
-  _High betweenness centrality (0.028) - this node is a cross-community bridge._
+  _High betweenness centrality (0.043) - this node is a cross-community bridge._
