@@ -120,9 +120,23 @@ Set `summary_brain_enabled: false` and `RFACTORY_SUMMARY_BRAIN=off`, or revert t
 
 ## Deviations
 
-None yet.
+- The existing highlight tests needed two updates: `highlightFixture` in `web/test/server.test.js` gained `kind: 'ollama'` (the destination text now prints the kind), and the capped-input test in `core/test/brain.test.js` now expects the item with a secret id to be dropped instead of sent as `[redacted]`.
+- Step 2 said `createClient` passes `organization: null, project: null`. Only `highlightSnapshot` passes them now: in `createClient` they also changed `standup`/`ask`, which must work as before (step 3 traps).
+- The other-provider reviews were not done by Codex, which is out of quota until 2026-12-27: Claude reviewed the plan, agy the diff.
 
 ## Evidence
+
+Run in the worktree, uncommitted tree on `feat/155-remote-brains`.
+
+- Red before the change: `cd core && node --test test/scope.test.js` → 66 pass, 1 fail (step 1); `node --test test/brain.test.js` → 14 pass, 4 fail (step 2); `node --test test/cli.test.js` → 15 pass, 1 fail (step 3); `cd web && node --test test/server.test.js` → 121 pass, 2 fail (step 4).
+- `cd core && node --test` → 792 tests, 791 pass, 0 fail, 1 skipped.
+- `cd web && node --test` → 992 tests, 990 pass, 0 fail, 2 skipped.
+- `graphify update .` → graph updated.
+- `bash -n live.sh` → ok. The live script was not run; it is the post-merge step.
+- Diff review fix: new test "standup/ask keep the environment's organisation and project headers"; `cd core && node --test test/brain.test.js` → 18 pass, 1 fail before the fix, 19 pass after.
+- Final, after the fix: `cd core && node --test` → 793 tests, 792 pass, 0 fail, 1 skipped; `cd web && node --test` → 992 tests, 990 pass, 0 fail, 2 skipped; `graphify update .` → graph updated.
+- agy F2 red: `cd core && node --test test/cli.test.js` → 1 fail (the key was sent for a base_url with a query); green after the fix.
+- O5: `live.sh <this worktree>` → ALL PASS (before the F2 fix; run again after the merge).
 
 ## Review triage
 
@@ -131,3 +145,8 @@ None yet.
 - claude-plan 3 (medium, nothing tests that `main()` passes the key): accepted; step 4 adds a test through `main()`. The live script stays without an identity header.
 - claude-plan 4 (low, re-approving an enabled remote scope fails): accepted; step 3 leaves the loaded key out of the comparison list.
 - claude-plan 5 (low, live script keeps `OPENAI_*` overrides): accepted; the script unsets them.
+- claude-diff round 1: 1 finding (1 low), 1 accepted.
+- claude-diff 1 (low, `organization`/`project` nulls in the shared `createClient` drop `standup`/`ask` headers): accepted; the nulls moved to `highlightSnapshot`, with a test.
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the spec was overwritten with the plan and the approvals were missing => fixed (the manager's commit script; history rebuilt before the push, no code involved)
+- agy-diff r1 F2 approve-destination sent the key before a base_url with a query, fragment or login was refused => fixed (remoteBrainShape in core/src/scope.js, test in core/test/cli.test.js)

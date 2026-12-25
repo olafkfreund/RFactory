@@ -117,6 +117,55 @@ test('summary brain: switch mismatch, unsupported pair, key, URL credentials and
   assert.deepEqual(f.load([], on), f.scope);
 });
 
+test('summary brain: remote kind needs a private key file', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const on = { RFACTORY_SUMMARY_BRAIN: 'on' };
+  const dir = path.dirname(f.keyFile);
+  const put = (file, value, mode = 0o600) => { fs.writeFileSync(file, value); fs.chmodSync(file, mode); return file; };
+  const brainKey = 'remote-key-0123456789';
+  const sourceKey = 'source-token-0123456789';
+  const keyFile = put(path.join(dir, 'brain-key'), `${brainKey}\n`);
+  const source = { kind: 'gitlab', project: 'demo/repo', token_file: put(path.join(dir, 'token'), sourceKey) };
+  const base = { kind: 'openai-compat', base_url: 'https://llm.example/v1', model: 'demo-model', destination: 'other-machine', key_file: keyFile };
+  f.scope.source = source;
+  f.scope.summary_brain_enabled = true;
+  const load = (override = {}, secrets = [], extras = {}) => {
+    f.scope.brain = { ...base, ...override };
+    if (!Object.hasOwn(override, 'approved_hash')) f.scope.brain.approved_hash = destinationHash(f.scope.brain);
+    return f.load(secrets, on, extras);
+  };
+  const secrets = [], extras = {};
+  assert.deepEqual(load({}, secrets, extras), f.scope);
+  assert.equal(extras.summaryKey, brainKey);
+  assert.ok(secrets.includes(brainKey));
+  const refused = (override, error, note) => assert.throws(() => load(override), { message: error }, note ?? JSON.stringify(override));
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(keyFile, link);
+  refused({ key_file: link }, 'summary-key-file');
+  refused({ key_file: path.join(dir, 'missing') }, 'summary-key-file');
+  refused({ key_file: put(path.join(dir, 'open'), brainKey, 0o644) }, 'summary-key-file-mode');
+  refused({ key_file: dir }, 'summary-key-file-mode');
+  refused({ key_file: put(path.join(dir, 'short'), 'short') }, 'invalid-summary-key');
+  refused({ key_file: put(path.join(dir, 'spaced'), 'two words here') }, 'invalid-summary-key');
+  refused({ key_file: put(path.join(dir, 'long'), 'k'.repeat(513)) }, 'invalid-summary-key');
+  refused({ key_file: 'brain-key' }, 'invalid-summary-brain');
+  refused({ key_file: undefined }, 'invalid-summary-brain');
+  refused({ base_url: 'http://127.0.0.1:1/v1' }, 'invalid-summary-brain');
+  refused({ api_key_env: 'KEY' }, 'invalid-summary-brain');
+  refused({ kind: 'openai' }, 'invalid-summary-brain');
+  refused({ key_file: put(path.join(dir, 'reused'), sourceKey) }, 'invalid-summary-brain');
+  refused({ base_url: `https://llm.example/${sourceKey}` }, 'invalid-summary-brain');
+  refused({ model: sourceKey }, 'invalid-summary-brain');
+  refused({ model: brainKey }, 'invalid-summary-brain');
+  refused({ approved_hash: 'a'.repeat(64) }, 'invalid-summary-brain');
+  refused({ kind: 'ollama' }, 'invalid-summary-brain', 'ollama with key_file');
+  f.scope.summary_brain_enabled = false;
+  f.scope.brain = { ...base, key_file: path.join(dir, 'missing') };
+  const off = {};
+  assert.deepEqual(f.load([], {}, off), f.scope);
+  assert.equal(off.summaryKey, undefined);
+});
+
 test('provider choices are project-specific, destination approved and backed by a private key file', (t) => {
   const f = fixture(); t.after(f.cleanup);
   const keyFile = path.join(path.dirname(f.keyFile), 'broker-openai');
