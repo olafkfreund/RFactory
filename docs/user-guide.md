@@ -126,6 +126,12 @@ When the deployment enables `RFACTORY_CLI_APPROVALS=1`, signed-in users can list
    - `rfactory reject <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>` (`approver` role)
    - `rfactory stop <share|investigation> <id> --project <id-or-slug>` (`member` role; `stop action` is refused)
 
+An `approver` can also propose an investigation into the running call:
+
+- `rfactory investigate --project <id-or-slug> [--repo <name>] "<request>"`
+
+It only proposes: the proposal is pending until an approver approves it, on the page or with `rfactory approve investigation`. It needs a running call for that project (otherwise exit 4). `--repo` is needed when the project has more than one repository. The page and `rfactory investigations` show it as proposed from the CLI.
+
 `approve` and `reject` require the exact `--hash` from the reviewed proposal; the CLI never fetches a newer hash for you. `stop` returns the server's result even when termination is not confirmed yet (`Stop not confirmed yet.`).
 
 If a command is refused, check the exit code and message:

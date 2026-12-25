@@ -175,9 +175,12 @@ function createClient(target, session) {
       }
       if (decision && status >= 400) {
         const result = await response.json().catch(() => null);
-        const detail = typeof result?.text === 'string' ? sanitize(result.text).replaceAll(session.access_token, '[redacted]') : '';
+        const detail = typeof result?.text === 'string' ? sanitize(result.text).replaceAll(session.access_token, '[redacted]')
+          : refusalReasons.has(result?.error) ? '(' + result.error + ')' : '';
         const refused = [400, 404, 409].includes(status);
-        throw failure(refused ? 4 : 1, 'Decision failed (HTTP ' + status + ').' + (detail ? ' ' + detail : ''));
+        // #26: a refused investigation proposal decided nothing
+        const what = path === 'api/investigations' ? 'Request' : 'Decision';
+        throw failure(refused ? 4 : 1, what + ' failed (HTTP ' + status + ').' + (detail ? ' ' + detail : ''));
       }
       if ([400, 404, 409].includes(status)) {
         const error = (await response.json().catch(() => null))?.error;
@@ -255,7 +258,7 @@ function createClient(target, session) {
     return id;
   }
 
-  return async function run(command, { project: name, listen, arg, proposalId, hash, follow: following }, emit) {
+  return async function run(command, { project: name, listen, arg, repo, proposalId, hash, follow: following }, emit) {
     const config = await request('api/config');
     if (config.projects === false) throw failure(4, 'This server has no project scope.');
     if (config.projects !== true) throw failure(1, 'Invalid server project configuration.');
@@ -314,6 +317,16 @@ function createClient(target, session) {
         const { sets } = await request('api/notes', { query });
         if (!Array.isArray(sets)) throw failure(1, 'Invalid server response.');
         return { sets: list(noteSet)(sets) };
+      }
+      case 'investigate': {
+        const call = await request('api/call/status', { query });
+        if (call?.running !== true || !Number.isSafeInteger(call.generation) || call.generation < 1) {
+          throw failure(4, 'There is no running call for this project.');
+        }
+        const { investigation } = await request('api/investigations', { method: 'POST', query, decision: true, expected: 202,
+          body: { generation: call.generation, request: arg, repository: repo } }); // an unset repo is not sent
+        if (typeof investigation?.id !== 'string') throw failure(1, 'Invalid server response.');
+        return { investigation: { id: investigation.id, state: investigation.state } };
       }
       case 'join':
         if ((await request('api/call', { method: 'POST', expected: 202, body: { link: arg, listen, project_id: id } })).ok !== true) {
