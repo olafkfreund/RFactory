@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { hasAllowedFields, validate, previewableText, hashPayload, canonical } = require('@rfactory/core/src/actions/allowlist.js');
-const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_CONFLICT, DESCRIPTION_UNCONFIRMED, COMMENT_UNCONFIRMED } = require('@rfactory/core/src/actions/effects.js');
 const { parseIssueRef } = require('@rfactory/core/src/sources/cfactory.js');
 const { agreedCardDescription, closeEvidence } = require('@rfactory/core/src/notes.js');
 const { validateSourceOp } = require('@rfactory/core/src/sinks/source-write.js');
@@ -90,7 +90,8 @@ function stopResult({ args, stop }, result) {
 
 async function recoverActions(record, onRecovered) {
   for (const entry of record.unfinished()) {
-    const item = { ...entry, state: 'uncertain', detail: entry.args?.description ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.' };
+    const item = { ...entry, state: 'uncertain', detail: entry.action === 'comment_card' ? COMMENT_UNCONFIRMED
+      : entry.args?.description ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.' };
     await record.append(item);
     onRecovered?.(item);
   }
@@ -380,7 +381,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
 
   async function submit(proposal, speaker, {
     generation: callGeneration, snapshotKeys, evidence = false, confirm, quiet = false, defaultRepositoryOnly = true, view, agentLive, origin,
-    stageStop = false,
+    stageStop = false, comment = false,
   } = {}) {
     if (!enabled || !scope.writes_enabled) return reply(403, 'Changes are turned off here.');
     if (generation === undefined) return reply(409, 'There is no call right now.');
@@ -390,7 +391,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     let repositories = target?.binding?.repositories;
     if (defaultRepositoryOnly) repositories = repositories?.filter((repo) => repo.id === scope.source.repository_id);
     const checked = validate(proposal, { scope, snapshotKeys, redactor, repositories,
-      stageStop: stageStop === true && scope.stage_stop_enabled === true,
+      stageStop: stageStop === true && scope.stage_stop_enabled === true, comment,
       projectId: target?.binding?.projectId ?? target?.projectId }); // the call's project, never the proposal's
     if (!checked.ok) return reply(400, checked.reason);
     const { action, args } = checked.payload;
@@ -443,6 +444,12 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       before = found.card;
       if (repositories && !repositories.some((repo) => repo.id === found.repositoryId)) return reply(400, "I can't do that.");
       repositoryId = found.repositoryId;
+      if (action === 'comment_card') {
+        if (!before.issue_ref) return reply(409, `${card_key} has no linked issue, so there is nowhere to comment.`);
+        const issue = parseIssueRef(before.issue_ref);
+        if (!issue || !previewableText(before.issue_ref, redactor) ||
+            (repositories && issue.project !== repositories.find(repo => repo.id === repositoryId)?.path)) return reply(400, "I can't do that.");
+      }
       if (action === 'delete_card' && cardBusy(before)) return reply(409, busy(card_key));
       if (action === 'stop_stage') {
         stop = stopIdentity(found, args, scope.source.repository_id);
@@ -492,6 +499,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       ...(creationTarget ? { issue_creation_target: Object.freeze({ ...creationTarget }),
         repository_id: repositoryId ?? scope.source.repository_id } : {}),
       ...(before && args.description ? { prior_description: before.description, issue_ref: before.issue_ref } : {}),
+      ...(action === 'comment_card' ? { issue_ref: before.issue_ref, repository_id: repositoryId ?? scope.source.repository_id } : {}),
       ...(repositories ? { project_id: target.binding.projectId, repository_id: repositoryId,
         repository_path: repositoryPath } : {}),
       ...(origin && { origin }), proposed_by: safe(String(speaker || 'Unknown')), proposed_at,
@@ -773,6 +781,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               (entry.payload.args.description && (found.card.card_key !== entry.payload.card_key ||
                 found.card.description !== entry.payload.prior_description || found.card.issue_ref !== entry.payload.issue_ref)) ||
               (entry.binding && found.repositoryId !== entry.payload.repository_id) ||
+              (entry.payload.action === 'comment_card' && found.card.issue_ref !== entry.payload.issue_ref) ||
               (entry.payload.args.description && found.card.issue_ref && entry.binding &&
                 parseIssueRef(found.card.issue_ref)?.project !== repository.path) ||
               (entry.payload.evidence && (!live(entry) || (linked && found.card.issue_ref !== linked.ref) ||
@@ -787,7 +796,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         if (proposal.action === 'create_card' && !entry.binding) delete proposal.args.repository_id;
         const checked = validate(proposal, { scope, snapshotKeys, redactor,
           repositories: entry.binding ? [repository] : undefined, stageStop: stopping && scope.stage_stop_enabled === true,
-          projectId: entry.binding?.projectId ?? entry.project_id });
+          comment: entry.payload.action === 'comment_card', projectId: entry.binding?.projectId ?? entry.project_id });
         if (!checked.ok || canonical(checked.payload.args) !== canonical(entry.payload.args) ||
             (!stopping && canonical(deriveEffects(entry.payload.action, entry.payload.args, before, entry.payload.issue_creation_target)) !== canonical(entry.payload.effects))) state = entry.payload.args.description || entry.payload.args.agent ? 'expired' : 'refused';
       }
@@ -798,6 +807,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       let result;
       const approvedNote = entry.payload.origin === 'approved_note';
       const describing = !!entry.payload.args.description;
+      const commenting = entry.payload.action === 'comment_card';
       if (!state) {
         const checkBinding = entry.authorized && (async () => {
           const { project_id, repository_id, repository_path } = entry.payload;
@@ -808,8 +818,8 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
         const sendCheck = entry.authorized
           ? () => ({ ok: entry.authorized(email) && visible(entry.payload, email) })
           : checkBeforeSend;
-        // Discovery can outlast the proposal, so descriptions and stops re-check their lifetime at the send.
-        const dispatchCheck = describing || stopping
+        // Discovery can outlast the proposal, so descriptions, comments and stops re-check their lifetime at the send.
+        const dispatchCheck = describing || stopping || commenting
           ? () => withinLifetime(entry) ? sendCheck ? sendCheck() : { ok: true } : { ok: false, reason: 'proposal-expired' }
           : sendCheck;
         const targetApproval = entry.payload.issue_creation_target;
@@ -821,6 +831,9 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           if (stopping) {
             const { run_id, revision, repository_id } = entry.payload.stop;
             result = await writer.apply('stop_stage', { ...entry.payload.args, run_id, revision, repository_id }, undefined, dispatchCheck);
+          } else if (commenting) {
+            const { repository_id, issue_ref, args: { card_key, body } } = entry.payload;
+            result = await writer.apply('comment_card', { repository_id, card_key, issue_ref, body }, before, dispatchCheck, checkBinding);
           } else result = await writer.apply(entry.payload.action, entry.payload.args, before, dispatchCheck, checkBinding, creation);
         }
         catch { result = { outcome: 'uncertain', detail: 'The result could not be confirmed.', started: null }; }
@@ -833,10 +846,10 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
           if (state === 'stop accepted' && generation === entry.generation) confirmStop(entry, item);
           return reply(status, item.detail, item);
         }
-        if (describing && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
+        if ((describing || commenting) && result?.outcome === 'refused' && ['destination-changed', 'proposal-expired'].includes(result.reason)) {
           entry.budget.used -= reserved;
           const detail = result.reason === 'destination-changed' ? DESTINATION_CHANGED
-            : approvedNote ? 'This action has expired.' : DESCRIPTION_CONFLICT;
+            : approvedNote || commenting ? 'This action has expired.' : DESCRIPTION_CONFLICT;
           const item = await finish(entry, 'expired', { approved_by: base.approved_by, detail });
           if (!entry.authorized) emit('action-result', { generation: entry.generation, text: item.detail }, entry.generation);
           return reply(409, item.detail, item);
@@ -871,7 +884,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       const stageStopping = scope.stage_stop_enabled === true && result?.reason === 'stage_stopping' &&
         ['plan_card', 'code_card', 'test_card', 'run_card'].includes(entry.payload.action);
       const detail = stageStopping ? STOP_IN_PROGRESS : conflict && !approvedNote ? DESCRIPTION_CONFLICT : describing && state === 'uncertain'
-        ? DESCRIPTION_UNCONFIRMED : safe(result?.detail || '');
+        ? DESCRIPTION_UNCONFIRMED : commenting && state === 'uncertain' ? COMMENT_UNCONFIRMED : safe(result?.detail || '');
       if (!['done (started)', 'uncertain'].includes(state)) entry.budget.used -= reserved;
       const item = await finish(entry, state, { approved_by: base.approved_by, detail, card: safe(result?.card || null) });
       const target = entry.payload.card_key || (entry.quiet ? 'the new card' : `'${entry.payload.args.title}'`);
@@ -885,6 +898,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
               : state === 'done' ? `${target} ${entry.payload.action === 'delete_card' ? 'was deleted' : 'changed'}.` : `${target} failed.${entry.quiet ? '' : ` ${item.detail}`}`;
       if (stageStopping || result?.agentUnused || (entry.payload.args.description && (conflict || state === 'uncertain' || state === 'failed')))
         sentence = detail;
+      else if (commenting && ['done', 'uncertain'].includes(state)) sentence = state === 'done' ? `Comment added to ${target}.` : detail;
       else if (entry.payload.args.description && result?.card?.github_sync_error)
         sentence = state === 'done' ? detail : `${sentence} ${detail}`;
       if (entry.quiet && !entry.payload.card_key) sentence = sentence[0].toUpperCase() + sentence.slice(1);
@@ -908,6 +922,14 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     try { await finish(entry, 'rejected', { rejected_by: String(email).trim().toLowerCase(), decision: 'reject', source }); }
     catch { return reply(500, 'The rejection could not be recorded.'); }
     return reply(200, 'Action rejected.');
+  }
+
+  // #217: the call replaces its own pending comment when the caption grows or is rewritten
+  async function withdraw(id) {
+    const entry = pending.get(id);
+    if (entry?.payload.action !== 'comment_card' || entry.state !== 'pending') return false;
+    await expire(entry);
+    return true;
   }
 
   const visible = (item, email) => actionVisible(item, email, mayViewJira);
@@ -953,7 +975,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
   }
 
   return { ...(sourceWriter ? { submitSource } : {}), request, submit, submitAgent, submitAgreedCard, agreedRepository, agreedCardArgs, agreedCardDetailsEnabled, projectOf: id => pending.get(id)?.payload.project_id, submitJira, visible,
-    isJira: id => !!pending.get(id)?.payload.operation, isAgreedCard: id => !!pending.get(id)?.authorized, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    isJira: id => !!pending.get(id)?.payload.operation, isAgreedCard: id => !!pending.get(id)?.authorized, jiraProjectKey: id => jiraProject(id)?.destination.project, approve, reject, withdraw, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover };
 }
 

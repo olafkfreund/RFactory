@@ -2450,3 +2450,21 @@ test('source writes: a member sees no form and a page without writes reads nothi
   assert.deepEqual(off.requests, [['POST', '/api/standup']]);
   assert.equal(off.panelTimers.length, 0);
 });
+
+test('a pending comment shows its whole body as text, with its issue and retention', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const body = 'The build is red.\n<script>x</script> please look.';
+  const action = { id: 'c', state: 'pending', action: 'comment_card', hash: 'h', card_key: 'FCT-9', issue_ref: 'team/project#9',
+    args: { card_key: 'FCT-9', body }, effects: { text: 'Add a comment.' }, expires_at: new Date(Date.now() + 600000).toISOString() };
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = async () => ({ ok: true, json: async () => ({ history: [], pending: [action], can_approve: true }) });
+  await loadActions(doc);
+  const nodes = byId['actions-pending'].all();
+  const at = nodes.findIndex(n => n.tag === 'pre' && n.textContent === body);
+  assert.ok(at >= 0 && at < nodes.findIndex(n => n.textContent === 'Approve' && n.tag === 'button'));
+  assert.equal(nodes.filter(n => n.tag === 'pre' && n.textContent.includes('please look')).length, 1);
+  for (const text of ['Comment', 'Posts to team/project#9.', 'RFactory retains the comment in the action record for 90 days.'])
+    assert.ok(nodes.some(n => n.textContent === text), text);
+});

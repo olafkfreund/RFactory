@@ -648,6 +648,30 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           });
           text = result.text;
         }
+      } else if (item.kind === 'comment') {
+        if (!actions) text = "Comments aren't available here.";
+        else {
+          const { slot, card_key, body } = item.target;
+          const callGeneration = callCount;
+          const snap = await c.view.snapshot();
+          if (call !== c || c.generation !== generation || c.stopping) return;
+          // #217: one pending comment per spoken request. Requests run one at a time, so the earlier submit has returned.
+          const earlier = c.comments?.get(slot);
+          if (earlier && !await actions.withdraw(earlier)) text = 'The earlier comment was already handled, so I did not queue another.';
+          else {
+            c.comments?.delete(slot);
+            result = await actions.submit({ action: 'comment_card', args: { card_key, body } }, item.speaker, {
+              generation: callGeneration, snapshotKeys: new Set(snap.items.map(item => item.id)),
+              defaultRepositoryOnly: false, comment: true,
+            });
+            if (result.action) {
+              // a later caption with a credential was refused, and that was said, while this submit ran: withdraw it silently
+              if (c.latestComments?.get(slot)?.refused && await actions.withdraw(result.action.id)) return;
+              (c.comments ??= new Map()).set(slot, result.action.id);
+            }
+            text = result.text;
+          }
+        }
       } else {
         result = item.desktop ? await desktop.request(item.text, c.child.desktop_id, await snapshot(c), c.projectCall) // this call, so a later call cannot take the proposal
           : await actions.request(item.text, item.speaker, { captionsMode: c.listen === 'platform' });
@@ -719,8 +743,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.workingShareSlot = question.target?.slot;
     const generation = c.generation;
     if (question.requester) typedResult(c, question, generation, 'working');
-    (question.kind === 'stop-clarify' ? queueSpeech(c, 'Please name one stage and one card, for example: stop the tests on FCT-12.', generation)
-      : question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : ['action', 'stop'].includes(question.kind) ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+    (question.kind === 'comment-clarify' ? queueSpeech(c, 'Please name the card, for example: comment on FCT-12: the build is red.', generation)
+      : question.kind === 'stop-clarify' ? queueSpeech(c, 'Please name one stage and one card, for example: stop the tests on FCT-12.', generation)
+      : question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : ['action', 'stop', 'comment'].includes(question.kind) ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
       if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
       else logFor(c, `answer failed: ${error.message}`);
     }).finally(() => {
@@ -829,6 +854,20 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       queueMicrotask(() => { if (c.batch === batch) c.batch = null; });
     }
     question.batch = c.batch;
+    // #217: a newer caption of the same comment takes the queued one's place, or drops it when refused
+    let queued = -1;
+    if (question.kind === 'comment') {
+      if (refused) question.refused = true;
+      (c.latestComments ??= new Map()).set(question.target.slot, question);
+      queued = c.queue.findIndex(entry => entry.kind === 'comment' && entry.target.slot === question.target.slot);
+      if (refused) {
+        if (queued >= 0) c.queue.splice(queued, 1);
+        const earlier = c.comments?.get(question.target.slot);
+        c.comments?.delete(question.target.slot);
+        // an already handled comment stays known, so a later caption does not queue a second one
+        if (earlier) void actions.withdraw(earlier).then(gone => { if (!gone) c.comments.set(question.target.slot, earlier); }).catch(() => {});
+      }
+    }
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });
     if (refused && question.kind !== 'leave') { // leave is still obeyed: its text is not used
       if (c.refusing) return; // one spoken refusal at a time, however many refused requests arrive
@@ -854,7 +893,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       const withNotes = !!notes?.count();
       const timer = clock.setTimeout(() => stopCall(c, 'asked'), withNotes ? 15000 : 5000);
       queueSpeech(c, withNotes ? `${notes.headline()} Leaving now.` : 'Leaving now.').finally(() => { clock.clearTimeout(timer); stopCall(c, 'asked'); });
-    } else if (question.batch.queued >= 4) log('dropped question: batch full');
+    } else if (queued >= 0) c.queue[queued] = question;
+    // #217: a comment that is pending or being submitted must not keep its cut body because a limit dropped the newer one
+    else if (question.kind === 'comment' && (c.comments?.has(question.target.slot) || c.workingShareSlot === question.target.slot)) { c.queue.push(question); drain(c); }
+    else if (question.batch.queued >= 4) log('dropped question: batch full');
     else if (!question.batch.queued && c.working && c.queue.length >= 2) log('dropped question: queue full');
     else {
       // a newer question replaces the lookup that is still running (it records 'aborted' and says nothing), unless both came in one batch

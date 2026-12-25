@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT } = require('../actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED } = require('../actions/effects.js');
 const { agentName } = require('../actions/allowlist.js');
 const { makeRedactor } = require('../redact.js');
 const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
@@ -21,6 +21,7 @@ const TOOLS = Object.freeze({
   test_card: 'cfactory_test_card',
   stop_stage: 'cfactory_stop_card_stage',
   delete_card: 'cfactory_delete_card',
+  comment_card: 'cfactory_add_card_comment',
 });
 const STAGES = new Set(['run_card', 'plan_card', 'code_card', 'test_card']);
 const STOP_OUTCOMES = new Map([['stopped', 'stopped'], ['stop_accepted', 'stop accepted'], ['refused', 'refused']]);
@@ -158,9 +159,10 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
       const toolArgs = stopWrite ? { repository_id: args.repository_id, card_key: args.card_key,
         stage: args.stage, run_id: args.run_id, expected_revision: args.revision } : args;
       const bindingCheck = stopWrite ? undefined : checkBinding;
+      const commentWrite = action === 'comment_card';
       const deadline = Date.now() + timeoutMs;
       const uncertain = stopWrite ? { outcome: 'uncertain', card: null }
-        : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : 'The result could not be confirmed.', card: null, started: null };
+        : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : commentWrite ? COMMENT_UNCONFIRMED : 'The result could not be confirmed.', card: null, started: null };
       let timer;
       let expired = false;
       let sent = false;
@@ -169,10 +171,10 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         reply = await Promise.race([
           getClient().then(async (c) => {
             if (expired) throw new Error('write-timeout');
-            if (stopWrite) {
+            if (stopWrite || commentWrite) {
               const { tools } = await c.listTools();
               if (!tools.some(tool => tool.name === TOOLS[action]))
-                return { outcome: 'failed', detail: 'CFactory cannot stop a stage here. Nothing was sent.', card: null };
+                return { outcome: 'failed', detail: `CFactory cannot ${stopWrite ? 'stop a stage' : 'add a comment'} here. Nothing was sent.`, card: null };
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             } else if (descriptionWrite) {
               const { tools } = await c.listTools();
@@ -235,6 +237,12 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         return result.deleted === true && result.card_key === args.card_key
           ? { outcome: 'done', detail: 'Card deleted.', card: null }
           : { outcome: 'uncertain', detail: 'The result could not be confirmed.', card: null };
+      }
+      if (commentWrite) {
+        if (typeof result.error === 'string')
+          return result.error === 'Internal error' ? uncertain : { outcome: 'failed', detail: safe(result.error), card: null, started: null };
+        return result.outcome === 'posted' && result.card_key === args.card_key && result.issue_ref === args.issue_ref && result.comment_id != null
+          ? { outcome: 'done', detail: 'Comment added.', card: null, started: null } : uncertain;
       }
       const started = startedFrom(result, args);
       const classify = () => {

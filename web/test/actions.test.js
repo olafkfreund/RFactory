@@ -2795,3 +2795,108 @@ test('recovery marks an executing source row uncertain', async () => {
   await f.manager.recover();
   assert.equal(f.manager.list().history[0].state, 'uncertain');
 });
+
+const commentBody = 'The build is red.\nPlease look.';
+const unsureText = 'The comment may have been posted. Check the issue before asking again.';
+const commentResult = { outcome: 'done', detail: 'Comment added.', card: null, started: null };
+async function commentFixture(options = {}, target) {
+  const f = setup({ result: commentResult, rebind: async () => binding, ...options });
+  Object.assign(f.card, { issue_ref: 'owner/first#5' });
+  await f.manager.recover();
+  await f.manager.startCall(1, target && target(f));
+  const submit = (extra = { comment: true }) => f.manager.submit({ action: 'comment_card', args: { card_key: 'FCT-9', body: commentBody } },
+    'Caller', { generation: 1, snapshotKeys: new Set(['FCT-9']), defaultRepositoryOnly: false, ...extra });
+  return { ...f, submit };
+}
+const inProject = f => ({ binding, view: projectView(f) });
+
+test('a comment waits for approval and is sent once with the issue it showed', async () => {
+  for (const target of [undefined, inProject]) {
+    const f = await commentFixture({}, target);
+    const { status, action } = await f.submit();
+    assert.equal(status, 202);
+    assert.equal(action.args.body, commentBody);
+    assert.equal(action.issue_ref, 'owner/first#5');
+    assert.equal(action.effects.text, "Add a comment to FCT-9, 'Card', on its linked issue owner/first#5.");
+    assert.deepEqual(f.calls, []);
+    const [a, b] = await Promise.all([approve(f, action), approve(f, action)]);
+    assert.deepEqual([a.status, a.text, b.status], [200, 'Comment added to FCT-9.', 409]);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls[0].slice(0, 2), ['comment_card', { repository_id: 1, card_key: 'FCT-9', issue_ref: 'owner/first#5', body: commentBody }]);
+  }
+});
+
+test('a comment is refused or expired without a send', async () => {
+  const rejected = await commentFixture();
+  const first = (await rejected.submit()).action;
+  assert.equal((await rejected.manager.reject(first.id, 'owner@example.com', first.hash)).status, 200);
+  const unlinked = await commentFixture();
+  delete unlinked.card.issue_ref;
+  assert.deepEqual(await unlinked.submit(), { status: 409, text: 'FCT-9 has no linked issue, so there is nowhere to comment.' });
+  const foreign = await commentFixture({}, inProject);
+  foreign.card.issue_ref = 'owner/second#5';
+  assert.equal((await foreign.submit()).status, 400);
+  const relinked = await commentFixture({}, inProject);
+  const second = (await relinked.submit()).action;
+  relinked.card.issue_ref = 'owner/first#6';
+  assert.equal((await approve(relinked, second)).status, 409);
+  assert.equal(relinked.entries.at(-1).state, 'expired');
+  // without project bindings the issue_ref is the only destination check
+  for (const issue_ref of ['nonsense', 'owner/abcdefgh12345678#5']) {
+    const bad = await commentFixture({ secrets: ['abcdefgh12345678'] });
+    bad.card.issue_ref = issue_ref;
+    assert.equal((await bad.submit()).status, 400, issue_ref);
+    assert.deepEqual([bad.calls, bad.manager.list().pending], [[], []]);
+  }
+  const unflagged = await commentFixture({ propose: async () => ({ action: 'comment_card', args: { card_key: 'FCT-9', body: commentBody } }) });
+  assert.equal((await unflagged.submit({})).status, 400);
+  assert.equal((await unflagged.manager.request('comment on FCT-9', 'Caller')).status, 400);
+  const agent = await commentFixture({}, f => ({ binding, grantCtx: { isLive: () => true } }));
+  assert.equal((await agent.manager.submitAgent('agent', binding.projectId, 1,
+    { action: 'comment_card', args: { card_key: 'FCT-9', body: commentBody } }, () => projectView(agent))).status, 400);
+  for (const f of [rejected, unlinked, foreign, relinked, unflagged, agent]) {
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.manager.list().pending, []);
+  }
+});
+
+test('a comment whose lifetime ends during discovery is not sent', async () => {
+  let sent = 0, f;
+  f = await commentFixture({ writer: { apply: async (action, args, before, check) => {
+    f.clock.t += 3600000;
+    const grant = check();
+    if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
+    sent++; return commentResult;
+  } } });
+  const result = await approve(f, (await f.submit()).action);
+  assert.deepEqual([result.status, result.text, sent], [409, 'This action has expired.', 0]);
+  assert.equal(f.entries.at(-1).state, 'expired');
+});
+
+test('an unconfirmed comment says it may have been posted and is never resent', async () => {
+  for (const apply of [async () => ({ outcome: 'uncertain', detail: unsureText }), async () => { throw new Error('gone'); }]) {
+    let sends = 0;
+    const f = await commentFixture({ writer: { apply: (...args) => { sends++; return apply(...args); } } });
+    const { action } = await f.submit();
+    assert.equal((await approve(f, action)).text, unsureText);
+    assert.equal((await approve(f, action)).status, 409);
+    assert.deepEqual([f.entries.at(-1).state, f.entries.at(-1).detail, sends], ['uncertain', unsureText, 1]);
+  }
+  const recovered = setup({ unfinished: [{ id: 'x', action: 'comment_card', args: { card_key: 'FCT-9', body: 'b' }, state: 'executing' }] });
+  await recovered.manager.recover();
+  assert.deepEqual([recovered.entries[0].state, recovered.entries[0].detail], ['uncertain', unsureText]);
+  assert.deepEqual(recovered.calls, []);
+});
+
+test('withdraw expires a pending comment and refuses once it is handled', async () => {
+  const f = await commentFixture();
+  const first = (await f.submit()).action;
+  assert.equal(await f.manager.withdraw(first.id), true);
+  assert.deepEqual([f.manager.list().pending, f.entries.at(-1).state], [[], 'expired']);
+  const second = (await f.submit()).action;
+  await approve(f, second);
+  assert.equal(await f.manager.withdraw(second.id), false);
+  const other = await proposal(f);
+  assert.equal(await f.manager.withdraw(other.id), false);
+  assert.equal(f.manager.list().pending.length, 1);
+});
