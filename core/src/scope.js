@@ -97,9 +97,36 @@ function validateLocalGit(source, mapping) {
   }
 }
 
+const WRITE_KEYS = ['write_token_file', 'write_origin', 'write_identities'];
+
+// #208: standalone writes use their own credential. Returns the token; only called when writes are on.
+function loadSourceWrite(scope) {
+  const { source } = scope;
+  const { kind, token_file, write_token_file, write_origin, write_identities } = source;
+  const identity = kind === 'gitlab' ? (v) => Number.isSafeInteger(v) && v > 0
+    : (v) => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v);
+  const origin = typeof write_origin === 'string' ? URL.parse(write_origin) : null;
+  if (typeof write_token_file !== 'string' || !path.isAbsolute(write_token_file) ||
+      !origin || !['http:', 'https:'].includes(origin.protocol) || origin.origin !== write_origin ||
+      !plain(write_identities) || !Object.keys(write_identities).length ||
+      !Object.entries(write_identities).every(([email, id]) =>
+        /^[^\s@]+@[^\s@]+$/.test(email) && email === email.toLowerCase() && identity(id)) ||
+      (kind === 'github' && (!name(source.owner) || !name(source.repo) ||
+        scope.investigations_enabled === true || scope.notes_enabled === true))) throw new Error('invalid-scope');
+  const token = readTokenFile(write_token_file, kind + '-write');
+  if (token_file !== undefined) {
+    const read = fs.statSync(token_file);
+    const write = fs.statSync(write_token_file);
+    if ((read.dev === write.dev && read.ino === write.ino) || fs.readFileSync(token_file, 'utf8').trim() === token) {
+      throw new Error('source-write-credential-reuse');
+    }
+  }
+  return token;
+}
+
 function validateGitlab(source, mapping) {
   const { project, token_file, status_label_prefix } = source;
-  if (!plain(source) || Object.keys(source).some((key) => !['kind', 'project', 'token_file', 'status_label_prefix'].includes(key)) ||
+  if (!plain(source) || Object.keys(source).some((key) => !['kind', 'project', 'token_file', 'status_label_prefix', ...WRITE_KEYS].includes(key)) ||
       !validGitlabProject(project) || typeof token_file !== 'string' || !path.isAbsolute(token_file) ||
       (status_label_prefix !== undefined && (typeof status_label_prefix !== 'string' || !status_label_prefix.length ||
        status_label_prefix.length > 40 || /\p{C}/u.test(status_label_prefix)))) throw new Error('invalid-scope');
@@ -222,7 +249,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   const scope = JSON.parse(text);
   if (scope.elevated_builds_enabled === true && STANDALONE_SOURCES.has(scope.source?.kind)) throw new Error('invalid-scope');
   if (['jira', 'gitlab', 'linear', 'local-git'].includes(scope.source?.kind) &&
-      [scope.writes_enabled, scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
+      [scope.writes_enabled && !(scope.source.kind === 'gitlab' && WRITE_KEYS.every((key) => Object.hasOwn(scope.source, key))), scope.lookups_enabled, scope.shares_enabled, scope.investigations_enabled, scope.notes_enabled].includes(true)) {
     throw new Error('invalid-scope');
   }
   if ((Object.hasOwn(scope, 'stage_stop_enabled') && typeof scope.stage_stop_enabled !== 'boolean') ||
@@ -511,7 +538,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
     validateJira(scope.source, [scope.source.project], scope.mapping);
     jiraToken = readJiraToken(scope.source.token_file);
   } else {
-    if (scope.source?.kind !== 'github' || scope.writes_enabled || (scope.lookups_enabled && Object.hasOwn(scope.source, 'github_read'))) throw new Error('invalid-scope');
+    if (scope.source?.kind !== 'github' || (scope.lookups_enabled && Object.hasOwn(scope.source, 'github_read'))) throw new Error('invalid-scope');
     if (Object.hasOwn(scope.source, 'token_file')) {
       const tokenFile = scope.source.token_file;
       if (typeof tokenFile !== 'string' || !path.isAbsolute(tokenFile)) throw new Error('invalid-scope');
@@ -521,6 +548,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
       if (!/^\S{8,}$/.test(githubToken)) throw new Error('invalid-github-token');
     }
   }
+  const sourceWriteToken = scope.writes_enabled && ['github', 'gitlab'].includes(scope.source?.kind)
+    ? loadSourceWrite(scope) : undefined;
   if (scope.brain?.kind === 'claude-cli' &&
       (typeof scope.brain.home !== 'string' || !path.isAbsolute(scope.brain.home) ||
        !/^(?:[a-fA-F0-9]{64})?$/.test(scope.brain.approved_hash) ||
@@ -535,6 +564,7 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (githubToken) { secrets.push(githubToken); extras.githubToken = githubToken; } // after the key: secrets[0] stays CFactory's
   if (linearToken) { secrets.push(linearToken); extras.linearToken = linearToken; }
   if (gitlabToken) { secrets.push(gitlabToken); extras.gitlabToken = gitlabToken; }
+  if (sourceWriteToken) { secrets.push(sourceWriteToken); extras.sourceWriteToken = sourceWriteToken; }
   if (jiraToken) {
     secrets.push(jiraToken);
     secrets.push(Buffer.from(scope.source.email + ':' + jiraToken).toString('base64'));
