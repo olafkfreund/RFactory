@@ -187,6 +187,7 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       // repository_id only: a correlation_key read can cross repositories
       const repository_id = repositoryOf(card, repos);
       const reply = await call('cfactory_get_workitem', deadline, { repository_id, card_key });
+      if (reply.error === `no work item for card '${card_key}' in repository ${repository_id}`) return { state: 'ok', attempts: {} }; // never built
       const { attempts } = reply;
       if (reply.error || reply.repository_id !== repository_id || reply.card_key !== card_key ||
           !attempts || typeof attempts !== 'object' || Array.isArray(attempts)) return { state: 'unavailable' };

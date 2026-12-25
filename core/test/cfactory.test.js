@@ -602,6 +602,12 @@ test('review attempts drop a reply that echoes another repository or card', asyn
   }
 });
 
+test('a card CFactory has no work item for has no attempts, instead of an unavailable read', async () => {
+  const work = (key, repo) => ({ error: `no work item for card '${key}' in repository ${repo}` });
+  assert.deepEqual((await reviewWork(workClient({ work: work('FCT-1', 1) }))).work, { state: 'ok', attempts: {} });
+  assert.deepEqual((await reviewWork(workClient({ work: work('FCT-2', 1) }))).work, { state: 'unavailable' });
+});
+
 test('review attempts are read only when asked, for an in-scope card under its own key', async () => {
   const unasked = workClient();
   assert.equal('work' in await reviewWork(unasked, 'FCT-1', {}), false);
