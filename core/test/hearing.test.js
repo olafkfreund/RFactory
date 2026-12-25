@@ -141,6 +141,7 @@ test('plain mentions, possessives, hyphenated names and old aliases do not wake'
 
 test('separators wake and leading punctuation is removed before routing', () => {
   for (const [text, kind, request] of [
+    ['Factory, review the code for FCT-12', 'question', 'review the code for FCT-12'],
     ['Factory. Share your screen.', 'share', 'Share your screen.'],
     ["Factory - what's blocked?", 'question', "what's blocked?"],
     ["Factory … what's blocked?", 'question', "what's blocked?"],

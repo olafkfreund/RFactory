@@ -23,7 +23,7 @@ function checkFacts(text, snapshot, { dedupeRefusals = false } = {}) {
 
 // evidence: items read live during the turn; they replace snapshot entries, but counts stay the snapshot's
 function checkFactsDetailed(text, snapshot, {
-  repo, repos, evidence = [], jiraBound = false, jiraListed = false, dedupeRefusals = false,
+  repo, repos, evidence = [], jiraBound = false, jiraListed = false, dedupeRefusals = false, files = [],
 }) {
   const items = snapshot.items || [];
   const counts = summarise(items);
@@ -42,6 +42,11 @@ function checkFactsDetailed(text, snapshot, {
   const allowed = repos?.map((name) => name.toLowerCase());
   const checkJira = jiraBound || jiraByKey.size > 0;
   let cut = false;
+  // #219: a finding in a file of a diff read this turn counts lines of code, not cards. A bare mention is
+  // not enough: a pull request author chooses the file names.
+  const names = [...new Set(files.flatMap((path) => [path, path.slice(path.lastIndexOf('/') + 1)]))]
+    .filter(Boolean).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const finding = names.length ? new RegExp(`(?<![\\w./-])(?:${names.join('|')})(?::|,?\\s+line\\s+)\\d+`, 'i') : null;
 
   const checked = [];
   const refusal = "I couldn't confirm that.";
@@ -81,7 +86,7 @@ function checkFactsDetailed(text, snapshot, {
     const states = [...sentence.matchAll(STATE)].map((match) => ({
       state: CLAIM[match[0].toLowerCase()], start: match.index, end: match.index + match[0].length,
     }));
-    const countClaims = [...sentence.matchAll(COUNT)].filter((match) =>
+    const countClaims = finding?.test(sentence.replace(/[`*]/g, '')) ? [] : [...sentence.matchAll(COUNT)].filter((match) =>
       !references.some((ref) => match.index < ref.end && match.index + match[1].length > ref.start));
     const invalid = ((references.length || countClaims.length) && states.length && /\b(?:not|isn't|isn’t|no longer|never)\b/i.test(sentence)) || references.some((ref) => {
       const item = itemFor(ref);

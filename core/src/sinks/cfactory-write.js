@@ -26,7 +26,7 @@ const STAGES = new Set(['run_card', 'plan_card', 'code_card', 'test_card']);
 const STOP_OUTCOMES = new Map([['stopped', 'stopped'], ['stop_accepted', 'stop accepted'], ['refused', 'refused']]);
 const STOP_REASONS = new Set([
   'upstream_not_running', 'upstream_unconfirmed', 'upstream_stop_unsupported', 'no_upstream_id',
-  'run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable',
+  'run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable', 'upstream_refused',
 ]);
 
 const RECEIPT_STAGES = new Set(['plan', 'code', 'test']);
