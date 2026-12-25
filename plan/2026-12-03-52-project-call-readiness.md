@@ -89,6 +89,9 @@ Use the existing `projects` switch and resolved `/p/<slug>` page. Combine call s
 
 1. After separately authorized deployment, the lead may verify the project entry path in the authorized test Meet. Observe admission, the change from Checking captions to Captions mode if it occurs, a board-share proposal and call end. Use the existing #80 acceptance scenarios if that check is still pending and leave their proposals unapproved. Record which conditions occurred. Fixture tests supply pre-merge evidence for forced hearing or share failure.
 
+2. Before closing #52 (2026-12-25, no code change), the lead runs one call at a time, from scratch scripts: an observer guest that joins before the bot proves the chat notice, the greeting naming the project and the spoken answer in captions and own-audio modes; a browser check proves `/p/<slug>` and its sign-in redirect; one click from CFactory's portal switcher proves slice B live item 12.
+3. The closing comment states what was not shown live: slice B live items 5-7 (move card, investigate in repository 2, two-repository board share) failed on caption mishearing on 2026-11-27 and have unit tests only, although issue point 5 says investigations and shares follow the call's project. The lead files a follow-up issue for them and links it. If no run starts signed out, the comment also says the full sign-in round trip was not shown.
+
 ## Tests
 
 - `node --test web/test/app.test.js web/test/server.test.js core/test/rfactory.test.js desktop/verify/verify.test.js` passes the project and legacy page, scope, generation, share and caller compatibility fixtures.
@@ -125,3 +128,11 @@ Lead-run, 2026-12-12.
 - Codex diff review, round 1: P1 CLI Leave accepted an identity-free status; P2 slow polls starved confirmation; P2 SSE reconnect storm; P2 early hearing announcement; P2 Leave errors suggested a new link; P2 evidence missing. The five code findings were fixed in 19ef510 (recorded in Deviations); the evidence is above.
 - Codex re-review: no P1 or P2.
 - agy diff review (plan mode): READY. One minor note: with no hearing evidence the in-call fallback says "Checking hearing. Ask someone to speak briefly." even when the mode is unknown. Won't fix: it doesn't claim readiness, and an earlier agy run on the pre-fix diff was cancelled as superseded.
+
+claude-plan: review of the 2026-12-25 close-out plan (verdict NOT READY), checked against the code; fixed in the scratch scripts and commands.
+
+- High, greeting check passed on any caption containing "factory": accepted. It now needs "factory here" and a project-name word, matching `greet` in `web/call.js`.
+- Medium, a signal or `timeout` left the call running: accepted. SIGINT, SIGTERM and SIGHUP now stop the call by generation, replacing Playwright's handlers (which exit on SIGINT first); `timeout` runs inside `xvfb-run`, at 1800 s, in the background. The signal path was not exercised.
+- Low, commands needed an earlier shell's environment: accepted. Each sources `owner.env` and sets `CHROME_PATH`, which that file does not set.
+- Medium, "slice B steps 5-7 not asked for by the issue": accepted, the claim was wrong (issue point 5). See Post-merge 3.
+- Low, signed-out check accepted 401/403: accepted. It now requires a 302 to another host whose `state` returns to `/p/<slug>` (production answered so for a GET on `/p/x`). The completed round trip still depends on L3; see Post-merge 3.
