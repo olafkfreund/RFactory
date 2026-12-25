@@ -3228,9 +3228,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.js": {
-    "mtime": 1798205370.3515248,
-    "seen": 1798205837.8971922,
-    "ast_hash": "616fa4eaca23b1910d0a443902d68784",
+    "mtime": 1798209583.4548986,
+    "seen": 1798209600.4122765,
+    "ast_hash": "43186f2d3582ac6cfeab7137f220e403",
     "semantic_hash": ""
   },
   "desktop/verify/standup.sh": {
@@ -3240,9 +3240,9 @@
     "semantic_hash": ""
   },
   "desktop/verify/standup.test.js": {
-    "mtime": 1798205370.352525,
-    "seen": 1798205837.8971984,
-    "ast_hash": "bed4be1670096b80a418fa0f378bb0ea",
+    "mtime": 1798209579.709417,
+    "seen": 1798209600.4122827,
+    "ast_hash": "c88184cc3c264d4ed7f5b28737bb0d12",
     "semantic_hash": ""
   },
   "intent/2026-12-23-57-synthetic-standup.md": {
@@ -4911,6 +4911,12 @@
     "mtime": 1798205370.4705262,
     "seen": 1798205837.8988686,
     "ast_hash": "6d7d9301b6ef44870a3a20f5731ed849",
+    "semantic_hash": ""
+  },
+  "plan/2026-12-25-57-captions-questions.md": {
+    "mtime": 1798209592.2430303,
+    "seen": 1798209600.413516,
+    "ast_hash": "981a11832bac3cc53886a3e70f66fb35",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {

@@ -170,25 +170,29 @@ test('a captions note turn heard with a word changed passes on its own pattern; 
 });
 
 // #170: audio transcripts are not exact; audio matches the heard question on its kind only
-test('a misheard question passes in audio and stays ambiguous in captions', () => {
+test('a misheard question passes in audio and in captions; a stray one stays ambiguous', () => {
   const misheard = ([q, a]) => [{ ...q, text: 'HOW MANY CARS ARE IN PROGRESS' }, a];
   const audio = fixture({ mode: 'audio', changes: { [questionName]: misheard } });
   assert.equal(audio.state[questionName].state, 'done');
   includes(audio.report, `PASS standup-${questionName}-answered`);
   const captions = fixture({ changes: { [questionName]: misheard } });
-  assert.deepEqual(captions.state[questionName], { state: 'failed', reason: 'ambiguous' });
+  assert.equal(captions.state[questionName].state, 'done');
   const note = fixture({ mode: 'audio', changes: { note: ([q, ...rest]) => [{ ...q, text: 'ACTION ITEM FOR DEATH UPDATE THE REMBUP BY FRIDAY' }, ...rest] } });
   assert.equal(note.state.note.state, 'done');
   const wrongKind = fixture({ mode: 'audio', changes: { note: ([q, ...rest]) => [{ ...q, kind: 'next' }, ...rest] } });
   assert.deepEqual(wrongKind.state.note, { state: 'failed', reason: 'ambiguous' });
   // a question with no content word of its own script (a late transcript of another turn) stays ambiguous
   for (const text of ['give a standup', 'HOW MANY CARDS ARE IN PROGRESS', 'which card has the highest priority']) {
-    const stray = fixture({ mode: 'audio', changes: { 'p4-ask': ([q, a]) => [{ ...q, kind: 'question', text }, a] } });
-    assert.deepEqual(stray.state['p4-ask'], { state: 'failed', reason: 'ambiguous' }, text);
+    for (const mode of ['audio', 'platform']) {
+      const stray = fixture({ mode, changes: { 'p4-ask': ([q, a]) => [{ ...q, kind: 'question', text }, a] } });
+      assert.deepEqual(stray.state['p4-ask'], { state: 'failed', reason: 'ambiguous' }, `${mode}: ${text}`);
+    }
   }
-  for (const [id, text] of [['p3-ask', 'which cars are in the back log'], ['p2-ask', 'what is block']]) {
-    const split = fixture({ mode: 'audio', changes: { [id]: ([q, a]) => [{ ...q, text }, a] } });
-    assert.equal(split.state[id].state, 'done', text);
+  for (const [id, text] of [['p3-ask', 'which cars are in the back log'], ['p3-ask', 'which cards are in the back clock'], ['p2-ask', 'what is block']]) {
+    for (const mode of ['audio', 'platform']) {
+      const split = fixture({ mode, changes: { [id]: ([q, a]) => [{ ...q, text }, a] } });
+      assert.equal(split.state[id].state, 'done', `${mode}: ${text}`);
+    }
   }
   const followup = fixture({ mode: 'audio', changes: { followup: ([q, a]) => [{ ...q, text: 'in which of those is the oldest' }, a] } });
   assert.equal(followup.state.followup.state, 'done');
@@ -691,6 +695,10 @@ test('demo card with changes off is answered as a question and NOT CHECKED', () 
   includes(report, 'NOT CHECKED standup-card-decided: changes are turned off on this deployment');
   includes(report, 'NOT CHECKED standup-card-created: changes are turned off on this deployment');
   assert.doesNotMatch(report, /^FAIL /m);
+  // an action turn answered as a question keeps the exact text: it shares words like "please" with other lines
+  const misheard = demo({ decisions: [], features: { actions: '404' },
+    changes: { card: ([q]) => [{ ...q, kind: 'question', text: 'please create a car for the login page' }, answer] } });
+  assert.deepEqual(misheard.state.card, { state: 'failed', reason: 'ambiguous' });
 });
 
 test('demo card failures: no proposal, a refused or uncertain result, a failed decision call', () => {
