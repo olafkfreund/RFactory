@@ -13,6 +13,9 @@ const LOG_CLASSES = [
   ['brain failed', 'brain-failed'],
   ['source failed', 'source-failed'],
   ['chat line failed', 'notice-failed'],
+  ['captions notice: absent', 'captions-notice-absent'],
+  ['captions notice: cleared', 'captions-notice-cleared'],
+  ['captions notice: no-banner', 'captions-notice-no-banner'],
 ];
 
 function filter(event, { full = false, now = new Date() } = {}) {
