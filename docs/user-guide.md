@@ -108,7 +108,7 @@ Decisions on proposals and running work happen on the signed-in page or the sign
 
 Every `approver` and `admin` must also be listed as a `member`.
 
-When elevated builds are enabled for a deployment, `code_card`, `run_card` and `delete_card` require an active `branch-write` grant; without one, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card`, and card edits do not require a `branch-write` grant. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. A restart forgets which stages those were. Check the board when told to.
+When elevated builds are enabled for a deployment, `code_card`, `run_card`, `delete_card` and `create_card` require an active `branch-write` grant, and so do `update_card`, `move_card` and `reprioritise_card` when they set a tier or status or would start the code stage. Without a grant, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card` and other card edits need no grant. Two things create a card without a grant, each still needing an approver: a card from an agreed meeting item, proposed after the call (backlog, no tier), and an approved investigation, which creates a card and starts a read-only run. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. A restart forgets which stages those were. Check the board when told to.
 
 ## CLI approvals and decisions
 
@@ -125,6 +125,12 @@ When the deployment enables `RFACTORY_CLI_APPROVALS=1`, signed-in users can list
    - `rfactory approve <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>` (`approver` role)
    - `rfactory reject <action|share|investigation> <id> --hash <sha256> --project <id-or-slug>` (`approver` role)
    - `rfactory stop <share|investigation> <id> --project <id-or-slug>` (`member` role; `stop action` is refused)
+
+An `approver` can also propose an investigation into the running call:
+
+- `rfactory investigate --project <id-or-slug> [--repo <name>] "<request>"`
+
+It only proposes: the proposal is pending until an approver approves it, on the page or with `rfactory approve investigation`. It needs a running call for that project (otherwise exit 4). `--repo` is needed when the project has more than one repository. The page and `rfactory investigations` show it as proposed from the CLI.
 
 `approve` and `reject` require the exact `--hash` from the reviewed proposal; the CLI never fetches a newer hash for you. `stop` returns the server's result even when termination is not confirmed yet (`Stop not confirmed yet.`).
 

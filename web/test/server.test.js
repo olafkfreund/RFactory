@@ -1127,6 +1127,63 @@ test('CLI decision refusals never reach a manager', async (t) => {
   assert.deepEqual(actions.calls, [[member, 'x', 'cli']]);
 });
 
+test('CLI proposes an investigation into the running call, and every other request reaches no manager', async (t) => {
+  const { publicKey, sign } = await deviceFixture();
+  const member = 'member@example.com', admin = 'admin@example.com';
+  const roles = rolesFor([ME, member, admin].join(','), ME, admin);
+  const calls = [];
+  let answer = { status: 202, text: 'Approve the investigation on the RFactory page.', investigation: { id: 'abc-1', hash: 'h' } };
+  const investigations = { ...fakeShares(), requestAgent: async (...args) => { calls.push(args); return answer; } };
+  const options = { roles, investigations, cliApprovals: '1', cliDecisionKey: publicKey };
+  const app = await projectApp(t, options);
+  const token = await sign();
+  const post = ({ server = app.get, bearer = token, query = '?project=' + ALPHA, email = ME, headers = {}, body } = {}) =>
+    server('/api/investigations' + query, { ...posting(body), headers: { authorization: 'Bearer ' + bearer,
+      'x-rfactory-action': 'cli', 'content-type': 'application/json', ...headers } }, email);
+  const request = 'why does it fail';
+  assert.equal((await post({ body: { generation: 1, request } })).status, 409); // no call
+  const [, { generation }] = await app.begin();
+  const body = { generation, request };
+
+  for (const headers of [{ cookie: 'session=fixture' }, { authorization: 'Bearer invalid' }, { authorization: '' },
+    { 'x-rfactory-action': '1' }, { origin: app.get.base }, { origin: 'https://foreign.example' },
+    { 'content-type': 'text/plain' }]) assert.equal((await post({ body, headers })).status, 403);
+  for (const email of [member, admin]) {
+    assert.equal((await post({ body, email, bearer: await sign({ email }) })).status, 403);
+  }
+  for (const query of ['', '?project=nope', `?project=${ALPHA}&project=${ALPHA}`]) {
+    assert.equal((await post({ body, query })).status, 403);
+  }
+  for (const over of [{ cliApprovals: '0' }, { investigations: null }, { investigations: fakeShares() }, { call: null }]) {
+    const server = await start(t, { source: app.w.source, scope: scope52, call: app.w.call, ...options, ...over });
+    assert.equal((await post({ server, body })).status, 403);
+  }
+  for (const bad of [null, [], { request }, { ...body, hash: 'h' }, { ...body, generation: '1' }, { generation },
+    { ...body, request: 1 }, { ...body, repository: 1 }]) {
+    assert.equal((await post({ body: bad })).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await post({ body: { generation: generation + 1, request } })).status, 409);
+  assert.equal((await post({ body, query: '?project=' + BETA })).status, 409);
+  assert.deepEqual(calls, []);
+
+  const ok = await post({ body: { ...body, repository: 'r' }, bearer: await sign({ email: ME.toUpperCase() }) });
+  assert.deepEqual([ok.status, await ok.json()], [202, { investigation: { id: 'abc-1', state: 'pending' } }]);
+  const [name, project, seen, input, viewOf, origin] = calls[0];
+  assert.deepEqual([name, project, seen, input, typeof viewOf, origin],
+    [ME, ALPHA, generation, { request, repository: 'r' }, 'function', { kind: 'cli', email: ME }]);
+  assert.equal((await post({ body: { generation, request: '"'.repeat(2500) } })).status, 202); // past the 4096 default
+  const sent = calls.length;
+  await assert.rejects(post({ body: { generation, request: 'x'.repeat(17000) } })); // past 16384 the server drops the connection
+  assert.equal(calls.length, sent);
+  answer = { status: 409, text: 'The call or investigation slot is unavailable.' };
+  const refused = await post({ body });
+  assert.deepEqual([refused.status, await refused.json()], [409, { text: answer.text }]);
+  answer = null;
+  const broken = await post({ body });
+  assert.deepEqual([broken.status, await broken.json()], [500, { error: 'internal' }]);
+  await app.stop();
+});
+
 test('project approvals: approve, reject and stop act on an entry of the requested project only', async (t) => {
   const done = [];
   const act = (name) => async (...args) => { done.push([name, ...args]); return { status: 200, text: 'ok' }; };
@@ -2913,7 +2970,7 @@ test('local Git standup reports empty and capped results and fixed deadline erro
 function highlightFixture(kind = 'github') {
   const raw = { items: [{ id: 'A', state: 'in_progress' }], fetched_at: '2026-12-23T10:00:00Z',
     newest_update: '2026-12-23T09:00:00Z', truncated: false };
-  return { scope: { source: { kind, project: 'demo', team_id: 'demo' }, brain: { model: 'local', destination: 'rfactory-host' } },
+  return { scope: { source: { kind, project: 'demo', team_id: 'demo' }, brain: { kind: 'ollama', model: 'local', destination: 'rfactory-host' } },
     source: { kind, snapshot: async () => raw }, redactor: makeRedactor([]), roles: rolesFor(ME) };
 }
 
@@ -2961,6 +3018,64 @@ test('highlights on: tally, server-written states, destination label', async t =
   assert.equal(empty.summary_error, null);
   assert.equal(empty.destination, 'the server');
   assert.equal(calls, 1);
+});
+
+test('highlights: a remote brain gets the key and is named', async t => {
+  const opts = highlightFixture();
+  Object.assign(opts.scope, { summary_brain_enabled: true, brain: { kind: 'openai-compat', model: 'hosted', destination: 'other-machine' } });
+  let got;
+  const request = await listen(t, standaloneApp({ ...opts, env: {}, apiKey: 'remote-key-0123456789',
+    highlightSnapshot: (brain, snapshot, redactor, options) => { got = options.apiKey; return ['A']; } }));
+  const text = await (await postStandup(request)).text();
+  assert.equal(got, 'remote-key-0123456789');
+  assert.equal(JSON.parse(text).destination, 'openai-compat hosted (other-machine)');
+  assert.doesNotMatch(text, /remote-key-0123456789/);
+});
+
+test('highlights: main() hands the key file of a remote brain to the page', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-remote-brain-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args]).status, 0, args.join(' '));
+  assert.equal(spawnSync('git', ['-c', 'init.defaultBranch=main', 'init', '-q', path.join(dir, 'origin')]).status, 0);
+  assert.equal(spawnSync('git', ['-C', path.join(dir, 'origin'), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'base']).status, 0);
+  assert.equal(spawnSync('git', ['clone', '-q', path.join(dir, 'origin'), repo]).status, 0);
+  git('push', '-q', 'origin', 'HEAD:refs/heads/topic');
+  git('fetch', '-q');
+  const key_file = path.join(dir, 'brain-key');
+  fs.writeFileSync(key_file, 'remote-key-0123456789', { mode: 0o600 });
+  const brain = { kind: 'openai-compat', base_url: 'https://llm.example/v1', model: 'hosted', destination: 'other-machine', key_file };
+  brain.approved_hash = require('@rfactory/core/src/brains/destination.js').destinationHash(brain);
+  const file = path.join(dir, 'scope.json');
+  fs.writeFileSync(file, JSON.stringify({ name: 'remote', source: { kind: 'local-git', repo_path: repo }, writes_enabled: false, summary_brain_enabled: true, brain }));
+  const free = http.createServer().listen(0, '127.0.0.1');
+  await once(free, 'listening');
+  const { port } = free.address();
+  await new Promise((resolve) => free.close(resolve));
+  const saved = { ...process.env }, realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  for (const name of Object.keys(process.env)) if (/^(OPENAI_|(HTTPS?|ALL)_PROXY$|NODE_USE_ENV_PROXY$|NODE_TLS_)/i.test(name)) delete process.env[name];
+  Object.assign(process.env, { RFACTORY_ALLOWED_EMAILS: ME, RFACTORY_SCOPE_FILE: file, RFACTORY_SUMMARY_BRAIN: 'on', PORT: String(port) });
+  let authorization;
+  globalThis.fetch = async (input, init) => {
+    if (!String(input).startsWith(brain.base_url)) return realFetch(input, init);
+    authorization = new Headers(init.headers).get('authorization');
+    const sent = JSON.parse(JSON.parse(init.body).messages[1].content);
+    return Response.json({ choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify([sent[0].id]) } }] });
+  };
+  try {
+    const server = await require('../server.js').main();
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    if (!server.listening) await once(server, 'listening');
+    const body = await (await realFetch(`http://127.0.0.1:${port}/api/standup`, { method: 'POST',
+      headers: { 'X-Forwarded-Email': ME, Origin: `http://127.0.0.1:${port}` } })).json();
+    assert.equal(authorization, 'Bearer remote-key-0123456789', JSON.stringify(body));
+    assert.match(body.summary, / Highlights: /);
+    assert.equal(body.destination, 'openai-compat hosted (other-machine)');
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  }
 });
 
 test('highlights failure: tally, code, the server, busy cleared, unknown error becomes summary-unavailable', async t => {

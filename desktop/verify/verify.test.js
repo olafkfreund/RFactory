@@ -66,6 +66,10 @@ test('callevents filter in timings mode keeps no text and no names', () => {
   assert.equal(out[12], null);
   assert.equal(filter({ type: 'state', state: 'error', code: 'meet-denied' }, { now: NOW }).code, 'meet-denied');
   assert.equal(filter({ type: 'hearing', state: 'captions-off' }, { now: NOW }).state, 'captions-off');
+  for (const word of ['absent', 'cleared', 'no-banner']) {
+    assert.deepEqual(filter({ type: 'log', message: `captions notice: ${word}` }, { now: NOW }),
+      { received_at: NOW.toISOString(), type: 'log', class: `captions-notice-${word}` });
+  }
 });
 
 test('callevents keeps heard id and addressed but never text', () => {
