@@ -2495,6 +2495,8 @@ test('writes: every project proposes actions, shares, investigations and desktop
       assert.equal(target.view, options.view);
       f.children.at(-1).output({ type: 'state', state: 'in-call' });
       assert.equal(target.isLive(), true);
+      assert.deepEqual(target.grantCtx && { ...target.grantCtx, isLive: target.grantCtx.isLive() },
+        { ...actions.started[0][1].grantCtx, isLive: true }); // #216: the same pairing binding actions get
       assert.equal(shares.started[0][1].binding, options.binding);
       assert.equal(shares.started[0][1].view, options.view);
       assert.equal(f.manager.projectCall.binding, options.binding);

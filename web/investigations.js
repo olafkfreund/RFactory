@@ -16,6 +16,7 @@ const TERMINAL = new Set(['completed', 'done', 'failed', 'stopped', 'expired']);
 const reply = (status, text, investigation) => ({ status, text, ...(investigation ? { investigation } : {}) });
 const OFF = 'Investigations are turned off here.';
 const CALL_ENDED_BEFORE_SEND = 'call ended before sending';
+const COMMAND_REQUEST = 'Run the configured test command once with run_tests and report its result. Do nothing else.';
 // a summary sentence that counts tests is dropped: only the server speaks results, from run_tests.
 // A count is a quantity right before a test word ("50 tests", "all the tests", "most of the suite")
 // or a number right after one ("passed: 41"); "no source or test files" is not a count (#18 live test).
@@ -60,7 +61,8 @@ function namedRepository(request, repositories, { captionsMode = false } = {}) {
 // run_tests results are checked once, as they arrive; what cannot be read is reported as unread
 function readTests(tests) {
   return tests.map((item) => {
-    const { command, exit_code, passed, failed, skipped, parsed } = item && typeof item === 'object' ? item : {};
+    const { command, exit_code, parsed, counts, ...flat } = item && typeof item === 'object' ? item : {};
+    const { passed, failed, skipped } = counts && typeof counts === 'object' ? counts : flat; // AIFactory nests them
     return { command: typeof command === 'string' && command ? command : 'A test run',
       exit_code: Number.isInteger(exit_code) ? exit_code : 'unknown',
       ...(parsed !== false && [passed, failed, skipped].every(count) ? { passed, failed, skipped } : { parsed: false }) };
@@ -75,8 +77,17 @@ function testSentences(tests, testCommand) {
     : `${command}: ${passed} passed, ${failed} failed, ${skipped} skipped.`);
 }
 
+// a command run with no result says what is known from run_tests calls, never that nothing ran
+function resultSentences(entry) {
+  if (entry.payload.grant_id && Array.isArray(entry.tests) && !entry.tests.length) {
+    return [entry.started === true ? 'The command was started; no result was captured.'
+      : entry.started === false ? 'No tests were run.' : 'I could not tell whether the command ran.'];
+  }
+  return testSentences(entry.tests, entry.payload.test_command);
+}
+
 function createInvestigationManager({ readSource, writer, brain, shares, record, redactor, clock = Date, scope, roles, enabled,
-  rebind, log = (message) => console.error(`rfactory-web: ${message}`) }) {
+  rebind, grants = null, log = (message) => console.error(`rfactory-web: ${message}`) }) {
   const now = () => clock.now();
   const timer = (fn, ms) => (clock.setTimeout || setTimeout).call(clock, fn, ms);
   const clear = (id) => { if (id) (clock.clearTimeout || clearTimeout).call(clock, id); };
@@ -101,6 +112,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       ...(entry.run_id ? { run_id: entry.run_id } : {}),
       ...(entry.report ? { report: entry.report } : {}),
       ...(entry.tests ? { tests: entry.tests } : {}),
+      ...(entry.output ? { output: entry.output } : {}),
       ...sentences(entry),
       ...(entry.reason ? { reason: entry.reason } : {}),
       ...(entry.stale ? { stale: true } : {}) });
@@ -108,7 +120,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   // the same sentences that are spoken; none while a run that has not tested yet is still going
   function sentences(entry) {
     return entry.tests && (entry.tests.length || entry.finished)
-      ? { test_sentences: testSentences(entry.tests, entry.payload.test_command) } : {};
+      ? { test_sentences: resultSentences(entry) } : {};
   }
   function publish(event) {
     for (const fn of listeners) { try { fn(event); } catch { /* A closed subscriber cannot interrupt the run. */ } }
@@ -121,12 +133,12 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
   // the spoken result: server-written counts, then the brain's summary (the caller redacts it again before speech)
   async function announce(entry) {
     let summary = '';
-    if (entry.report) {
+    if (entry.report && !entry.payload.grant_id) { // a command run's report may quote its output
       try { summary = await summarize(entry.report); }
       catch { summary = 'I could not summarise the findings.'; }
     }
     publish({ type: 'investigation-result', investigation: { id: entry.payload.id }, generation: entry.generation,
-      counts: testSentences(entry.tests, entry.payload.test_command), summary });
+      counts: resultSentences(entry), summary });
   }
   function row(entry, state, extra) {
     entry.state = state;
@@ -137,11 +149,14 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       ...(entry.card_key ? { card_key: entry.card_key } : {}),
       ...(entry.run_id ? { run_id: entry.run_id } : {}),
       ...(entry.dispatchedAt ? { dispatched_at: new Date(entry.dispatchedAt).toISOString() } : {}), // survives restarts
-      ...(entry.tests ? { tests: entry.tests } : {}), ...extra });
+      ...(entry.tests ? { tests: entry.tests } : {}),
+      ...(entry.started !== undefined ? { command_started: entry.started } : {}), ...extra });
   }
   function show(entry, item) {
     for (const older of entry.report ? history : []) delete older.report; // only the newest report is kept
-    history.push({ ...item, ...sentences(entry), ...(entry.report ? { report: entry.report } : {}) });
+    for (const older of entry.output ? history : []) delete older.output;
+    history.push({ ...item, ...sentences(entry), ...(entry.report ? { report: entry.report } : {}),
+      ...(entry.output ? { output: entry.output } : {}) });
     history.splice(0, history.length - HISTORY_LIMIT);
     emit(entry);
   }
@@ -216,6 +231,14 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       .finally(() => { entry.polling = undefined; if (!entry.finished && slots.has(entry)) schedulePoll(entry); });
     return entry.polling;
   }
+  function readCommand(entry, runs, tests) {
+    if (entry.started !== true) entry.started = Number.isInteger(runs) && runs >= 0 ? runs > 0 : undefined;
+    const tail = entry.output === undefined && Array.isArray(tests) ? tests.at(-1)?.tail : undefined;
+    if (typeof tail !== 'string') return;
+    let cut = tail.slice(-200000); // bounds the redaction; the partial first line goes, it could hide a secret
+    if (cut.length < tail.length) cut = cut.includes('\n') ? cut.slice(cut.indexOf('\n') + 1) : '';
+    entry.output = redactor.logSafeWindow(cut).slice(-20000);
+  }
   async function readState(entry) {
     let state;
     try {
@@ -233,6 +256,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     // AIFactory sends tests: null when no run_tests call was made (#18 live test): that is "no tests were run"
     const tests = state.tests === null ? [] : state.tests;
     if (Array.isArray(tests)) entry.tests = redactor.logSafeWindow(readTests(tests));
+    if (entry.payload.grant_id) readCommand(entry, state.usage?.run_tests, tests);
     entry.terminal = TERMINAL.has(state.state);
     if (state.pods_gone === true && (entry.stopping || entry.terminal)) {
       const final = state.state === 'done' ? 'completed' : state.state;
@@ -405,8 +429,77 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     show(entry, item);
     return reply(202, 'Approve the investigation on the RFactory page.', publicEntry(entry));
   }
+  // the pinned grant still holds
+  function elevated(entry) {
+    if (!grants || !entry.grantCtx) return false;
+    const { sessionId, linkHash, projectId } = entry.grantCtx;
+    const result = grants.check({ sessionId, linkHash, projectId, scope: 'tests' });
+    return result.ok === true && result.grant?.grant_id === entry.payload.grant_id;
+  }
+  const commandsOn = () => !!(grants && enabled && scope.investigations_enabled && scope.elevated_commands_enabled);
+  function commandTargets() {
+    const repositories = commandsOn() && generation !== undefined && callTarget?.binding?.repositories;
+    return (repositories || []).map((repository) => ({ repository_id: repository.id, label: repository.path.split('/').at(-1) }));
+  }
+  // #216: one run of the configured test command, proposed on the page under a grant. No caller text reaches the run.
+  async function requestCommand(email, { generation: callGeneration, repository_id }) {
+    if (!commandsOn() || !roles.has(email, 'approver')) return reply(403, 'Forbidden.');
+    const target = callTarget;
+    const ended = () => callGeneration !== generation || target?.isLive?.() !== true;
+    const stale = () => reply(409, 'The call has ended.');
+    if (callGeneration === undefined || ended()) return stale();
+    const repository = target.binding?.repositories.find((repo) => repo.id === repository_id);
+    if (!repository) return reply(400, "I can't do that.");
+    const grantCtx = target.grantCtx;
+    let grant_id;
+    if (grants && grantCtx) {
+      const { sessionId, linkHash, projectId } = grantCtx;
+      grant_id = grants.check({ sessionId, linkHash, projectId, scope: 'tests' }).grant?.grant_id;
+    }
+    const held = { grantCtx, payload: { grant_id } };
+    const refused = () => ended() ? stale() : !grant_id || !elevated(held) ? reply(409, 'Needs elevation')
+      : pending || slots.size ? reply(409, 'An investigation is already pending or in progress.') : null;
+    let refusal = refused();
+    if (refusal) return refusal;
+    const view = target.view || readSource;
+    const unavailable = () => reply(503, 'The investigation context is unavailable.');
+    let context;
+    try {
+      const available = await view.investigateAvailable();
+      if ((refusal = refused())) return refusal;
+      if (!available) return reply(403, OFF);
+      context = await view.investigationContext(repository.id);
+    } catch { return refused() || unavailable(); }
+    if ((refusal = refused())) return refusal;
+    if (context?.error || context?.repository_id !== repository.id) return unavailable();
+    if (context.test_command === null) return reply(409, 'No test command is configured for this repository.');
+    if (typeof context.repo !== 'string' || UNSAFE_DISPLAY.test(context.repo) || UNSAFE_DISPLAY.test(context.test_command)) {
+      return reply(400, "I can't do that.");
+    }
+    const payload = Object.freeze({ ...proposalPayload(context, repository, target.binding.projectId, COMMAND_REQUEST,
+      email.trim().toLowerCase(), false), limits: { ...INVESTIGATION_LIMITS, test_calls: 1 }, grant_id });
+    if (!revalidate(payload, now(), { scope, repo: context.repo, redactor })) return reply(400, "I can't do that.");
+    const entry = { payload, hash: hashPayload(payload), generation: callGeneration, isLive: () => target.isLive() === true,
+      grantCtx, state: 'proposed', token: 0, view };
+    const item = row(entry, 'proposed', { approval_text: investigationApprovalText(payload) });
+    try { await record.append(item); }
+    catch { return reply(500, 'The investigation could not be recorded.'); }
+    const remaining = Date.parse(payload.expires_at) - now();
+    refusal = refused() || (remaining <= 0 ? stale() : null);
+    if (refusal) {
+      try { await record.append(row(entry, 'expired')); }
+      catch (error) { log(`investigation record failed (${payload.id} expired): ${safe(String(error?.message))}`); }
+      return refusal;
+    }
+    pending = entry;
+    entry.proposalTimer = timer(() => expire(entry), remaining);
+    entry.proposalTimer.unref?.();
+    show(entry, item);
+    return reply(202, 'Approve the command on the RFactory page.', publicEntry(entry));
+  }
   async function start(entry, token) {
-    const live = () => valid(entry, token) && (!entry.isLive || entry.isLive() === true);
+    const live = () => valid(entry, token) && (!entry.isLive || entry.isLive() === true) &&
+      (!entry.payload.grant_id || elevated(entry));
     const checkBeforeSend = (send, onSend) => () => {
       try {
         if (live()) {
@@ -521,6 +614,10 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     if (slots.size) return reply(409, 'An investigation is already in progress.');
     if (now() >= Date.parse(entry.payload.expires_at) || entry.generation !== generation ||
         (entry.isLive && !entry.isLive())) { expire(entry); return reply(409, 'This investigation has expired.'); }
+    if (entry.payload.grant_id) {
+      if (source !== 'page') return reply(403, 'Forbidden.');
+      if (!elevated(entry)) return reply(409, 'Needs elevation');
+    }
     pending = undefined;
     slots.add(entry); // the slot is claimed before the first await.
     clear(entry.proposalTimer);
@@ -588,6 +685,7 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
       const entry = { payload: { id: item.id, kind: 'investigate', repo: item.repo, sha: item.sha,
         ...(Object.hasOwn(item, 'repository_id') ? { project_id: item.project_id, repository_id: item.repository_id } : {}),
         request: item.request, test_command: item.test_command, limits: item.limits, show_log: item.show_log,
+        ...(item.grant_id ? { grant_id: item.grant_id } : {}),
         proposed_by: item.proposed_by, proposed_at: item.proposed_at, expires_at: item.expires_at },
       ...(item.origin ? { origin: item.origin } : {}),
       hash: item.hash, approved_by: item.approved_by, card_key: item.card_key, run_id: item.run_id,
@@ -607,7 +705,13 @@ function createInvestigationManager({ readSource, writer, brain, shares, record,
     }
     recovered = true;
   }
-  return { request, requestAgent, approve, reject, stop, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  grants?.subscribe((event) => {
+    if (event.type !== 'grant-updated') return;
+    const reason = `grant-${event.state}`;
+    if (pending && pending.payload.grant_id === event.grant_id) expire(pending, reason);
+    for (const entry of [...slots]) if (entry.payload.grant_id === event.grant_id) void stopEntry(entry, reason);
+  });
+  return { request, requestAgent, requestCommand, commandTargets, approve, reject, stop, list, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startCall, endCall, recover, summarize };
 }
 

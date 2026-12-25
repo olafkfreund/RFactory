@@ -45,9 +45,9 @@ function setup(options = {}) {
     close: async (...args) => { calls.push(['close-share', ...args]); } };
   const brain = { summarize: async (...args) => { calls.push(['brain', ...args]); return options.brain ? options.brain(...args) : { text: 'A summary.' }; } };
   const manager = createInvestigationManager({ readSource, writer, brain, shares, record, redactor, clock, log: options.log || (() => {}),
-    scope: { investigations_enabled: options.scopeEnabled ?? true, source: { kind: 'cfactory', repository_id: 7 } },
+    scope: { investigations_enabled: options.scopeEnabled ?? true, elevated_commands_enabled: options.elevated, source: { kind: 'cfactory', repository_id: 7 } },
     roles: loadRoles({ RFACTORY_ALLOWED_EMAILS: 'owner@example.com,member@example.com', RFACTORY_APPROVERS: 'owner@example.com' }),
-    enabled: options.enabled ?? true, rebind: options.rebind });
+    enabled: options.enabled ?? true, rebind: options.rebind, grants: options.grants });
   manager.subscribe((event) => events.push(event));
   return { manager, clock, context, calls, entries, events, readSource };
 }
@@ -1283,4 +1283,281 @@ test('agent investigation proposal checks expiry after append and uses the remai
     } else unpublished(f, row);
     assert.deepEqual(f.rows.map(r => r.state), ['proposed', 'expired']);
   }
+});
+
+// #216: command runs
+function fakeGrants() {
+  const listeners = new Set();
+  const g = { grant: { grant_id: 'g1', scope: 'tests' },
+    check(ctx) { return g.grant && ctx.scope === 'tests' && g.grant.scope !== 'read' ? { ok: true, grant: g.grant } : { ok: false, reason: 'no-grant' }; },
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    emit(state) { const { grant_id } = g.grant; g.grant = null; for (const fn of listeners) fn({ type: 'grant-updated', state, grant_id }, 's1'); } };
+  return g;
+}
+const BINDING = { projectId: 'repo:7', repositories: [{ id: 7, path: 'owner/notes-api' }] };
+async function commandCall(options = {}) {
+  const grants = fakeGrants();
+  const f = setup({ grants, elevated: true, rebind: async () => BINDING, ...options });
+  await f.manager.recover();
+  await f.manager.startCall(1, { binding: BINDING, isLive: () => true, view: f.readSource,
+    grantCtx: { sessionId: 's1', linkHash: 'h1', projectId: 'repo:7' } });
+  return { ...f, grants };
+}
+const propose = (f, over = {}, email = 'owner@example.com') => f.manager.requestCommand(email, { generation: 1, repository_id: 7, ...over });
+async function proposed(f) { const result = await propose(f); assert.equal(result.status, 202, result.text); return result.investigation; }
+async function runningCommand(f) { const p = await proposed(f); assert.equal((await approve(f, p)).status, 200); await until(() => f.manager.list().running?.state === 'running'); return p; }
+const sent = (f) => f.calls.filter(([name]) => name === 'card' || name === 'investigate');
+const done = (extra) => ({ state: 'done', pods_gone: true, report: { findings: 'QUOTED' }, usage: { run_tests: 1 }, ...extra });
+const testRun = (tail) => [{ command: 'npm test', exit_code: 1, counts: { passed: 2, failed: 1, skipped: 0 }, ...(tail === undefined ? {} : { tail }) }];
+const nextPoll = async (f) => { f.clock.advance(5000); for (let n = 0; n < 20; n++) await tick(); };
+
+test('a command run is proposed, approved on the page and sent with one test call', async () => {
+  const f = await commandCall();
+  assert.deepEqual(f.manager.commandTargets(), [{ repository_id: 7, label: 'notes-api' }]);
+  const p = await proposed(f);
+  assert.equal(p.grant_id, 'g1');
+  assert.equal(p.proposed_by, 'owner@example.com');
+  assert.match(p.approval_text, /^Run `npm test` once in owner\/notes-api @ aaaaaaa, in a sandbox, under elevated access/);
+  assert.equal((await approve(f, p)).status, 200);
+  await until(() => f.calls.some(([name]) => name === 'investigate'));
+  const body = f.calls.find(([name]) => name === 'investigate')[2];
+  assert.equal(body.limits.test_calls, 1);
+  assert.equal(body.test_command, 'npm test');
+  assert.match(body.request, /Run the configured test command once/);
+});
+
+test('a command run is refused without the switch, grant, role, repository, command or capacity', async () => {
+  const off = await commandCall({ elevated: false });
+  assert.deepEqual(off.manager.commandTargets(), []);
+  assert.equal((await propose(off)).status, 403);
+  assert.deepEqual((await commandCall({ grants: null })).manager.commandTargets(), []);
+  const f = await commandCall();
+  assert.equal((await propose(f, {}, 'member@example.com')).status, 403);
+  assert.equal((await propose(f, { generation: 2 })).status, 409);
+  assert.equal((await propose(f, { repository_id: 8 })).status, 400);
+  assert.equal((await propose(f, { repository_id: '7' })).status, 400);
+  for (const grant of [null, { grant_id: 'g1', scope: 'read' }]) {
+    f.grants.grant = grant;
+    assert.deepEqual(await propose(f), { status: 409, text: 'Needs elevation' });
+  }
+  f.grants.grant = { grant_id: 'g1', scope: 'tests' };
+  const p = await proposed(f);
+  assert.equal((await propose(f)).status, 409);
+  assert.equal(f.manager.list().pending[0].id, p.id, 'a pending proposal is never replaced');
+  assert.equal((await f.manager.approve(p.id, 'owner@example.com', p.hash, 'cli')).status, 403);
+  f.grants.grant = { grant_id: 'g2', scope: 'tests' };
+  assert.equal((await approve(f, p)).status, 409, 'another grant id');
+  assert.deepEqual(sent(f), []);
+  assert.equal((await propose(await commandCall({ available: false }))).status, 403);
+  const none = await commandCall({ context: () => ({ repository_id: 7, repo: 'owner/notes-api', sha: SHA, test_command: null }) });
+  assert.deepEqual(await propose(none), { status: 409, text: 'No test command is configured for this repository.' });
+  const unsafe = await commandCall({ context: () => ({ repository_id: 7, repo: 'owner/notes-api', sha: SHA, test_command: 'npm test\u202e' }) });
+  assert.equal((await propose(unsafe)).status, 400);
+  const wrong = await commandCall({ context: () => ({ repository_id: 9, repo: 'owner/notes-api', sha: SHA, test_command: 'npm test' }) });
+  assert.equal((await propose(wrong)).status, 503);
+  const unbound = setup({ grants: fakeGrants(), elevated: true });
+  await unbound.manager.recover();
+  await unbound.manager.startCall(1, { isLive: () => true });
+  assert.deepEqual(unbound.manager.commandTargets(), []);
+  assert.equal((await propose(unbound)).status, 400);
+});
+
+test('a grant that stops matching with no event refuses approval and the send', async () => {
+  const f = await commandCall();
+  const p = await proposed(f);
+  f.grants.grant = null;
+  assert.equal((await approve(f, p)).status, 409);
+  assert.equal(f.manager.list().active.length, 0);
+  assert.deepEqual(sent(f), []);
+  const gate = deferred();
+  const g = await commandCall({ investigateGate: () => gate.promise });
+  await approve(g, await proposed(g));
+  await until(() => g.calls.some(([name]) => name === 'card'));
+  g.grants.grant = null;
+  gate.resolve();
+  await until(() => !g.manager.list().running);
+  assert.equal(g.calls.some(([name]) => name === 'investigate'), false);
+});
+
+for (const state of ['revoked', 'expired', 'ended']) {
+  test(`a grant ${state} ends the pending, sending and running command run`, async () => {
+    const f = await commandCall();
+    const p = await proposed(f);
+    f.grants.emit(state);
+    assert.equal(f.manager.list().pending.length, 0);
+    assert.equal(f.entries.at(-1).reason, `grant-${state}`);
+    assert.equal((await approve(f, p)).status, 409);
+    const gate = deferred();
+    const g = await commandCall({ investigateGate: () => gate.promise });
+    await approve(g, await proposed(g));
+    await until(() => g.calls.some(([name]) => name === 'card'));
+    g.grants.emit(state);
+    gate.resolve();
+    for (let n = 0; n < 20; n++) await tick();
+    assert.equal(g.calls.some(([name]) => name === 'investigate'), false);
+    assert.equal(g.manager.list().running, null);
+    assert.equal(g.entries.at(-1).reason, `grant-${state}`);
+    const r = await commandCall();
+    await runningCommand(r);
+    r.grants.emit(state);
+    await until(() => r.calls.some(([name]) => name === 'stop'));
+  });
+}
+
+test('a grant revoke or call end during a proposal wait leaves no pending command', async () => {
+  for (const wait of ['context', 'append']) {
+    for (const lose of [(f) => f.grants.emit('revoked'), (f) => f.manager.endCall()]) {
+      const gate = deferred(); let reached = false;
+      const hold = async (value) => { reached = true; await gate.promise; return value; };
+      const f = await commandCall(wait === 'context'
+        ? { context: () => hold({ repository_id: 7, repo: 'owner/notes-api', sha: SHA, test_command: 'npm test' }) }
+        : { append: (row) => row.state === 'proposed' ? hold() : undefined });
+      const result = propose(f);
+      await until(() => reached);
+      lose(f);
+      gate.resolve();
+      assert.equal((await result).status, 409, wait);
+      assert.deepEqual(f.manager.list().pending, [], wait);
+    }
+  }
+  // the same after investigateAvailable() and when the context read fails
+  for (const over of ['available', 'context']) {
+    let f;
+    const lose = () => f.grants.emit('revoked');
+    f = await commandCall(over === 'context' ? { context: () => { lose(); throw new Error('read failed'); } } : {});
+    if (over === 'available') f.readSource.investigateAvailable = async () => { lose(); return false; };
+    assert.deepEqual(await propose(f), { status: 409, text: 'Needs elevation' }, over);
+  }
+});
+
+test('a grant revoke leaves a spoken investigation alone, pending or running', async () => {
+  const spoken = async () => {
+    const grants = fakeGrants(), f = setup({ grants, elevated: true });
+    return { ...f, grants, p: await ready(f) };
+  };
+  const waiting = await spoken();
+  waiting.grants.emit('revoked');
+  assert.equal(waiting.manager.list().pending[0].id, waiting.p.id);
+  const f = await spoken();
+  await approve(f, f.p);
+  await until(() => f.manager.list().running?.state === 'running');
+  f.grants.emit('revoked');
+  for (let n = 0; n < 20; n++) await tick();
+  assert.equal(f.manager.list().running.state, 'running');
+  assert.equal(f.calls.some(([name]) => name === 'stop'), false);
+});
+
+test('a command is not proposed on a dead call or beside a running one', async () => {
+  const grants = fakeGrants(), dead = setup({ grants, elevated: true });
+  await dead.manager.recover();
+  await dead.manager.startCall(1, { binding: BINDING, isLive: () => false, view: dead.readSource,
+    grantCtx: { sessionId: 's1', linkHash: 'h1', projectId: 'repo:7' } });
+  assert.deepEqual(await propose(dead), { status: 409, text: 'The call has ended.' });
+  const f = await commandCall();
+  await runningCommand(f);
+  assert.deepEqual(await propose(f), { status: 409, text: 'An investigation is already pending or in progress.' });
+});
+
+test('command_started stays true, and a cut tail with no newline is dropped whole', async () => {
+  let current = { state: 'running', pods_gone: false, tests: null, usage: { run_tests: 1 } };
+  const f = await commandCall({ state: () => current });
+  await runningCommand(f);
+  await nextPoll(f);
+  current = done({ tests: testRun('y'.repeat(200001)), usage: { run_tests: 0 } });
+  await nextPoll(f);
+  assert.equal(f.entries.at(-1).command_started, true);
+  const item = f.manager.list().history.at(-1);
+  assert.equal(item.state, 'completed');
+  assert.equal('output' in item, false);
+});
+
+test('the command output is redacted before it is capped', async () => {
+  let current = { state: 'running', pods_gone: false, tests: null };
+  const f = await commandCall({ state: () => current });
+  await runningCommand(f);
+  const value = 'SyntheticSecretValue', end = `${'z '.repeat(49)}z\n`.repeat(199);
+  // the last 20,000 characters start in the middle of the value
+  const tail = `${'a\n'.repeat(100)}password=${value}\n${'b '.repeat(50).slice(0, 20000 - end.length - 12)}\n${end}`;
+  assert.ok(tail.slice(-20000).startsWith(value.slice(-10)));
+  current = done({ tests: testRun(tail) });
+  await nextPoll(f);
+  const { output } = f.manager.list().history.at(-1);
+  assert.equal(output.length, 20000);
+  assert.doesNotMatch(output, /SecretValue|Value\n/);
+});
+
+test('record rows carry the grant and exit code, never the output; the newest output is redacted and capped', async () => {
+  let current = { state: 'running', pods_gone: false, tests: null };
+  const f = await commandCall({ state: () => current });
+  await runningCommand(f);
+  current = done({ tests: testRun(`${'x'.repeat(3_000_000)}\nTAILTEXT password=hunter2\nlast line`) });
+  await nextPoll(f);
+  const item = f.manager.list().history.at(-1);
+  assert.equal(item.state, 'completed');
+  assert.ok(item.output.length <= 20000);
+  assert.match(item.output, /TAILTEXT[\s\S]*last line$/);
+  assert.doesNotMatch(item.output, /hunter2|xxxx/);
+  assert.equal(f.events.filter((e) => e.type === 'investigation-updated').at(-1).investigation.output, item.output);
+  assert.deepEqual(item.test_sentences, ['npm test: 2 passed, 1 failed, 0 skipped.']);
+  const last = f.entries.at(-1);
+  assert.equal(last.grant_id, 'g1');
+  assert.equal(last.approved_by, 'owner@example.com');
+  assert.equal(last.tests[0].exit_code, 1);
+  assert.doesNotMatch(JSON.stringify(f.entries), /TAILTEXT|last line|"output"/);
+  assert.equal(f.calls.some(([name]) => name === 'brain'), false);
+  current = { state: 'running', pods_gone: false, tests: null };
+  await runningCommand(f);
+  current = done({ tests: testRun('second') });
+  await nextPoll(f);
+  assert.deepEqual(f.manager.list().history.filter((entry) => entry.output).map((entry) => entry.output), ['second']);
+});
+
+test('a command run result without a tail completes', async () => {
+  let current = { state: 'running', pods_gone: false, tests: null };
+  const f = await commandCall({ state: () => current });
+  await runningCommand(f);
+  current = done({ tests: testRun() });
+  await nextPoll(f);
+  const item = f.manager.list().history.at(-1);
+  assert.equal(item.state, 'completed');
+  assert.equal('output' in item, false);
+});
+
+for (const [calls, started, sentence] of [[1, true, 'The command was started; no result was captured.'],
+  [0, false, 'No tests were run.'], [undefined, undefined, 'I could not tell whether the command ran.']]) {
+  test(`revoke with run_tests ${calls} and no result says so`, async () => {
+    let gone = false;
+    const f = await commandCall({ state: () => ({ state: gone ? 'stopped' : 'running', pods_gone: gone, tests: null,
+      ...(calls === undefined ? {} : { usage: { run_tests: calls } }) }), stop: () => { gone = true; return {}; } });
+    await runningCommand(f);
+    f.grants.emit('revoked');
+    await until(() => !f.manager.list().running);
+    const last = f.entries.at(-1);
+    assert.equal(last.state, 'stopped');
+    assert.equal(last.command_started, started);
+    assert.deepEqual(f.manager.list().history.at(-1).test_sentences, [sentence]);
+  });
+}
+
+test('recovery keeps grant_id on the stopping and final rows', async () => {
+  const first = await commandCall();
+  await runningCommand(first);
+  const item = first.entries.at(-1);
+  const f = setup({ unfinished: [item], state: () => ({ state: 'stopped', pods_gone: true, tests: null }) });
+  await f.manager.recover();
+  assert.deepEqual(f.entries.map((entry) => [entry.state, entry.grant_id]), [['stopping', 'g1'], ['stopped', 'g1']]);
+});
+
+test('nested counts are read for any run, and a spoken run gets no grant or output', async () => {
+  let current = { state: 'running', pods_gone: false, tests: null };
+  const f = setup({ state: () => current });
+  const p = await ready(f);
+  await approve(f, p);
+  await until(() => f.manager.list().running?.state === 'running');
+  current = done({ tests: testRun('TAILTEXT') });
+  await nextPoll(f);
+  const item = f.manager.list().history.at(-1);
+  assert.deepEqual(item.test_sentences, ['npm test: 2 passed, 1 failed, 0 skipped.']);
+  for (const key of ['grant_id', 'output', 'command_started']) assert.equal(key in item, false, key);
+  await until(() => f.calls.some(([name]) => name === 'brain'));
 });

@@ -325,7 +325,11 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       return;
     }
     const sendList = (manager) => {
-      const reply = (list) => json(res, 200, { ...list, can_approve: roles.has(email, 'approver') });
+      // #216: a command run's output is for the page; a CLI caller may be a coding agent that would read it
+      const bare = (entry) => { if (!entry?.grant_id) return entry; const { output, report, ...rest } = entry; return rest; };
+      const forCaller = (list) => manager !== investigations || req.headers.authorization === undefined ? list
+        : { ...list, running: bare(list.running), active: list.active?.map(bare), history: list.history?.map(bare) };
+      const reply = (list) => json(res, 200, { ...forCaller(list), can_approve: roles.has(email, 'approver') });
       const list = () => manager === actions ? manager.list(false, email) : manager.list();
       if (!allowed) return reply(list());
       bind(query.get('project')).then((binding) => reply(mine(list(), binding))).catch(readFailed(res));
@@ -526,17 +530,24 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       return json(res, 403, { error: 'project-not-allowed' });
     }
     if (call && schedule && req.method === 'GET' && url === '/api/call/grant') {
-      const status = !allowed || (call.running && call.project?.id === project) ? { ...call.grantStatus(email), generation: call.generation }
+      const own = !allowed || (call.running && call.project?.id === project);
+      const commands = (own && investigations?.commandTargets?.()) || [];
+      const status = own ? { ...call.grantStatus(email), generation: call.generation, ...(commands.length ? { commands } : {}) }
         : { grant: null, pending: false, can_verify: false, scheduled: false, display_ready: false };
       return json(res, 200, { ...status, can_approve: roles.has(email, 'approver') });
     }
-    const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke)$/.exec(url);
+    const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke|command)$/.exec(url);
     if (pairing) {
       if (!roles.has(email, 'approver') || !sameOriginStrict(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       readJson(req).then(async (body) => {
         if (!body || body.generation !== call.generation) return json(res, 409, { error: 'stale-generation' });
         if (allowed && call.project?.id !== query.get('project')) return json(res, 409, { error: 'not-this-project' });
         const verb = pairing[1];
+        if (verb === 'command') { // #216: propose the configured test command; approval is a separate click
+          if (!investigations?.requestCommand) return json(res, 404, { error: 'not-found' });
+          const result = await investigations.requestCommand(email, { generation: body.generation, repository_id: body.repository_id });
+          return json(res, result.status, result.status === 202 ? { ok: true } : { error: result.text });
+        }
         const { status, error, grant, revoked } = await (verb === 'request' ? call.requestPairing(email, body.scope)
           : verb === 'verify' ? call.verifyPairing(email, body.code) : call.revokeGrant(email, body.grant_id));
         return json(res, status, { ...(error ? { error } : { ok: true }), ...(grant ? { grant } : {}), ...(revoked ? { revoked } : {}) });
@@ -780,7 +791,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
       }, displayName: email => names?.[email] });
     await actions.recover();
     if (scope.investigations_enabled) {
-      investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
+      investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind, grants });
       await investigations.recover();
     }
   }

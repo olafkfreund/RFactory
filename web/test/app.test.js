@@ -530,7 +530,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
-      'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
+      'grant-verify-button', 'grant-code', 'grant-revoke', 'grant-commands', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
   const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
@@ -617,6 +617,51 @@ test('elevation controls get generation from grant status, scope mutations and c
     assert.equal(get('schedule-link').value, '');
     if (!projects) assert.ok(!p.urls().includes('/api/call/status'));
   }
+});
+
+test('#216 a run-tests button per repository shows only to an approver with a tests grant and posts its id', async (t) => {
+  const grants = '/api/call/grant';
+  const grant = { grant_id: 'grant-1', granted_by: 'a', scope: 'read', expires_at: 2000000000000 };
+  const state = { grant, pending: false, scheduled: true, can_approve: true, can_verify: false, display_ready: true, generation: 42,
+    commands: [{ repository_id: 7, label: '<b>notes-api' }, { repository_id: 8, label: 'web' }] };
+  const p = await projectPage(t, '/', { config: { projects: false }, elevation: true,
+    routes: { [grants]: [200, state], [`${grants}/command`]: [200, { ok: true }] } });
+  const buttons = () => p.byId['grant-commands'].all().filter((node) => node.tag === 'button');
+  const refresh = async () => { p.streams[0].send({ type: 'grant-updated', state: 'granted' }); await settle(); };
+  assert.equal(buttons().length, 0, 'read scope');
+  for (const scope of ['branch-write', 'tests']) {
+    grant.scope = scope;
+    await refresh();
+    await refresh();
+    assert.deepEqual(buttons().map((node) => node.textContent), ['Run tests · <b>notes-api', 'Run tests · web']);
+  }
+  const kept = buttons()[0];
+  await refresh();
+  assert.equal(buttons()[0], kept, 'an unchanged list keeps its buttons, and so the focus');
+  await buttons()[0].listeners.click();
+  await settle();
+  const post = p.requests.find(([method, url]) => method === 'POST' && url === `${grants}/command`);
+  assert.deepEqual(post[2], { repository_id: 7, generation: 42 });
+  state.can_approve = false;
+  await refresh();
+  assert.equal(buttons().length, 0, 'not an approver');
+  state.can_approve = true;
+  state.grant = null;
+  await refresh();
+  assert.equal(buttons().length, 0, 'no grant');
+});
+
+test('#216 a command run shows its output as text and its proposer without the not-verified note', () => {
+  const { doc, byId } = shim();
+  for (const id of ['investigation', 'investigation-list']) byId[id] = new Node('x');
+  const output = '<img src=x onerror=1>\nFAIL one';
+  handleCall(doc, { type: 'investigation-updated', investigation: { id: 'c1', grant_id: 'g1', state: 'completed', repo: 'o/r', sha: 'a'.repeat(40),
+    request: 'Run.', proposed_by: 'a@example.com', limits: {}, output } });
+  const list = byId['investigation-list'];
+  assert.ok(list.all().some((node) => node.tag === 'pre' && node.textContent === output));
+  assert.equal(list.all().some((node) => node.tag === 'img'), false);
+  assert.ok(list.textContent.includes('Proposed by a@example.com'));
+  assert.ok(!list.textContent.includes('not verified'));
 });
 
 test('pairing eligibility refreshes during a live call and Verify is restricted to its requester', async (t) => {

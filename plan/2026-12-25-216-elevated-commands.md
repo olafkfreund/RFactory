@@ -202,9 +202,46 @@ record rows with `grant_id` are ignored by the old code.
 
 ## Deviations
 
-None yet.
+- Step 3: `web/call.js` passes `grantCtx` to `investigations.startCall` only when
+  the call has a project binding. Command runs are project-only, and the
+  existing whole-target assertion for unbound calls stays unchanged.
+- Step 2: `requestCommand` also requires the call to be live, not only the same
+  generation.
+- Step 2: a cut tail with no newline is dropped whole, and a `command_started`
+  of true is not lowered by a later state read.
+- Step 2: a send refused only because `grants.check` stopped matching, with no
+  event, is recorded with the existing reason "call ended before sending". The
+  real grant manager always emits an event, which records `grant-<state>`.
+- Review: `GET /api/investigations` drops `output` and `report` from command-run
+  entries when the request carries `Authorization` (a CLI session). The spec
+  says the output is shown on the page.
 
 ## Evidence
+
+Red, then green, with `node --test <files>` (timeout on every run; host load 105-140).
+
+- Step 1, `core/test/actions.test.js`: red 77 pass, 1 fail; green 78/78.
+  `core/test/scope.test.js`: red 67 pass, 1 fail; green 68/68. A first run of
+  both under a 120 s limit was killed (exit 143) and gave no result.
+- Step 2, `web/test/investigations.test.js`: red 104 pass, 13 fail (the new
+  tests); the agent-tools test red, 1 fail. Green with `agent-tools.test.js`
+  144/144, twice. One earlier green-phase run had 1 failure in the existing
+  "spoken investigation follows the live call with no target"; it passed in the
+  next two runs and in the full suite (load-sensitive wait, not changed).
+- Step 3, `server.test.js` and `call.test.js`: red 309 pass, 2 fail; one green
+  attempt 310 pass, 1 fail (unbound `grantCtx`, see Deviations); green 311/311.
+- Step 4, `app.test.js`: red 75 pass, 2 fail; green 77/77.
+- Step 5: `grep -n elevated_commands_enabled docs/operator-guide.md` finds the key.
+- Full suites: `cd core && node --test` 796 tests, 795 pass, 0 fail, 1 skipped;
+  `cd web && node --test` 1014 tests, 1012 pass, 0 fail, 2 skipped.
+- Review fixes, `node --test test/investigations.test.js test/app.test.js
+  test/server.test.js`: red 322 pass, 3 fail (buttons, CLI list, and a wrong
+  precondition in the new cap test); one run 324 pass, 1 fail (cap test filler
+  was itself redacted); green 325/325. Ten mutations of `investigations.js`
+  (re-checks, grant filters, redact/cap order, live, slot, `command_started`,
+  cut tail) each gave 1 failure.
+- Full suites after the fixes: core 796 tests, 795 pass, 0 fail, 1 skipped;
+  web 1020 tests, 1018 pass, 0 fail, 2 skipped.
 
 ## Review triage
 
@@ -233,3 +270,27 @@ Each finding checked against the code; none rejected outright.
 - A tail-less item would throw in `readState` (low): fixed, string check.
 - `requestCommand` omitted availability, context and revalidate checks (low): fixed.
 - Unbound calls (low): fixed, same as claude-correct.
+
+Rounds below: each checked against the code.
+
+### claude-correct r1 (diff)
+
+- Run tests buttons are rebuilt on every 5 s refresh, dropping focus and clicks
+  (low): fixed, rebuilt only when the offered list changes; app test.
+
+### claude-secure r1 (diff)
+
+- Command output reaches CLI sessions through `GET /api/investigations` (low):
+  fixed, see Deviations; server test.
+
+### claude-proof r1
+
+- `requestCommand` re-checks untested (medium): test added.
+- `grant_id` filters in the grant subscriber untested (medium): test added.
+- 20,000 cap and redaction-before-cut untested (medium): test added.
+- Dropping `own &&` in `GET /api/call/grant` leaks `commands` (low): rejected.
+  `commands` is spread only in the `own ?` branch, so another project never gets
+  it, and `server.test.js` already asserts that for a second project.
+- Live, running-slot, `command_started` and cut-tail branches untested (low):
+  tests added.
+- Three clauses that could not change a result (low): deleted.
