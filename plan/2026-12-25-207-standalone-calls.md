@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 207
 spec: spec/2026-12-25-207-standalone-calls.md
 tiers:
