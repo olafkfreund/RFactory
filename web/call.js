@@ -394,6 +394,14 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       .catch((error) => logFor(c, `lookup record failed: ${error.message}`));
   }
 
+  // #215: the last 3 spoken exchanges, in memory on this call only; typed turns neither read nor write them.
+  const keep = (c, text) => c.maskLink(text).slice(0, 400); // mask before cutting
+  function remember(c, question, text) {
+    const asked = keep(c, question);
+    const answer = text !== undefined && !containsSpokenCredential(text, redactor) ? keep(c, text) : '[not kept]';
+    c.memory = [...c.memory.filter((entry) => entry.question !== asked), { question: asked, answer }].slice(-3);
+  }
+
   async function lookupAnswer(c, question, generation, choices) {
     const stale = () => c.generation !== generation || c.stopping;
     const deadline = question.arrivedAt + ANSWER_MS;
@@ -401,10 +409,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     const privateReply = (response, state) => typedResult(c, question, generation, state, {
       answer: c.maskLink(response.text), ...(response.sources?.length ? { sources: response.sources } : {}),
     });
+    const others = () => c.memory.filter((entry) => entry.question !== keep(c, question.text));
+    let answered;
     if (!stale() && now() >= deadline) {
       recordLookup(c, question, { outcome: 'timeout', provider: choices[0].provider });
       if (privateTurn) privateReply({ text: SORRY }, 'failed');
-      else await queueSpeech(c, SORRY, generation);
+      else { remember(c, question.text); await queueSpeech(c, SORRY, generation); }
       return;
     }
     const controller = new AbortController();
@@ -458,7 +468,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
         try {
           if (provider === 'anthropic') checkClaudeModel(approved);
           const remaining = usd(budget - c.lookupSpend);
-          const params = { deadline, question: question.text, signal, ...(privateTurn ? { privateTurn: true } : {}) };
+          const history = privateTurn ? [] : question.providerRequest?.secondOpinion ? others() : c.memory;
+          const params = { deadline, question: question.text, signal, ...(privateTurn ? { privateTurn: true } : {}),
+            ...(history.length ? { history } : {}) };
           // Stop must release the queue even if the provider ignores cancellation.
           const result = await Promise.race([aborted, provider !== 'anthropic'
             ? remote[provider](approved, snap, { ...params, onCost: (amount) => { cost = amount; }, lookup: {
@@ -478,6 +490,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
             evidence: answerReads.filter((read) => read.evidence).flatMap((read) => read.evidence) });
           text = checked.text;
           outcome = checked.cut || ctx.roundLimited ? 'answered-partial' : 'answered';
+          answered ??= text;
         } catch (error) {
           cost = error.cost ?? cost;
           if (typeof error.model === 'string') model = redactor.toModel(error.model);
@@ -514,6 +527,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       return;
     }
     if (!interrupted) {
+      remember(c, question.text, answered);
       for (const { provider, model, text, ...response } of responses) {
         if (stale()) return;
         const brief = choices.length > 1 ? firstSentences(text, 2) : text;
@@ -548,6 +562,9 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       const unavailable = (text, provider) => {
         if (record) recordLookup(c, question, { outcome: 'provider-unavailable', provider });
         emit({ type: 'answer', text });
+        // A bare second opinion asks nothing new: adding it would replace the answered entry.
+        const asked = redactor.toModel(request.text.trim());
+        if (lookupsOn && asked) remember(c, asked);
         return queueSpeech(c, text, generation);
       };
       if (request?.secondOpinion) {
@@ -1019,7 +1036,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     // #52: the whole call reads through its project's view
     const target = binding ? { binding, view } : undefined;
     const own = binding && lookupsOn ? lookupsFor(binding) : null;
-    const c = { binding, view: binding ? view : source, provider, providerChoices, providerSelection, lastQuestion: '',
+    const c = { binding, view: binding ? view : source, provider, providerChoices, providerSelection, lastQuestion: '', memory: [],
       sessionId: randomUUID(), linkHash: hashLink(link), projectId: binding ? binding.projectId : null,
       maskLink: (text) => link.startsWith('https://') ? text.replaceAll(link, '[redacted]') : text,
       project: binding && project ? { repositoryId: project.repositoryId, github: own?.githubs.length === 1 ? own.githubs[0] : null,

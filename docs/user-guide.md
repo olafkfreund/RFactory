@@ -68,6 +68,8 @@ Say “Hey Factory, which pull requests are open in alpha-service?”
 
 When lookups are enabled, Factory can read current CFactory data and GitHub data for repositories with a configured connection. Name the repository if it matters to your question. If a GitHub connection is missing, that repository's GitHub data is unavailable. Use the call page to see the answer and any source links. [Project-aware calls, slice B](https://github.com/olafkfreund/RFactory/pull/76)
 
+Factory remembers the last 3 spoken questions and answers of the current call, so a follow-up such as “why is that one blocked?” can be understood. They are sent again to the project’s approved answer provider, shared by everyone in the call, never saved, and gone when the call ends. Typed workspace questions are not included. An answer that looks like it holds a credential is not remembered.
+
 ### Read-only investigation
 
 Say “Hey Factory, investigate why the checkout test is failing in alpha-service.”
