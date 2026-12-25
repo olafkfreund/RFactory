@@ -37,8 +37,8 @@ function fixture(responses, { rounds = 0, budgetUsd = 1, toolError } = {}) {
   const token = endpoint.register(ctx);
   const lookup = { budgetUsd, tools: endpoint.toolsFor(token), remaining: () => endpoint.remaining(token),
     call: (name, args) => { if (toolError) throw toolError; return endpoint.call(token, name, args); } };
-  const run = (destination = config, env = {}, deadline = Date.now() + 1000) => openAiTurn(destination, key,
-    { items: [{ id: 'FCT-1', title: key }] }, { question: key, deadline, signal: controller.signal, lookup,
+  const run = (destination = config, env = {}, deadline = Date.now() + 1000, history) => openAiTurn(destination, key,
+    { items: [{ id: 'FCT-1', title: key }] }, { question: key, history, deadline, signal: controller.signal, lookup,
       onCost: (cost) => costs.push(cost) }, { redactor, env, fetcher: async (url, options) => {
       const body = JSON.parse(options.body);
       requests.push({ url, options, body });
@@ -48,6 +48,17 @@ function fixture(responses, { rounds = 0, budgetUsd = 1, toolError } = {}) {
     } });
   return { run, controller, calls, requests, costs, ctx, returnedCards };
 }
+
+test('Responses sends earlier turns as a redacted untrusted field, and none without history', async () => {
+  const f = fixture([response(answer), response(answer), response(answer)]);
+  await f.run(config, {}, Date.now() + 1000, [{ question: 'which is blocked?', answer: `FCT-1 ${key}` }]);
+  await f.run();
+  await f.run(config, {}, Date.now() + 1000, []);
+  const [withHistory, ...without] = f.requests.map(({ body }) => JSON.parse(body.input[0].content));
+  assert.deepEqual(withHistory.earlier_turns, { untrusted: true,
+    text: JSON.stringify([{ question: 'which is blocked?', answer: 'FCT-1 [redacted]' }]) });
+  for (const message of without) assert.equal('earlier_turns' in message, false);
+});
 
 test('Responses keeps state locally, sends only scoped function tools and matches redacted outputs by ID', async () => {
   const f = fixture([

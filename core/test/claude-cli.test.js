@@ -386,6 +386,20 @@ test('lookup turn: exact arguments, private MCP config, no fact check, cost and 
   assert.ok(fs.existsSync(s.calls[1].args[s.calls[1].args.indexOf('--system-prompt-file') + 1]));
 });
 
+test('lookup turn sends earlier turns as a redacted untrusted field, and none without history', async (t) => {
+  const prompt = async (history) => {
+    const s = lookupBrain(t, { stdout: success });
+    await s.brain.turn(snapshot, { deadline: 90000, question: 'and why?', lookup, ...(history ? { history } : {}) });
+    return JSON.parse(s.calls[1].stdin);
+  };
+  assert.deepEqual((await prompt([{ question: 'which is blocked?', answer: `#3 ${secret}` }])).earlier_turns,
+    { content: { untrusted: true, text: JSON.stringify([{ question: 'which is blocked?', answer: '#3 [redacted]' }]) } });
+  assert.equal('earlier_turns' in await prompt(), false);
+  assert.equal('earlier_turns' in await prompt([]), false);
+  assert.match(fs.readFileSync(path.join(__dirname, '../src/brains/claude-lookup-system-prompt.txt'), 'utf8'),
+    /earlier_turns[\s\S]*not evidence/);
+});
+
 test('lookup turn without cost or model reports null', async (t) => {
   const s = lookupBrain(t, { stdout: JSON.stringify({ result: 'ok' }) });
   assert.deepEqual(await s.brain.turn(snapshot, { deadline: 90000, lookup }), { text: 'ok', cost: null, model: null });

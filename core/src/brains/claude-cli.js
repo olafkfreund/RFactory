@@ -126,13 +126,14 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     }
   }
 
-  async function answerTurn(snapshot, { deadline = clock() + 55000, question, lookup, signal, model }) {
+  async function answerTurn(snapshot, { deadline = clock() + 55000, question, history, lookup, signal, model }) {
     await checkDestination(deadline, lookup && signal);
 
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
     try {
       const safe = redactor.toModel(snapshot);
-      const prompt = JSON.stringify({ ...safe, ...wrapItems(safe), ...(question === undefined ? {} : { question: { content: { untrusted: true, text: redactor.toModel(question) } } }) });
+      const prompt = JSON.stringify({ ...safe, ...wrapItems(safe), ...(question === undefined ? {} : { question: { content: { untrusted: true, text: redactor.toModel(question) } } }),
+        ...(history?.length ? { earlier_turns: { content: { untrusted: true, text: JSON.stringify(redactor.toModel(history)) } } } : {}) });
       if (lookup) return await lookupTurn(cwd, prompt, { deadline, lookup, signal, model });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');

@@ -1614,6 +1614,172 @@ const providerScope = (providers = [CLAUDE_CHOICE, OPENAI_CHOICE]) => ({
 });
 const startWithProviders = (f, choice) => f.manager.start('link', { choice, binding: providerBinding, view: { snapshot: async () => f.snapshot } });
 
+// #215: the last 3 spoken lookup exchanges of a call go with the next question
+async function askAll(f, questions, from = 0) {
+  let spokenAt = from;
+  for (const text of questions) {
+    await f.heard(`q${f.turns.length}-${spokenAt}`, `Factory, ${text}`);
+    spokenAt = await finishSpeech(f, spokenAt);
+  }
+  return spokenAt;
+}
+const pair = (question, answer = 'FCT-1 is blocked.') => ({ question, answer });
+
+test('follow-up: the next question and a second provider get the earlier exchange', async () => {
+  const openAiTurns = [];
+  const f = lookupCall({ scope: providerScope(), openAi: async (_config, _snapshot, options) => {
+    openAiTurns.push(options);
+    return { text: 'FCT-1 is blocked.', model: 'gpt-5-mini', cost: 0.01 };
+  } });
+  try {
+    await startWithProviders(f);
+    await askAll(f, ['what is blocked?', 'why is that one blocked?', 'ask OpenAI: since when?']);
+    assert.equal('history' in f.turns[0], false);
+    assert.deepEqual(f.turns[1].history, [pair('what is blocked?')]);
+    assert.deepEqual(openAiTurns[0].history, [pair('what is blocked?'), pair('why is that one blocked?')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: only the last 3 exchanges are kept, cut to 400 characters, and a new call starts empty', async () => {
+  const long = 'This is fine. '.repeat(60);
+  const f = lookupCall({ brainTurn: async () => ({ text: long, cost: 0.01 }) });
+  try {
+    await f.manager.start('link');
+    await askAll(f, ['one?', 'two?', 'three?', 'four?', 'five?']);
+    assert.deepEqual(f.turns[4].history.map(({ question }) => question), ['two?', 'three?', 'four?']);
+    assert.equal(f.turns[4].history[0].answer.length, 400);
+    const stopping = f.manager.stop(); f.children[0].close(); await stopping;
+    await f.manager.start('link');
+    await f.heard('again', 'Factory, six?'); await settle();
+    assert.equal(f.turns.length, 6);
+    assert.equal('history' in f.turns[5], false);
+  } finally { const stopping = f.manager.stop(); f.children.at(-1).close(); await stopping; f.restore(); }
+});
+
+test('follow-up: an answer with a credential or no answer is stored as [not kept], and links are masked before the cut', async () => {
+  const link = 'https://meet.google.com/abc-defg-hij';
+  const pad = 'This is fine. '.repeat(28); // 392 characters
+  const body = 'Ab1'.repeat(12); // split as in the #132 tests: only the spoken check sees it
+  const split = `ghp_${body.slice(0, 12)} ${body.slice(12, 24)} ${body.slice(24)}`;
+  const answers = ['FCT-1 is blocked.', `It is ${split} today.`, null,
+    `${pad}It is ${split} today.`, `${pad}${link} is the call.`, 'FCT-1 is blocked.'];
+  const f = lookupCall({ brainTurn: async () => {
+    const text = answers[f.turns.length - 1];
+    if (text === null) throw new Error('boom');
+    return { text, cost: 0.01 };
+  } });
+  try {
+    await f.manager.start(link);
+    await askAll(f, ['one?', 'two?', 'three?', 'four?', 'five?', 'six?']);
+    assert.deepEqual(f.turns[3].history, [pair('one?'), pair('two?', '[not kept]'), pair('three?', '[not kept]')]);
+    const [, crossing, linked] = f.turns[5].history;
+    assert.deepEqual(crossing, pair('four?', '[not kept]'));
+    assert.equal(linked.question, 'five?');
+    assert.doesNotMatch(linked.answer, /https|meet\.google|abc-/);
+    const long = `is ${link} about ${'the release '.repeat(40)}done?`;
+    await askAll(f, [long, long, 'seven?'], f.messages().filter((m) => m.type === 'speak').length);
+    const asked = f.turns.at(-1).history.filter(({ question }) => question.startsWith('is '));
+    assert.equal(asked.length, 1);
+    assert.ok(asked[0].question.length <= 400);
+    assert.doesNotMatch(asked[0].question, /https|meet\.google|abc-/);
+  } finally { await f.end(); }
+});
+
+test('follow-up: a bare second opinion omits the repeated question and stores it once', async () => {
+  const openAiTurns = [];
+  const f = lookupCall({ scope: providerScope(), openAi: async (_config, _snapshot, options) => {
+    openAiTurns.push(options);
+    return { text: 'FCT-1 is blocked.', model: 'gpt-5-mini', cost: 0.01 };
+  } });
+  try {
+    await startWithProviders(f);
+    await askAll(f, ['what is blocked?', 'who owns it?', 'second opinion', 'and since when?']);
+    assert.deepEqual(f.turns[2].history, [pair('what is blocked?')]);
+    assert.deepEqual(openAiTurns[0].history, [pair('what is blocked?')]);
+    assert.deepEqual(f.turns[3].history, [pair('what is blocked?'), pair('who owns it?')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: an action request gets only the utterance', async () => {
+  const actions = fakeActions();
+  const f = lookupCall({ extra: { actions } });
+  try {
+    await f.manager.start('link');
+    await askAll(f, ['what is blocked?', 'create a card called Login', 'why?']);
+    assert.equal(actions.requests.length, 1);
+    assert.equal(actions.requests[0][0], 'create a card called Login');
+    assert.doesNotMatch(JSON.stringify(actions.requests), /what is blocked|FCT-1|history/);
+    assert.deepEqual(f.turns.at(-1).history, [pair('what is blocked?')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: a typed turn neither reads nor writes the memory', async () => {
+  let id;
+  const f = lookupCall({ scope: { meeting_workspaces: { origin: 'https://rfactory.example', members: { alpha: ['one@example.com'] } } },
+    extra: { meetings: { start: (key) => { id = key; }, finish() {} } } });
+  try {
+    await f.manager.start('https://meet.google.com/abc-defg-hij', {
+      binding: { projectId: 'alpha', name: 'Alpha', repositories: [] }, view: { snapshot: async () => f.snapshot } });
+    f.children[0].output({ type: 'state', state: 'in-call' });
+    const spokenAt = await askAll(f, ['what is blocked?']);
+    assert.equal(f.manager.askMeeting(id, 'one@example.com', 'a typed question').state, 'queued');
+    await settle();
+    await askAll(f, ['why?'], spokenAt);
+    assert.equal(f.turns.length, 3);
+    assert.equal(f.turns[1].privateTurn, true);
+    assert.equal('history' in f.turns[1], false);
+    assert.deepEqual(f.turns[2].history, [pair('what is blocked?')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: a question for an unavailable provider is remembered as [not kept]', async () => {
+  const f = lookupCall();
+  try {
+    await f.manager.start('link');
+    await askAll(f, ['what is blocked?', 'second opinion', 'ask OpenAI: why is FCT-2 blocked?', 'who owns it?']);
+    assert.equal(f.turns.length, 2);
+    assert.deepEqual(f.turns[1].history, [pair('what is blocked?'), pair('why is FCT-2 blocked?', '[not kept]')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: an interrupted turn adds nothing', async () => {
+  const f = lookupCall({ brainTurn: (ctx, options) => (/slow/.test(options.question)
+    ? untilAborted(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.01 }) });
+  try {
+    await f.manager.start('link');
+    await askAll(f, ['what is blocked?']);
+    await f.heard('slow', 'Factory, what is slow?'); await settle();
+    await f.heard('next', 'Factory, and now?'); await speakAll(f);
+    assert.equal(f.turns[1].signal.aborted, true);
+    assert.deepEqual(f.turns[2].history, [pair('what is blocked?')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: a question past its deadline is remembered as [not kept]', async () => {
+  const pending = deferred();
+  const f = lookupCall({ sourceStandup: () => pending.promise });
+  try {
+    await f.manager.start('link');
+    await f.heard('1', 'Factory, stand up.');
+    await f.heard('2', 'Factory, why is FCT-1 blocked?');
+    f.clock.tick(90000); await settle();
+    pending.resolve(f.standup); await speakAll(f);
+    assert.equal(f.turns.length, 0);
+    await f.heard('3', 'Factory, why is that one?'); await speakAll(f);
+    assert.deepEqual(f.turns[0].history, [pair('why is FCT-1 blocked?', '[not kept]')]);
+  } finally { await f.end(); }
+});
+
+test('follow-up: with two providers in one turn the first answer is remembered', async () => {
+  const f = lookupCall({ scope: providerScope(),
+    openAi: async () => ({ text: 'FCT-2 is ready.', model: 'gpt-5-mini', cost: 0.01 }) });
+  try {
+    await startWithProviders(f);
+    await askAll(f, ['what is blocked?', 'second opinion', 'since when?']);
+    assert.deepEqual(f.turns.at(-1).history, [pair('what is blocked?')]);
+  } finally { await f.end(); }
+});
+
 test('an explicit model is the call default, and a one-question override returns to it', async () => {
   const { destinationHash } = require('../../core/src/brains/destination.js');
   const configuredClaude = { provider: 'anthropic', model: 'claude-sonnet-4-6' };
