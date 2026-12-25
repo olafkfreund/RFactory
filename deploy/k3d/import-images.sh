@@ -8,6 +8,8 @@
 #   - kubelet's image GC removes images no pod uses (the guest images, between desktops): label them pinned.
 #   - pinned images are never reclaimed: each import removes the older versions of the same image, or the node fills up and
 #     kubelet taints every node disk-pressure (deviation 32). Roll back by re-importing from an older commit.
+#     KEEP_OLD=1 keeps them: use it while a live Deployment still pins the previous image (imagePullPolicy: Never).
+#     Rolling back past KEEP_OLD: run this version of the script over the old sources, the old one ignores it.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 NODES=${K3D_NODES:-k3d-factory-server-0 k3d-factory-agent-0}
@@ -26,7 +28,7 @@ for i in "${IMAGES[@]}"; do
     for r in "$ref" "${ref%:*}@$dg"; do docker exec "$n" ctr -n k8s.io images label "$r" io.cri-containerd.pinned=pinned >/dev/null; done
     old=$(docker exec "$n" ctr -n k8s.io images ls | awk -v repo="${ref%:*}" -v keep="$dg" \
       'index($1, repo ":") == 1 || index($1, repo "@") == 1 { if ($3 != keep) print $1 }')
-    [ -z "$old" ] || { echo "$i: removing older versions on $n: $(echo "$old" | wc -l) refs" >&2; echo "$old" | xargs docker exec "$n" ctr -n k8s.io images rm >/dev/null; }
+    [ -z "$old" ] || [ -n "${KEEP_OLD:-}" ] || { echo "$i: removing older versions on $n: $(echo "$old" | wc -l) refs" >&2; echo "$old" | xargs docker exec "$n" ctr -n k8s.io images rm >/dev/null; }
     digests+=("$n=$dg")
     echo "$i $n $ref@$dg"
   done

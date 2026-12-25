@@ -91,6 +91,10 @@
       8801,
       8802
     ],
+    "probe": [
+      "170.114.52.2",
+      "170.114.52.3"
+    ],
     "source": "https://assets.zoom.us/docs/ipranges/Zoom.txt",
     "format": "cidr-lines",
     "fetched": "2026-11-18",
