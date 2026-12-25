@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 57
 tiers:
   1: "standard — new local logic (two-speaker turns and their judge rules) in a pure module with its own unit test"
