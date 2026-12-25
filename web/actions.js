@@ -359,7 +359,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       target?.binding?.projectId === project && target.grantCtx?.isLive() === true;
     if (!agentLive()) return reply(409, 'The call has ended.');
     if (proposal?.action === 'delete_card') return reply(400, "I can't do that."); // call speech only
-    if (!hasAllowedFields(proposal, target.binding.repositories)) return reply(400, "I can't do that.");
+    if (!hasAllowedFields(proposal, target.binding.repositories, scope.stage_stop_enabled === true)) return reply(400, "I can't do that.");
     if (Object.values(proposal.args).flat().some(value => typeof value === 'string' && UNSAFE_DISPLAY.test(value)))
       return reply(400, 'Invalid display character.');
     const view = viewOf(target.binding);
@@ -372,7 +372,7 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       snapshotKeys = new Set(snapshot.items.map(item => item.id));
     }
     return submit(proposal, 'MCP: ' + name, { generation: callGeneration, snapshotKeys, view, agentLive,
-      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), defaultRepositoryOnly: false });
+      origin: Object.freeze({ kind: 'mcp', key_name: safe(name) }), defaultRepositoryOnly: false, stageStop: true });
   }
 
   async function submit(proposal, speaker, {
