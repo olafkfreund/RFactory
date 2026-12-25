@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 154
 spec: spec/2026-12-25-154-mcp-stage-stop.md
 tiers:

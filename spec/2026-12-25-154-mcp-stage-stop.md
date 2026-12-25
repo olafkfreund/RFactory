@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 154
 intent: intent/2026-12-25-154-mcp-stage-stop.md
 ---
