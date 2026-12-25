@@ -531,7 +531,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
-      'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
+      'grant-verify-button', 'grant-code', 'grant-revoke', 'grant-revoke-note', 'grant-commands', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
   const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
@@ -584,6 +584,10 @@ test('elevation controls get generation from grant status, scope mutations and c
     };
     assert.ok(p.urls().includes(grants + suffix));
     assert.equal(get('grant-request').hidden, false);
+    // The nodes here are synthetic, so check the shipped page has the warning.
+    assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8'),
+      /id="grant-revoke-note"[^>]*>Revoke may also discard a running plan, which cannot be undone\.</);
+    assert.equal(get('grant-revoke-note').hidden, true);
     assert.equal(get('grant-verify').hidden, true);
     get('grant-scope').value = 'tests';
     state.pending = true;
@@ -604,6 +608,7 @@ test('elevation controls get generation from grant status, scope mutations and c
     await settle();
     assert.match(get('grant-status').textContent, /Elevated.*tests.*<script>owner.*expires/);
     assert.equal(get('grant-revoke').hidden, false);
+    assert.equal(get('grant-revoke-note').hidden, false);
     await p.click('grant-revoke');
     mutation('POST', `${grants}/revoke`, { grant_id: 'grant-1', generation: 42 });
     assert.equal(get('schedule-slots').all().some((node) => node.tag === 'img'), false);
@@ -618,6 +623,51 @@ test('elevation controls get generation from grant status, scope mutations and c
     assert.equal(get('schedule-link').value, '');
     if (!projects) assert.ok(!p.urls().includes('/api/call/status'));
   }
+});
+
+test('#216 a run-tests button per repository shows only to an approver with a tests grant and posts its id', async (t) => {
+  const grants = '/api/call/grant';
+  const grant = { grant_id: 'grant-1', granted_by: 'a', scope: 'read', expires_at: 2000000000000 };
+  const state = { grant, pending: false, scheduled: true, can_approve: true, can_verify: false, display_ready: true, generation: 42,
+    commands: [{ repository_id: 7, label: '<b>notes-api' }, { repository_id: 8, label: 'web' }] };
+  const p = await projectPage(t, '/', { config: { projects: false }, elevation: true,
+    routes: { [grants]: [200, state], [`${grants}/command`]: [200, { ok: true }] } });
+  const buttons = () => p.byId['grant-commands'].all().filter((node) => node.tag === 'button');
+  const refresh = async () => { p.streams[0].send({ type: 'grant-updated', state: 'granted' }); await settle(); };
+  assert.equal(buttons().length, 0, 'read scope');
+  for (const scope of ['branch-write', 'tests']) {
+    grant.scope = scope;
+    await refresh();
+    await refresh();
+    assert.deepEqual(buttons().map((node) => node.textContent), ['Run tests · <b>notes-api', 'Run tests · web']);
+  }
+  const kept = buttons()[0];
+  await refresh();
+  assert.equal(buttons()[0], kept, 'an unchanged list keeps its buttons, and so the focus');
+  await buttons()[0].listeners.click();
+  await settle();
+  const post = p.requests.find(([method, url]) => method === 'POST' && url === `${grants}/command`);
+  assert.deepEqual(post[2], { repository_id: 7, generation: 42 });
+  state.can_approve = false;
+  await refresh();
+  assert.equal(buttons().length, 0, 'not an approver');
+  state.can_approve = true;
+  state.grant = null;
+  await refresh();
+  assert.equal(buttons().length, 0, 'no grant');
+});
+
+test('#216 a command run shows its output as text and its proposer without the not-verified note', () => {
+  const { doc, byId } = shim();
+  for (const id of ['investigation', 'investigation-list']) byId[id] = new Node('x');
+  const output = '<img src=x onerror=1>\nFAIL one';
+  handleCall(doc, { type: 'investigation-updated', investigation: { id: 'c1', grant_id: 'g1', state: 'completed', repo: 'o/r', sha: 'a'.repeat(40),
+    request: 'Run.', proposed_by: 'a@example.com', limits: {}, output } });
+  const list = byId['investigation-list'];
+  assert.ok(list.all().some((node) => node.tag === 'pre' && node.textContent === output));
+  assert.equal(list.all().some((node) => node.tag === 'img'), false);
+  assert.ok(list.textContent.includes('Proposed by a@example.com'));
+  assert.ok(!list.textContent.includes('not verified'));
 });
 
 test('pairing eligibility refreshes during a live call and Verify is restricted to its requester', async (t) => {
@@ -1040,6 +1090,20 @@ test('GitHub mode: no call panel, no streams, only /api/config-driven standup re
   assert.equal(p.streams.length, 0);
 });
 
+test('GitHub mode with calls on keeps the call panel: Join posts with the action header', async (t) => {
+  const p = await projectPage(t, '/', { config: { source: 'github', projects: false, listen: 'auto' }, elevation: true,
+    routes: { '/api/standup': [200, { ...base, items: [], unknown: [] }], '/api/call': [202, { ok: true }] } });
+  assert.notEqual(p.byId.call.hidden, true);
+  assert.equal(p.streams.length, 1);
+  p.byId['call-link'].value = 'https://meet.google.com/abc-defg-hij';
+  p.byId['call-listen'].value = 'auto';
+  await p.click('call-join');
+  const i = p.requests.findIndex(([method, url]) => method === 'POST' && url === '/api/call');
+  assert.ok(i >= 0);
+  assert.equal(p.headers[i]['X-RFactory-Action'], '1');
+  assert.equal(p.byId['call-elevation'].hidden, true);
+});
+
 test('GitHub reply renders the five lists, hides the CFactory sections and shows the summary', () => {
   const { doc, byId } = shim();
   for (const id of ['stale', 'summary-card']) byId[id] = new Node('x');
@@ -1070,6 +1134,8 @@ test('standalone page: highlights destination for all five sources', async (t) =
       assert.equal(byId.destination.textContent, serverDestination);
       render(doc, { ...reply, destination: 'ollama qwen2.5 (rfactory-host)' });
       assert.equal(byId.destination.textContent, 'Summary counts by the server; highlights chosen by ollama qwen2.5 (rfactory-host) and checked against the list.');
+      render(doc, { ...reply, destination: 'the call' });
+      assert.equal(byId.destination.textContent, 'Answer given in the call.');
     });
   }
 });

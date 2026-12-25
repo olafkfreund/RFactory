@@ -295,6 +295,8 @@ function loadScope(file, env = process.env, secrets = [], extras = {}) {
   if (scope.investigations_enabled !== true && env.RFACTORY_INVESTIGATIONS && env.RFACTORY_INVESTIGATIONS !== 'off') throw new Error('investigations-enabled-env');
   // an investigation creates a card and a run with the write key, so "writes off" turns it off too
   if (scope.investigations_enabled === true && !scope.writes_enabled) throw new Error('investigations-need-writes');
+  if (Object.hasOwn(scope, 'elevated_commands_enabled') && typeof scope.elevated_commands_enabled !== 'boolean') throw new Error('elevated-commands-enabled');
+  if (scope.elevated_commands_enabled === true && scope.investigations_enabled !== true) throw new Error('elevated-commands-need-investigations');
   if (Object.hasOwn(scope, 'notes_enabled') && typeof scope.notes_enabled !== 'boolean') throw new Error('notes-enabled');
   if (scope.notes_enabled === true && env.RFACTORY_NOTES !== 'on') throw new Error('notes-enabled');
   if (scope.notes_enabled !== true && env.RFACTORY_NOTES && env.RFACTORY_NOTES !== 'off') throw new Error('notes-enabled-env');

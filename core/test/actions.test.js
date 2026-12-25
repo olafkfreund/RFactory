@@ -129,7 +129,7 @@ test('hard-tier intake retries planning before queued code, and stopping code st
 test('stop effects name the stage and service and reserve no work', () => {
   for (const [stage, status, text] of [
     ['plan', 'queued', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves."],
-    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; the stop holds the later stages."],
+    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; CFactory may discard it instead, which cannot be undone."],
     ['code', 'dispatched', "Stop the build on FCT-9, 'Dark theme', in AIFactory. Later stages will not start by themselves."],
     ['test', 'dispatched', "Stop the tests on FCT-9, 'Dark theme', in TFactory. Later stages will not start by themselves."],
   ]) {
@@ -260,6 +260,29 @@ test('investigation payload accepts only the approved shape and scope', () => {
   assert.match(investigationApprovalText(payload), /owner\/notes-api @ aaaaaaa: Why do tests fail\?/);
   assert.match(investigationApprovalText({ ...payload, request: 'Find out why the tests fail.' }), /tests fail\. Read-only;/);
   assert.match(investigationApprovalText({ ...payload, test_command: null, show_log: false }), /no tests: none configured/);
+});
+
+test('a command-run payload needs the switch, one test call and a command', () => {
+  const scope = { investigations_enabled: true, elevated_commands_enabled: true, source: { kind: 'cfactory', repository_id: 2 } };
+  const check = { scope, repo: 'owner/notes-api', redactor: makeRedactor([]) };
+  const payload = { id: 'proposal-1', kind: 'investigate', repo: 'owner/notes-api', sha: 'a'.repeat(40),
+    request: 'Run it.', test_command: 'npm test', limits: { ...INVESTIGATION_LIMITS, test_calls: 1 },
+    show_log: false, proposed_by: 'a@example.com', proposed_at: '2026-11-24T10:00:00.000Z',
+    expires_at: '2026-11-24T10:10:00.000Z', grant_id: 'grant-1' };
+  const ok = (p, c = check) => validateInvestigation(p, c).ok;
+  assert.equal(ok(payload), true);
+  assert.equal(ok({ ...payload, project_id: 'p', repository_id: 1 }), true);
+  assert.equal(ok(payload, { ...check, scope: { ...scope, elevated_commands_enabled: false } }), false);
+  assert.equal(ok({ ...payload, limits: { ...INVESTIGATION_LIMITS } }), false);
+  assert.equal(ok({ ...payload, limits: { ...INVESTIGATION_LIMITS, test_calls: 2 } }), false);
+  assert.equal(ok({ ...payload, test_command: null }), false);
+  assert.equal(ok({ ...payload, grant_id: '' }), false);
+  assert.equal(ok({ ...payload, grant_id: 4 }), false);
+  assert.equal(ok({ ...payload, extra: 1 }), false);
+  const { grant_id, ...plainPayload } = payload;
+  assert.equal(ok(plainPayload), false, 'test_calls without a grant');
+  assert.notEqual(hashPayload(payload), hashPayload({ ...payload, grant_id: 'grant-2' }));
+  assert.equal(investigationApprovalText(payload), 'Run `npm test` once in owner/notes-api @ aaaaaaa, in a sandbox, under elevated access. A Claude agent starts it and reports the result. Read-only source; at most 30 minutes, 2 M tokens and 200 turns.');
 });
 
 test('create and update accept exact bounded description text only', () => {

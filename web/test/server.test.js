@@ -515,6 +515,19 @@ test('investigation approve, reject and stop: header, origin, member, approver a
   assert.equal((await get('/api/shares', { method: 'GET' })).status, 404); // one manager does not open the other's routes
 });
 
+test('#216 a command run output and report are listed to the page, not to a CLI session', async (t) => {
+  const run = { id: 'c1', grant_id: 'g1', output: 'OUT', report: { findings: 'QUOTED' } };
+  const spoken = { id: 's1', report: { findings: 'kept' } };
+  const investigations = { list: () => ({ pending: [], running: run, active: [run], history: [run, spoken] }) };
+  const get = await startActions(t, { investigations });
+  const list = async (headers) => (await get('/api/investigations', { method: 'GET', headers })).json();
+  const page = await list({});
+  assert.equal(page.history[0].output, 'OUT');
+  const cli = await list({ authorization: 'Bearer synthetic' });
+  assert.doesNotMatch(JSON.stringify(cli), /OUT|QUOTED/);
+  assert.deepEqual([cli.running.id, cli.active[0].id, cli.history[1]], ['c1', 'c1', spoken]);
+});
+
 test('investigations are composed only when on, and recover before they are returned', async () => {
   const { composeWrites } = require('../server.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-investigations-'));
@@ -862,6 +875,79 @@ test('pairing HTTP routes enforce roles, strict origin, generation and project, 
   assert.deepEqual(await request('GET', grants), outside);
   const legacy = await start(t, { source, roles, schedule, call: w.call });
   assert.deepEqual(await (await legacy(grants)).json(), { ...outside[1], generation });
+});
+
+test('#216 a command run is offered and started only on the page, by an approver with a tests grant', async (t) => {
+  const { createGrantManager } = require('../grants.js');
+  const { createInvestigationManager } = require('../investigations.js');
+  const { createScheduleRegistry } = require('../schedule.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'call-command-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { publicKey, sign } = await deviceFixture();
+  const member = 'member@example.com';
+  const roles = rolesFor(`${ME},${member}`, ME);
+  const redactor = makeRedactor([]);
+  const record = { append: async () => {}, readDay: async () => [], unfinishedInvestigations: () => [] };
+  const schedule = createScheduleRegistry({ dir, validLink: () => true, projectMode: true });
+  const grantManager = createGrantManager({ record, roles, schedule });
+  const investigations = createInvestigationManager({ readSource: {}, writer: {}, brain: fakeBrain, record, redactor, roles, enabled: true,
+    grants: grantManager, scope: { investigations_enabled: true, elevated_commands_enabled: true, source: { kind: 'cfactory', repository_id: 2 } } });
+  await investigations.recover();
+  const options = { roles, schedule, investigations, cliApprovals: '1', cliDecisionKey: publicKey,
+    callOptions: { grants: grantManager, record, investigations } };
+  const app = await projectApp(t, options);
+  const forRepositories = app.w.source.forRepositories;
+  app.w.source.forRepositories = (...args) => ({ ...forRepositories(...args), investigateAvailable: async () => true,
+    investigationContext: async (id) => ({ repository_id: id, repo: 'o/z', sha: 'a'.repeat(40), test_command: 'npm test' }) });
+  t.after(async () => { if (app.w.call.running) await app.stop(); });
+  const request = async (method, path, { body, project = ALPHA, email = ME, headers = {} } = {}) => {
+    const response = await app.get(`${path}?project=${project}`, { method, body: body && JSON.stringify(body),
+      headers: { Origin: app.get.base, 'Sec-Fetch-Site': 'same-origin', 'x-rfactory-action': '1', ...headers } }, email);
+    return [response.status, await response.json()];
+  };
+  const grants = '/api/call/grant';
+  const now = Date.now();
+  await request('POST', '/api/call/schedules', { body: { link: LINK, starts_at: now - 1000, ends_at: now + 120000 } });
+  assert.equal((await app.begin())[0], 202);
+  const { generation } = app.w.call;
+  const child = app.w.children[0];
+  const output = (msg) => child.stdout.emit('data', `${JSON.stringify(msg)}\n`);
+  output({ type: 'state', state: 'in-call' });
+  output({ type: 'pairing-display', ready: true });
+  const write = child.stdin.write;
+  child.stdin.write = (line) => {
+    if (line.startsWith('{')) {
+      const { type, code_id } = JSON.parse(line);
+      if (type === 'pairing-code') output({ type: 'pairing-result', code_id, displayed: true });
+    }
+    return write(line);
+  };
+  const [, offered] = await request('GET', grants);
+  assert.ok(offered.commands.length >= 1);
+  const [{ repository_id, label }] = offered.commands;
+  assert.ok(Number.isInteger(repository_id) && label && !label.includes('/'));
+  assert.equal('commands' in (await request('GET', grants, { project: BETA }))[1], false);
+  const command = `${grants}/command`;
+  const body = { generation, repository_id };
+  assert.equal((await request('POST', command, { body, email: member }))[0], 403);
+  assert.equal((await request('POST', command, { body, headers: { Origin: 'https://foreign.example' } }))[0], 403);
+  assert.equal((await request('POST', command, { body, headers: { Authorization: 'Bearer cli-session' } }))[0], 403);
+  assert.deepEqual(await request('POST', command, { body }), [409, { error: 'Needs elevation' }]);
+  assert.deepEqual(await request('POST', command, { body: { ...body, generation: generation - 1 } }), [409, { error: 'stale-generation' }]);
+  assert.deepEqual(await request('POST', command, { body, project: BETA }), [409, { error: 'not-this-project' }]);
+  assert.equal((await request('POST', `${grants}/request`, { body: { generation, scope: 'tests' } }))[0], 200);
+  const { code } = app.w.input.filter((line) => line.startsWith('{')).map((line) => JSON.parse(line)).find(({ type }) => type === 'pairing-code');
+  assert.equal((await request('POST', `${grants}/verify`, { body: { generation, code } }))[0], 200);
+  assert.deepEqual(await request('POST', command, { body }), [202, { ok: true }]);
+  const [{ id, hash }] = investigations.list().pending;
+  const cli = await app.get(`/api/investigations/${id}/approve?project=${ALPHA}`, { ...posting({ hash }),
+    headers: { authorization: 'Bearer ' + await sign(), 'x-rfactory-action': 'cli', 'content-type': 'application/json' } }, ME);
+  assert.equal(cli.status, 403);
+  assert.equal(investigations.list().pending.length, 1);
+  const none = await start(t, { source: app.w.source, scope: scope52, call: app.w.call, ...options, investigations: null });
+  const gone = await none(`${command}?project=${ALPHA}`, { ...posting(body),
+    headers: { Origin: none.base, 'Sec-Fetch-Site': 'same-origin', 'x-rfactory-action': '1' } }, ME);
+  assert.equal(gone.status, 404);
 });
 
 test('project start: allowlist before CFactory, exact id only, failures free the slot', async (t) => {
@@ -1754,6 +1840,46 @@ test('composeStandalone refuses each CFactory switch and a missing token, and re
   assert.deepEqual([made[0].bin, made[0].token], ['/bin/x', 'tok-12345678']);
 });
 
+test('composeStandalone allows calls only for github + claude-cli, without the Factory switches', async () => {
+  const { composeStandalone } = require('../server.js');
+  const made = [];
+  const createSource = (o) => { made.push(o); return { async start() {} }; };
+  const scope = { source: { kind: 'github' }, brain: { kind: 'claude-cli' } };
+  const ok = { scope, token: 'tok-12345678', env: { RFACTORY_CALLS: '1' }, createSource };
+  assert.ok(await composeStandalone(ok));
+  made.length = 0;
+  const refused = [
+    ...['writes_enabled', 'investigations_enabled', 'notes_enabled', 'agents', 'meeting_workspaces', 'shares_enabled', 'lookups_enabled']
+      .map((field) => ({ scope: { ...scope, [field]: true } })),
+    { env: { RFACTORY_CALLS: '1', RFACTORY_DESKTOP: '1' } },
+    ...['jira', 'gitlab', 'linear', 'local-git'].map((kind) => ({ scope: { ...scope, source: { kind } } })),
+    ...['ollama', 'openai-compat'].map((kind) => ({ scope: { ...scope, brain: { kind } } })),
+    { scope: { source: { kind: 'github' } } },
+  ];
+  for (const bad of refused) {
+    await assert.rejects(composeStandalone({ ...ok, ...bad }), { message: 'unsupported-scope' }, JSON.stringify(bad));
+  }
+  assert.equal(made.length, 0);
+});
+
+test('standalone github: only an approver from the page origin starts a call', async (t) => {
+  const call = fakeCall();
+  const APPROVER = 'approver@example.com';
+  const request = await listen(t, createApp({ scope: {}, source: { kind: 'github' }, redactor: makeRedactor([]),
+    roles: rolesFor(`${ME},${APPROVER}`, APPROVER), call }));
+  const post = (email, headers) => request('/api/call', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ link: 'https://meet.google.com/abc-defg-hij' }) }, email);
+  const page = { 'X-RFactory-Action': '1', Origin: request.base };
+  for (const [email, headers] of [[ME, page], [APPROVER, { Origin: request.base }], [APPROVER, { ...page, Origin: 'https://evil.example' }]]) {
+    const r = await post(email, headers);
+    assert.equal(r.status, 403);
+  }
+  assert.equal(call.started.length, 0);
+  assert.equal((await post(APPROVER, page)).status, 202);
+  assert.equal(call.started.length, 1);
+});
+
 test('main() starts a GitHub scope with the fake MCP binary; a failing start-up leaks no token', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-github-'));
   const saved = { ...process.env };
@@ -1789,6 +1915,28 @@ test('main() starts a GitHub scope with the fake MCP binary; a failing start-up 
     assert.ok(body.fetched_at && body.truncated === false);
     assert.equal((await fetch(url, { method: 'POST', headers: { 'X-Forwarded-Email': 'x@example.com' } })).status, 403);
   } finally { await new Promise((r) => server.close(r)); }
+  process.env.RFACTORY_CALLS = '1';
+  // what main() hands the call manager: `scope` is what removes the token variable from the bot's environment
+  const callModule = require('../call.js');
+  const { createCallManager } = callModule;
+  let args;
+  callModule.createCallManager = (options) => createCallManager(args = options);
+  let calling;
+  try { calling = await require('../server.js').main(); } finally { callModule.createCallManager = createCallManager; }
+  try {
+    await new Promise((r) => (calling.listening ? r() : calling.once('listening', r)));
+    assert.equal(args.scope?.source.kind, 'github');
+    assert.ok(args.source && args.brain && args.redactor);
+    for (const k of ['avatar', 'listen', 'language']) assert.ok(k in args && args[k] === args.scope[k], k);
+    for (const k of ['actions', 'shares', 'notes', 'investigations', 'desktop', 'meetings']) assert.equal(k in args, false, k);
+    const base = `http://127.0.0.1:${calling.address().port}`;
+    const config = await (await fetch(`${base}/api/config`, { headers: { 'X-Forwarded-Email': ME } })).json();
+    assert.equal(config.source, 'github');
+    assert.equal(config.listen, 'auto');
+    const start = await fetch(`${base}/api/call`, { method: 'POST', headers: { 'X-Forwarded-Email': ME, 'Content-Type': 'application/json',
+      'X-RFactory-Action': '1', Origin: base }, body: JSON.stringify({ link: 'https://meet.google.com/abc-defg-hij' }) });
+    assert.equal(start.status, 403);
+  } finally { await new Promise((r) => calling.close(r)); delete process.env.RFACTORY_CALLS; }
   let written = '';
   process.stderr.write = (chunk, ...rest) => { written += chunk; return stderr.call(process.stderr, chunk, ...rest); };
   const failingPidFile = path.join(dir, 'failing-child.pid');

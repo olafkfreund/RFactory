@@ -34,6 +34,7 @@ const STOP_ACCEPTED = new Map([
 const STOP_REFUSED = new Map([
   ['run_not_found', STOP_CHANGED], ['already_terminal', STOP_CHANGED], ['revision_mismatch', STOP_CHANGED],
   ['stop_in_progress', 'A stop is already in progress for that run.'], ['not_stoppable', 'That run cannot be stopped.'],
+  ['upstream_refused', 'The service refused the stop. Nothing was stopped. Check the board.'],
 ]);
 const NO_STOP_TOOL = 'CFactory cannot stop a stage here. Nothing was sent.';
 // Revoke's stops: a later stage is held before an earlier one ends.
@@ -62,7 +63,7 @@ function stopConfirmationStatus(found, { card_key, args: { stage }, stop }, defa
   return ['stopped', 'stopping'].includes(run.status) ? run.status : null;
 }
 
-function stopResult({ args }, result) {
+function stopResult({ args, stop }, result) {
   const target = `${args.card_key}'s ${{ plan: 'planning', code: 'build', test: 'tests' }[args.stage]}`;
   const { outcome, reason } = result || {};
   const code = STOP_ACCEPTED.has(reason) || STOP_REFUSED.has(reason) ? reason : undefined;
@@ -75,7 +76,8 @@ function stopResult({ args }, result) {
       return { state: outcome, status: 200,
         detail: `The stop of ${target} failed. ${result.detail === NO_STOP_TOOL ? NO_STOP_TOOL : 'Nothing was sent.'}` };
     case 'stopped':
-      return { state: outcome, status: 200, detail: `${target} was stopped. Later stages are held.`, reason: code };
+      return { state: outcome, status: 200, reason: code, detail: `${target} was stopped. Later stages are held.` +
+        (args.stage === 'plan' && stop?.status === 'dispatched' ? ' The plan may have been discarded.' : '') };
     case 'stop accepted': {
       const why = STOP_ACCEPTED.get(reason);
       return { state: outcome, status: 200, reason: code,
@@ -287,14 +289,14 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
       if (attempt === 'unknown') { result = { outcome: 'uncertain' }; break; }
     }
     if (!settled) {
-      settled = stopResult(row, result);
+      settled = stopResult({ ...row, stop: attempt }, result);
       if (!['stopped', 'stop accepted'].includes(settled.state)) settled = { ...settled, detail: failed };
     }
     const { state, detail, reason } = settled;
     const done = safe({ ...row, state, detail, ...(reason ? { reason } : {}) });
     await publishStop(item, done);
     if (state === 'stop accepted' && generation === item.generation)
-      confirmStop({ view: item.view, generation: item.generation, payload: row }, done);
+      confirmStop({ view: item.view, generation: item.generation, payload: { ...row, stop: attempt } }, done);
   }
 
   // One grant's stops run one at a time, and a failure does not stop the next.

@@ -161,8 +161,9 @@ function render(doc, data, now = Date.now()) {
   doc.getElementById('summary').textContent = data.summary && data.summary_error
     ? `${data.summary} No highlights (${data.summary_error}).`
     : data.summary || (data.summary_error ? `No summary (${data.summary_error}). The ${linear ? 'issue list' : jira || localGit ? 'list' : 'board'} above is still current.` : '');
-  doc.getElementById('destination').textContent = sourceKinds.has(doc) && data.destination && data.destination !== 'the server'
+  doc.getElementById('destination').textContent = sourceKinds.has(doc) && data.destination && !['the server', 'the call'].includes(data.destination)
     ? `Summary counts by the server; highlights chosen by ${data.destination} and checked against the list.`
+    : sourceKinds.has(doc) && data.destination === 'the call' ? 'Answer given in the call.'
     : linear ? 'Summary by the server. Counts are taken from Linear issue workflow states.' : localGit ? 'Branch counts are inferred from the local clone.' : jira
     ? 'Summary by the server; counts are taken from Jira.'
     : `Summary by ${data.destination}; card keys, states and counts are checked against the board.`;
@@ -1334,8 +1335,10 @@ function renderInvestigation(doc) {
     const limits = s.limits || {};
     li.appendChild(el(doc, 'div', `Limits: ${limits.minutes} minutes, ${limits.tokens} tokens, ${limits.turns} turns`, 'evidence'));
     li.appendChild(el(doc, 'div', `State: ${investigationStateText(s)}`, 'evidence'));
-    if (!agent && s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by} (display name, not verified)`, 'evidence'));
+    // a command run is proposed on the page by a signed-in approver; other names come from the call
+    if (!agent && s.proposed_by) li.appendChild(el(doc, 'div', `Proposed by ${s.proposed_by}${s.grant_id ? '' : ' (display name, not verified)'}`, 'evidence'));
     for (const sentence of s.test_sentences || []) li.appendChild(el(doc, 'div', sentence, 'evidence'));
+    if (s.output) li.appendChild(el(doc, 'pre', s.output, 'action-payload'));
     if (s.report) {
       const findings = s.report.findings;
       li.appendChild(el(doc, 'pre', typeof findings === 'string' ? findings : JSON.stringify(findings, null, 2), 'action-payload'));
@@ -1447,7 +1450,7 @@ const localTime = (timestamp) => new Date(timestamp).toLocaleString([], { dateSt
 function wireElevation(doc) {
   const get = (id) => doc.getElementById(id);
   if (!get('call-elevation')) return;
-  let grantState, revision = 0, mutatingGrant = false, inCall = false;
+  let grantState, revision = 0, mutatingGrant = false, inCall = false, commandKey = '[]';
   async function refreshGrant(callState) {
     if (callState) inCall = callState === 'in-call';
     const request = ++revision;
@@ -1471,6 +1474,19 @@ function wireElevation(doc) {
     get('grant-verify').hidden = !can_verify || !scheduled || !display_ready || !!grant;
     if (get('grant-verify').hidden) get('grant-code').value = '';
     get('grant-revoke').hidden = !can_approve || !grant;
+    get('grant-revoke-note').hidden = get('grant-revoke').hidden;
+    const commands = get('grant-commands');
+    const shown = can_approve && ['tests', 'branch-write'].includes(grant?.scope) ? state.commands || [] : [];
+    const key = JSON.stringify(shown);
+    if (key === commandKey) return; // rebuilding on every refresh would drop keyboard focus and clicks
+    commandKey = key;
+    while (commands.firstChild) commands.removeChild(commands.firstChild);
+    for (const { repository_id, label } of shown) {
+      const run = el(doc, 'button', `Run tests · ${label}`, 'btn');
+      run.type = 'button';
+      run.addEventListener('click', () => changeGrant('command', { repository_id }));
+      commands.appendChild(run);
+    }
   }
 
   async function loadSchedule() {
@@ -1609,7 +1625,7 @@ function wireCall(doc) {
   doc.getElementById('call-join').addEventListener('click', async () => {
     error.textContent = '';
     try {
-      const r = await fetch('/api/call', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const r = await fetch('/api/call', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RFactory-Action': '1' },
         body: JSON.stringify({ link: doc.getElementById('call-link').value.trim(), listen: doc.getElementById('call-listen').value }) });
       if (!r.ok) error.textContent = `Failed: ${(await r.json()).error}`;
     } catch { error.textContent = 'Failed: network'; }
@@ -1877,7 +1893,8 @@ async function openPage(doc, location, config) {
   }
   if (['github', 'jira', 'gitlab', 'linear', 'local-git'].includes(loaded?.source)) {
     sourceKinds.set(doc, loaded.source);
-    doc.getElementById('call').hidden = true;
+    if (loaded.source === 'github' && loaded.listen) wireCall(doc); // calls on (#207)
+    else doc.getElementById('call').hidden = true;
     doc.getElementById('run').addEventListener('click', () => run(doc));
     if (loaded.writes) {
       storeOf(doc).writes = true;

@@ -364,7 +364,7 @@ test('two accepted stops in the same call are confirmed independently once each'
   assert.deepEqual(f.entries.slice(rowCount).map(row => [row.id, row.state]), [[plan.id, 'stopped'], [tests.id, 'stopped']]);
   assert.deepEqual(f.manager.list().history.map(row => [row.id, row.state]), [[tests.id, 'stopped'], [plan.id, 'stopped']]);
   assert.deepEqual(f.events.slice(eventCount).filter(event => event.type === 'action-result').map(event => event.action.text), [
-    "FCT-9's planning was stopped. Later stages are held.",
+    "FCT-9's planning was stopped. Later stages are held. The plan may have been discarded.",
     "FCT-9's tests was stopped. Later stages are held.",
   ]);
   assert.equal(f.calls.length, 2);
@@ -489,6 +489,7 @@ test('stop outcomes record and speak fixed sentences and return their specified 
     ['refused', 'stop_in_progress', 'provider text', 'refused', 409, 'A stop is already in progress for that run.'],
     ['refused', 'not_stoppable', 'provider text', 'refused', 409, 'That run cannot be stopped.'],
     ['refused', 'provider text', 'provider text', 'refused', 409, 'That run cannot be stopped.'],
+    ['refused', 'upstream_refused', 'provider text', 'refused', 409, 'The service refused the stop. Nothing was stopped. Check the board.'],
     ...['proposal-expired', 'action-expired'].map(reason => ['refused', reason, 'provider text', 'expired', 409, expired]),
     ...[
       ['upstream_stop_unsupported', 'PFactory cannot interrupt a running plan. '],
@@ -510,6 +511,50 @@ test('stop outcomes record and speak fixed sentences and return their specified 
     assertStopSpeech(f, text);
     assert.ok(!JSON.stringify([f.entries, f.events]).includes('provider text'));
   }
+});
+
+test('a stopped plan stop says a running plan may have been discarded, a queued one does not', async () => {
+  const stopped = "FCT-9's planning was stopped. Later stages are held.";
+  for (const [status, text] of [['dispatched', `${stopped} The plan may have been discarded.`], ['queued', stopped]]) {
+    const f = await stopFixture();
+    f.card.stage_runs.plan = { ...stopRun, service: 'pfactory', status };
+    const { action } = await submitStop(f, { action: 'stop_stage', args: { card_key: 'FCT-9', stage: 'plan' } });
+    assert.equal((await approve(f, action)).text, text);
+    assertStopSpeech(f, text);
+  }
+});
+
+test('revoke says discarded when the retried plan stop found it running', async () => {
+  let f;
+  f = await revokeFixture({ stages: ['plan'], stop: (args, count) => {
+    if (count > 1) return { outcome: 'stopped' };
+    f.runs({ plan: running('plan', { revision: 6 }) });
+    return { outcome: 'refused', reason: 'revision_mismatch' };
+  } });
+  await f.run();
+  f.runs({ plan: running('plan', { status: 'queued' }) });
+  await f.revoke();
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.stopRows()[0].detail,
+    "FCT-9's planning was stopped. Later stages are held. The plan may have been discarded.");
+});
+
+test('a retried Revoke stop that is confirmed later still says discarded', async () => {
+  let f;
+  f = await revokeFixture({ stages: ['plan'], stop: (args, count) => {
+    if (count > 1) return { outcome: 'stop accepted' };
+    f.runs({ plan: running('plan', { revision: 6 }) });
+    return { outcome: 'refused', reason: 'revision_mismatch' };
+  } });
+  await f.run();
+  f.runs({ plan: running('plan', { status: 'queued' }) });
+  const timers = stopTimers(f.clock);
+  await f.revoke();
+  f.runs({ plan: running('plan', { status: 'stopped', revision: 7 }) });
+  await timers.fire();
+  assert.equal(f.stopRows()[0].detail,
+    "FCT-9's planning was stopped. Later stages are held. The plan may have been discarded.");
+  assert.equal(f.spoken().at(-1), f.stopRows()[0].detail);
 });
 
 test('project create asks for a repository, then hashes and writes the named target', async () => {

@@ -12,7 +12,7 @@ const validTokens = (number) => Number.isSafeInteger(number) && number >= 0;
 const plain = (value) => value && typeof value === 'object' &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
-async function geminiTurn(config, key, snapshot, { question, deadline, signal, lookup, onCost = () => {} },
+async function geminiTurn(config, key, snapshot, { question, history, deadline, signal, lookup, onCost = () => {} },
   { redactor, env = process.env, fetcher = fetch, now = Date.now }) {
   const approvedModel = config.model;
   let cost = 0;
@@ -31,6 +31,7 @@ async function geminiTurn(config, key, snapshot, { question, deadline, signal, l
   const contents = [{ role: 'user', parts: [{ text: JSON.stringify({
     snapshot: { untrusted: true, text: JSON.stringify(redactor.toModel(snapshot)) },
     question: { untrusted: true, text: redactor.toModel(question) },
+    ...(history?.length ? { earlier_turns: { untrusted: true, text: JSON.stringify(redactor.toModel(history)) } } : {}),
   }) }] }];
   const seen = new Set();
   const destination = config.base_url + '/models/' + approvedModel + ':generateContent';

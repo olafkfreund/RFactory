@@ -44,7 +44,7 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     const name = { plan: 'planning', code: 'build', test: 'tests' }[stage];
     let text = `Stop the ${name} on ${card_key}, '${cardBefore?.title || ''}', in ${SERVICE[stage]}. Later stages will not start by themselves.`;
     if (stage === 'plan' && stateOf(cardBefore, stage) === 'dispatched')
-      text += ' PFactory cannot interrupt a running plan; the stop holds the later stages.';
+      text += ' PFactory cannot interrupt a running plan; CFactory may discard it instead, which cannot be undone.';
     return { startsWork: false, stages: [], github: false, text };
   }
   if (action === 'delete_card') {

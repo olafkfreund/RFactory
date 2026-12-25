@@ -145,10 +145,12 @@ function createAgentTools({ reads, source, redactor, call, readGrant, readMeetin
         const a = actions?.list() || { pending: [], history: [] };
         const s = shares?.list() || { pending: [], running: null, history: [] };
         const i = investigations?.list() || { pending: [], running: null, active: [], history: [] };
-        const active = relevant(i.active);
+        // #216: a command run's report may quote its output, which agent keys do not get
+        const unquoted = (items) => relevant(items).map((item) => { if (!item.grant_id) return item; const { report, ...rest } = item; return rest; });
+        const active = unquoted(i.active);
         answer = { actions: { pending: relevant(a.pending), history: relevant(a.history) },
           shares: { pending: relevant(s.pending), running: relevant([s.running])[0] || null, history: relevant(s.history) },
-          investigations: { pending: relevant(i.pending), running: active[0] || null, active, history: relevant(i.history) }, can_approve: false };
+          investigations: { pending: unquoted(i.pending), running: active[0] || null, active, history: unquoted(i.history) }, can_approve: false };
       } else if (name === 'record') {
         const day = args.day ?? new Date(clock.now()).toISOString().slice(0, 10);
         const pairs = record ? await record.readDay(day, args.after ?? 0) : [];
