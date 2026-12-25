@@ -112,6 +112,12 @@ None yet.
 
 ## Evidence
 
+- `grep -niE "card edits.*(unchanged|do not require)" README.md docs/*.md` → no matches, exit 1 (step 1, O1).
+- `cd core && node --test` → tests 787, pass 786, fail 0, skipped 1.
+- `cd web && node --test` → tests 990, pass 988, fail 0, skipped 2.
+- `graphify update .` → graph.json, graph.html and GRAPH_REPORT.md updated.
+- Post-merge 1 to 8: not run (lead, live).
+
 ## Review triage
 
 claude-plan (verdict NOT READY; all four confirmed against the code and fixed):
