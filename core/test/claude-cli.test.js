@@ -495,3 +495,10 @@ test('an agent argument passes through propose', async (t) => {
   const s = setup(t, { result: JSON.stringify(proposed) });
   assert.deepEqual(await s.brain.propose(snapshot, { request: 'build FCT-3 with Codex' }), proposed);
 });
+
+test('#237: both answering prompts neither claim nor deny a change, a note or sharing', () => {
+  for (const name of ['lookup', 'qa']) {
+    const text = fs.readFileSync(path.join(__dirname, `../src/brains/claude-${name}-system-prompt.txt`), 'utf8');
+    assert.match(text, /request to change a card, take a note or share the screen[\s\S]*never say that RFactory can or cannot do it, or that it was done[\s\S]*say it again aloud in the call, in one sentence starting with "Hey Factory"\. Being asked for facts[\s\S]* is a question: answer it\./, name);
+  }
+});
