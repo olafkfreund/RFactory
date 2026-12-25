@@ -81,6 +81,12 @@ None yet.
 
 ## Evidence
 
+- 1 red: `node --test core/test/hearing.test.js` → 64 pass, 2 fail (the notes list and the #235 test), before the change
+- 1: `node --test core/test/hearing.test.js` → 66 pass, 0 fail
+- O1: `node --test core/test/hearing.test.js` → both heard lines are notes in captions and in settled audio
+- O2: `node --test core/test/hearing.test.js` → eight questions and negations keep their kind
+- O3: `node --test core/test/hearing.test.js` → the notes-off test runs the same lines and passes
+
 ## Review triage
 
 - agy-plan r1: 6 findings

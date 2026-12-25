@@ -52,6 +52,8 @@ function cardTarget(text) {
 }
 // a note request names what to record; a noun use ("a note-taking card", "blocker count") is not one
 const NOTE = new RegExp(`${ASK}(?:(?:take|make|add)\\s+a\\s+note(?![-\\w])(?:\\s*[:,]|\\s+(?:that|to|of|about)\\b|\\s*$)|note(?![-\\w])|decision(?:\\s*[:,]|\\s+(?:is|was)\\b)|we(?:\\s+have|['’]ve)?\\s+decided\\b|action(?:\\s+item)?\\s+for\\s+\\w|blocker(?:\\s*[:,]|\\s+(?:is|on)\\b))`, 'i');
+// #235: "please note an action item for Dev" is often heard as "please know of an ..." or "police know that ..."
+const NOTE_MISHEARD = /^[\s,.:;-]*(?:please[,\s]+know|police[,\s]+(?:know|note))\s+(?:(?:of|that|about)\s+)?(?:(?:an?|the|this)\s+)?(?:action(?:\s+item)?\s+for\s+\w|(?:decision|blocker)(?:\s*[:,.]\s*\w|\s+(?:is|was)\b))/i;
 // the headline request is the whole utterance
 const NOTES = new RegExp(`${ASK}(?:what\\s+did\\s+you\\s+note(?:\\s+down)?|read\\s+(?:me\\s+)?(?:back\\s+)?the\\s+notes|what\\s+are\\s+the\\s+notes)(?:\\s+(?:please|so far))?\\s*[?.!]*$`, 'i');
 const ASK_PROVIDER = /^(?:please\s+)?ask\s+(open\s*ai|claude|gemini|geminy|jemini|gem\s+in\s+i)\b[\s,:-]*(.*)$/i;
@@ -122,7 +124,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const kind = watch ? 'watch' : key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate'
             : stop ? 'stop' : stageStop && !STOP_OTHER_TOPIC.test(addressed) && STOP_UNCLEAR.test(addressed) ? 'stop-clarify'
               : comment ? 'comment' : COMMENT_UNCLEAR.test(addressed) ? 'comment-clarify'
-              : notes && NOTES.test(addressed) ? 'notes' : notes && NOTE.test(addressed) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
+              : notes && NOTES.test(addressed) ? 'notes' : notes && (NOTE.test(addressed) || NOTE_MISHEARD.test(addressed)) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
           const bare = pattern === CAPTION_WAKE && match.index === 0 && BARE.test(match[0]);
           const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest) || bare && (kind === 'note'
             || kind === 'share' && (key || BARE_SHARE.test(addressed)) || kind === 'action' && BARE_ACTION.test(addressed)
