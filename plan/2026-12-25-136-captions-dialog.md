@@ -89,9 +89,22 @@ None yet.
 
 ## Evidence
 
+- `cd bot && RFACTORY_REQUIRE_BROWSER=1 RF_TEST_CHROME=$(command -v chromium) node --test test/run.test.js` -> 82 pass, 0 fail, 0 skipped
+- `node --test desktop/verify/verify.test.js` -> 100 pass, 0 fail
+- `cd bot && npm test` -> 105 pass, 0 fail, 0 skipped
+- `cd core && node --test` -> 786 pass, 0 fail, 1 skipped
+- `cd web && node --test` -> 990 pass, 0 fail
+- `graphify update .` -> exit 0
+- After the diff review: `graphify update .` -> exit 0; `bot` `npm test` -> 104 pass, 1 fail (the `#136` Chromium test, host load
+  above 80), then `test/run.test.js` three times -> 82 pass, 0 fail each; `verify.test.js` 100 pass; `core` 786 pass, 0 fail,
+  1 skipped; `web` 990 pass, 0 fail
+
 ## Review triage
 
 - claude-plan, high, wrong deploy path (factory-gitops): accepted. The guest pins are in `deploy/k8s/rfactory-desktops/runner.yaml`
   (lines 49-51), ArgoCD syncs that path from this repo's main, and `import-images.sh` removes older versions of what it imports.
   Post-merge and Rollback rewritten; the O2 script comment and live-check notes corrected.
 - claude-plan, low, `no-banner` untested: accepted. Added to step 1.
+- claude-diff, round 1: no code defect, one process finding.
+- claude-diff, low, plan still `status: draft` and untracked: accepted, no code change. Left to the lead: record the owner's
+  approval as its own `docs(plan): approve` commit before committing the code.

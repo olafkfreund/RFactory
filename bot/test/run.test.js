@@ -254,13 +254,17 @@ test('Chromium clears only the captions pop-up notice, and only while captions a
       };
       const report = async (on) => { s.call._inner.emit(CALL_EVENTS.captionsState, { on }); await tick(); };
       try {
+        const notices = () => s.out.filter((m) => m.type === 'log' && m.message.startsWith('captions notice:'))
+          .map((m) => m.message.slice('captions notice: '.length));
         // (a) notice first, then captions on: the next tick restores the in-call status
         await banner(NOTICE);
         await advance();
         assert.deepStrictEqual(await read(), [NOTICE, 'status'], 'captions not on yet: left alone');
+        assert.deepStrictEqual(notices(), [], 'nothing reported while captions are off');
         await report(true);
         await advance();
         assert.deepStrictEqual(await read(), ['Participating in Meet', 'status active']);
+        assert.deepStrictEqual(notices(), ['cleared']);
         // (b) captions on first, the notice afterwards: cleared with no new captions event
         await banner(NOTICE);
         await advance();
@@ -271,11 +275,17 @@ test('Chromium clears only the captions pop-up notice, and only while captions a
           await advance();
           assert.deepStrictEqual(await read(), [other, 'status']);
         }
+        assert.deepStrictEqual(notices(), ['cleared', 'absent'], 'only changes: the repeated clear and the two absent ticks report once');
+        await page.locator('#vibeconf-status').evaluate((el) => el.remove());
+        await advance();
+        assert.deepStrictEqual(notices(), ['cleared', 'absent', 'no-banner'], 'a missing element is not absent');
+        await page.setContent('<div id="vibeconf-status" class="status"></div>');
         // (c) on, then off, then the notice: it stays
         await report(false);
         await banner(NOTICE);
         await advance();
         assert.deepStrictEqual(await read(), [NOTICE, 'status']);
+        assert.deepStrictEqual(notices(), ['cleared', 'absent', 'no-banner'], 'nothing reported after captions go off');
         assert.deepStrictEqual(s.out.filter((m) => m.type === 'captions').map((m) => m.on), [true, false]);
       } finally { s.stdin.end(); await s.done; }
     } finally { await browser.close(); }
