@@ -26,6 +26,14 @@ const PROVIDER_ERROR = /api error|rate.?limit|overloaded|authenticat|quota|usage
 const ARGV = ['-p', '--restricted', '--tools', '', '--strict-mcp-config',
   '--no-session-persistence', '--output-format', 'json', '--system-prompt-file', SYSTEM_PROMPT];
 
+// `unknown` repeats whole items, so it goes as ids: titles stay inside the untrusted wrapper.
+function wrapItems(safe) {
+  return { ...(safe.unknown ? { unknown: safe.unknown.map((item) => item.id) } : {}),
+    items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
+      ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
+    })) };
+}
+
 function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.now } = {}) {
   const { home, destination } = scope.brain;
   const env = { PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8' };
@@ -124,9 +132,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
     try {
       const safe = redactor.toModel(snapshot);
-      const prompt = JSON.stringify({ ...safe, items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
-        ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
-      })), ...(question === undefined ? {} : { question: { content: { untrusted: true, text: redactor.toModel(question) } } }) });
+      const prompt = JSON.stringify({ ...safe, ...wrapItems(safe), ...(question === undefined ? {} : { question: { content: { untrusted: true, text: redactor.toModel(question) } } }) });
       if (lookup) return await lookupTurn(cwd, prompt, { deadline, lookup, signal, model });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');
@@ -147,9 +153,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     try {
       const safe = redactor.toModel(snapshot);
       const prompt = JSON.stringify({ ...safe, ...(repositories ? { repositories: repositories.map(({ id, path }) => ({ id, name: path.split('/').at(-1) })) } : {}),
-        items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
-        ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
-      })), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
+        ...wrapItems(safe), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');
       const args = [...ARGV.slice(0, -1), desktop ? DESKTOP_SYSTEM_PROMPT : ACTION_SYSTEM_PROMPT,
@@ -179,9 +183,7 @@ function createClaudeBrain(scope, redactor, { spawn = nodeSpawn, clock = Date.no
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-claude-'));
     try {
       const safe = redactor.toModel(snapshot);
-      const prompt = JSON.stringify({ ...safe, items: (safe.items || []).map(({ title, evidence, source_state, assignees, ...item }) => ({
-        ...item, content: { untrusted: true, text: JSON.stringify({ title, evidence, source_state, assignees }) },
-      })), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
+      const prompt = JSON.stringify({ ...safe, ...wrapItems(safe), request: { content: { untrusted: true, text: redactor.toModel(request) } } });
       const timeout = Math.min(40000, deadline - clock() - 2000);
       if (timeout <= 0) throw new Error('brain-timeout');
       const { stdout, stderr } = await run([...ARGV.slice(0, -1), NOTE_SYSTEM_PROMPT], { cwd, input: prompt, timeout });

@@ -194,9 +194,33 @@ schema change.
 
 ## Deviations
 
-None yet.
+- None in outcome or design. Test-only: the step 3 route test passes the
+  caller to the `listen` helper's email argument, which overrides an
+  `X-Forwarded-Email` header.
 
 ## Evidence
+
+All commands from the worktree root; each with a `timeout`.
+
+1. Red `node --test core/test/cli.test.js`: the new test failed with
+   `error: unsupported-scope`. Green: 17 pass, 0 fail.
+2. Red `node --test core/test/standup.test.js web/test/call.test.js`: 197 pass,
+   2 fail (`speakSnapshot is not a function`; no `answer` event). Green: 199/0.
+3. Red `node --test web/test/server.test.js web/test/call.test.js
+   core/test/claude-cli.test.js`: 333 pass, 7 fail; five are the new or extended
+   tests (`unknown` sent as whole items; token variable present;
+   `unsupported-scope` for github calls; 202 for a member), two are unrelated
+   timeouts under host load (local Git listener, highlights `main()`). First
+   green run: 338/2 (the test helper bug above; local Git 502 again, load
+   average 117). `--test-name-pattern="standalone github|local Git listener"`
+   on server.test.js: 2/0. The full web suite below passes all of them.
+4. Red `node --test web/test/app.test.js`: 75 pass, 1 fail (panel hidden).
+   Green: 76/0.
+5. `node --test core/test/readme.test.js`: 7/0.
+
+Full suites: `cd core && node --test` 797 tests, 796 pass, 0 fail, 1 skipped;
+`cd web && node --test` 1002 tests, 1000 pass, 0 fail, 2 skipped. Then
+`graphify update .`. O6 (live call) is post-merge and was not run.
 
 ## Review triage
 
@@ -218,3 +242,21 @@ None yet.
 - medium, no test proves the source and brain pair: confirmed; rejection cases
   added to step 3.
 - low, `truncated` in call.js is untested: confirmed; assertion added to step 2.
+
+### claude-correct r1 (diff review)
+
+- low, a call answer's snapshot on a standalone page said the call chose
+  highlights: confirmed (app.js `render`, reached from `handleCall`); fixed, it
+  now says "Answer given in the call." CFactory text unchanged. Red
+  `node --test test/app.test.js`: 70 pass, 6 fail; green 76/0.
+
+### claude-secure r1 (diff review)
+
+- No finding was passed to this fix step.
+
+### claude-proof r1 (diff review)
+
+- medium, no test checks what `main()` passes to the standalone call manager:
+  confirmed; the `main()` GitHub test now captures the arguments. Red with
+  `scope`, `redactor` or `listen` removed from a temporary edit of server.js
+  (0 pass, 1 fail each); green 1/0 with server.js restored. No code change.

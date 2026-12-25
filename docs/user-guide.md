@@ -16,6 +16,8 @@ The call status changes to `in-call` once Factory is admitted. Factory introduce
 
 If Meet refuses admission, Factory retries within its join window. If the page reports a final refusal, ask the meeting host to be ready to admit Factory, then try again. [Meet admission issue](https://github.com/olafkfreund/RFactory/issues/49)
 
+On a standalone GitHub installation with calls on, only an approver can **Join**; others see `Failed: forbidden`. Factory answers the standup, what is next and questions about that repository. It cannot change anything, look things up or share a screen.
+
 ## Choose a listening mode
 
 Choose one source from **Listen** before clicking **Join**. The choice lasts for the whole call.
