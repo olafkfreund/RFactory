@@ -22,7 +22,7 @@ Work follows intent -> spec -> plan: see `intent/`, `spec/`, `plan/`.
 | Investigations | Runs a read-only Claude terminal on the repository in a call after an approver approves. | shipped | — | #18 |
 | Talking avatar | Factory's animated face moves when it speaks and blinks when idle. | shipped | — | #13 (includes #20) |
 | Own speech-to-text (audio mode) | Uses the `rfactory-stt` service for calls without platform captions. | shipped | Meet `audio` mode was confirmed in the #73 live check after the #67 fix. The Teams live rerun is unverified (#16). | #16 (includes #67) |
-| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab, Linear and local Git web standups without Factory. | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads. | #2 |
+| Standalone mode and roles | Provides a read-only standalone core, enforces the `member`, `approver`, and `admin` roles, and offers GitHub, GitLab, Linear and local Git web standups without Factory. A GitHub scope with the `claude-cli` brain can also hold a call (live check pending). | partly shipped (standalone S1, roles, web-github, web-gitlab and web-linear) | Live checks are pending for GitHub, GitLab and Linear standalone reads and for standalone calls. | #2, #207 |
 | Bot name "Factory" and wake rules | Factory wakes only when addressed at the start of a request. | shipped | — | #62 (includes #65) |
 | MCP server | Gives agents scoped reads and human-approved card proposals. | read tools and action proposals | Released with the switch off (`sha-040a0e0`). | #27 |
 | Meeting workspace | Gives each enabled project call a stable page with live status, private typed questions, and an approved recap kept for 30 days. | opt-in | Hosted Meet check pending. Enable only with matching web and guest releases. | #99 |
@@ -83,7 +83,17 @@ Start `node web/server.js` with `RFACTORY_SCOPE_FILE` (that file), `RFACTORY_ALL
 
 The token is a fine-grained, read-only token for that one repository. It sits in a file with mode `0600`, and only the `github-mcp-server` child sees it.
 
-In this mode calls, the desktop, shares, lookups, changes and the review panel are off. The server refuses to start if calls, the desktop, shares, lookups or changes are switched on; the review panel has no switch and answers 404.
+In this mode the desktop, shares, lookups, changes and the review panel are off. The server refuses to start if the desktop, shares, lookups or changes are switched on; the review panel has no switch and answers 404. Calls are off unless you switch them on as below.
+
+### Calls
+
+Only a GitHub source with the `claude-cli` brain can hold a call. With any other source or brain, or with changes, investigations, notes, agents or meeting workspaces in the scope, the server refuses to start when `RFACTORY_CALLS=1`.
+
+1. The web server reads the GitHub token from `source.token_file` (mode `0600`), not from `token_env`.
+2. In the `brain` block, `home` is the home directory holding the Claude CLI's sign-in and `destination` says where the board text goes. Approve it from the repository root with `node core/bin/rfactory-standup.js approve-destination --scope <file>` and paste the printed hash into `approved_hash`.
+3. Start the server with `RFACTORY_CALLS=1`. The host needs `claude`, `xvfb-run`, a browser and a voice.
+
+Only an approver (`RFACTORY_APPROVERS`) can start a call, from the page's **Join** button. In a call Factory answers the standup, what is next and questions from the repository snapshot. This brain adds no page highlights. A live check is still pending.
 
 ### Brain highlights
 
@@ -283,7 +293,7 @@ See the [cluster deployment plan](plan/2026-11-24-33-rfactory-in-cluster.md) and
 
 - By default, `elevated_builds_enabled` (`false`) and `RFACTORY_ELEVATED_BUILDS` (`off`) are off, keeping slice 1 behavior unchanged.
 - When both `scope.elevated_builds_enabled: true` and `RFACTORY_ELEVATED_BUILDS=on` (with `scope.writes_enabled: true`) are set, `code_card`, `run_card`, `delete_card` and `create_card` require an active `branch-write` grant (amending slice 1 decision 6), and so do `update_card`, `move_card` and `reprioritise_card` when they set a tier or status or would start the code stage. `plan_card`, `test_card` and other card edits need no grant. Two things create a card without a grant, each still needing an approver: a card from an agreed meeting item, proposed after the call (backlog, no tier), and an approved investigation, which creates a card and starts a read-only run.
-- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`. With `stage_stop_enabled` also on, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not, and a restart forgets them. Check the board when told to.
+- `Revoke`, grant expiry, or leaving the call expires pending elevated proposals immediately and refuses pre-dispatch approvals with `"Needs elevation"`. With `stage_stop_enabled` also on, `Revoke` (only `Revoke`) also stops the stages started under that grant; expiry and call end do not, and a restart forgets them. Stopping a running plan may discard it, which cannot be undone. Check the board when told to.
 
 ## Updating the feature list
 

@@ -72,4 +72,16 @@ function speakNextCards(standup, redactor) {
   return `Ready queue could not be confirmed.${freshnessNote(state) || ' Issue data is unavailable.'}`;
 }
 
-module.exports = { buildStandup, speakStandupHeadline, speakNextCards };
+// #207: standup and next for a source with no board (standalone calls), spoken from its snapshot.
+function speakSnapshot(kind, snap, redactor) {
+  if (kind === 'standup') {
+    const n = (state) => snap.counts[state] ?? 0;
+    return `Repository: ${n('done')} done, ${n('in_progress')} in progress, ${n('blocked')} blocked, ${n('left')} left, ${n('unknown')} unknown.` +
+      (snap.truncated ? ' The repository has more items than were read.' : '');
+  }
+  const top = snap.items.filter((item) => item.state === 'left').slice(0, 3)
+    .map((item) => `${redactor.toModel(String(item.id))}: ${redactor.toModel(String(item.title ?? ''))}`);
+  return top.length ? `Next: ${top.join('; ')}.` : 'Nothing is waiting to start.';
+}
+
+module.exports = { buildStandup, speakStandupHeadline, speakNextCards, speakSnapshot };

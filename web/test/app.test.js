@@ -530,7 +530,7 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
-      'grant-verify-button', 'grant-code', 'grant-revoke', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
+      'grant-verify-button', 'grant-code', 'grant-revoke', 'grant-revoke-note', 'call-schedule', 'schedule-slots', 'schedule-add', 'schedule-link',
       'schedule-start', 'schedule-end', 'schedule-status']) byId[id] = new Node('x');
   }
   const page = { doc, byId, requests: [], streams: [], timers: [], panelTimers: [], assigned: [], headers: [], status };
@@ -583,6 +583,10 @@ test('elevation controls get generation from grant status, scope mutations and c
     };
     assert.ok(p.urls().includes(grants + suffix));
     assert.equal(get('grant-request').hidden, false);
+    // The nodes here are synthetic, so check the shipped page has the warning.
+    assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8'),
+      /id="grant-revoke-note"[^>]*>Revoke may also discard a running plan, which cannot be undone\.</);
+    assert.equal(get('grant-revoke-note').hidden, true);
     assert.equal(get('grant-verify').hidden, true);
     get('grant-scope').value = 'tests';
     state.pending = true;
@@ -603,6 +607,7 @@ test('elevation controls get generation from grant status, scope mutations and c
     await settle();
     assert.match(get('grant-status').textContent, /Elevated.*tests.*<script>owner.*expires/);
     assert.equal(get('grant-revoke').hidden, false);
+    assert.equal(get('grant-revoke-note').hidden, false);
     await p.click('grant-revoke');
     mutation('POST', `${grants}/revoke`, { grant_id: 'grant-1', generation: 42 });
     assert.equal(get('schedule-slots').all().some((node) => node.tag === 'img'), false);
@@ -1039,6 +1044,20 @@ test('GitHub mode: no call panel, no streams, only /api/config-driven standup re
   assert.equal(p.streams.length, 0);
 });
 
+test('GitHub mode with calls on keeps the call panel: Join posts with the action header', async (t) => {
+  const p = await projectPage(t, '/', { config: { source: 'github', projects: false, listen: 'auto' }, elevation: true,
+    routes: { '/api/standup': [200, { ...base, items: [], unknown: [] }], '/api/call': [202, { ok: true }] } });
+  assert.notEqual(p.byId.call.hidden, true);
+  assert.equal(p.streams.length, 1);
+  p.byId['call-link'].value = 'https://meet.google.com/abc-defg-hij';
+  p.byId['call-listen'].value = 'auto';
+  await p.click('call-join');
+  const i = p.requests.findIndex(([method, url]) => method === 'POST' && url === '/api/call');
+  assert.ok(i >= 0);
+  assert.equal(p.headers[i]['X-RFactory-Action'], '1');
+  assert.equal(p.byId['call-elevation'].hidden, true);
+});
+
 test('GitHub reply renders the five lists, hides the CFactory sections and shows the summary', () => {
   const { doc, byId } = shim();
   for (const id of ['stale', 'summary-card']) byId[id] = new Node('x');
@@ -1069,6 +1088,8 @@ test('standalone page: highlights destination for all five sources', async (t) =
       assert.equal(byId.destination.textContent, serverDestination);
       render(doc, { ...reply, destination: 'ollama qwen2.5 (rfactory-host)' });
       assert.equal(byId.destination.textContent, 'Summary counts by the server; highlights chosen by ollama qwen2.5 (rfactory-host) and checked against the list.');
+      render(doc, { ...reply, destination: 'the call' });
+      assert.equal(byId.destination.textContent, 'Answer given in the call.');
     });
   }
 });

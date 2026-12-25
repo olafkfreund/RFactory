@@ -141,7 +141,7 @@ test('stop replies classify outcomes and retain only known reason codes', async 
   for (const [outcome, expected, reasons] of [
     ['stopped', 'stopped', [null, 'upstream_not_running']],
     ['stop_accepted', 'stop accepted', ['upstream_not_running', 'upstream_unconfirmed', 'upstream_stop_unsupported', 'no_upstream_id']],
-    ['refused', 'refused', ['run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable']],
+    ['refused', 'refused', ['run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable', 'upstream_refused']],
   ]) {
     for (const reason of reasons) {
       const revision = outcome === 'refused' ? stopArgs.revision : stopArgs.revision + 1;

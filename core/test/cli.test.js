@@ -166,6 +166,19 @@ test('approve-destination (claude-cli) prints a 64-hex hash for empty tools and 
   assert.match(lines.join('\n'), /approved_hash: [0-9a-f]{64}/);
 });
 
+test('approve-destination accepts a github + claude-cli scope; standup stays refused', async () => {
+  const home = fs.mkdtempSync(path.join(dir, 'home-'));
+  const file = scopeFile('github-claude', { kind: 'claude-cli', home, approved_hash: '', destination: 'third-party' });
+  const f = fakeSpawn({ tools: [], mcp_servers: [] });
+  const lines = [];
+  const code = await main(['approve-destination', '--scope', file], {}, (s) => lines.push(s), { spawn: f.spawn });
+  assert.equal(code, 0, lines.join('\n'));
+  assert.match(lines.join('\n'), /approved_hash: [0-9a-f]{64}/);
+  const r = await run(['standup', '--scope', file], env);
+  assert.equal(r.code, 4, r.stdout + r.stderr);
+  assert.match(r.stdout, /unsupported-scope/);
+});
+
 test('unsupported source and brain pairings exit 4', async () => {
   const cfactory = claudeScope('wrong-cfactory');
   const scope = JSON.parse(fs.readFileSync(cfactory, 'utf8'));

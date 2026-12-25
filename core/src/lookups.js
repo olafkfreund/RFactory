@@ -100,11 +100,32 @@ function cap(value, limit) {
   }
   return final();
 }
+// new-file line numbers in front of a patch's added and context lines, so a finding can name a real line
+function numberPatch(patch) {
+  let line = null;
+  return patch.split('\n').map((text) => {
+    const hunk = text.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+    if (hunk) { line = Number(hunk[1]); return text; }
+    return line !== null && (text.startsWith('+') || text.startsWith(' ')) ? `${line++} ${text}` : text;
+  }).join('\n');
+}
+// each line's first character, so a redaction that ate a marker or a line shows
+const marks = (patch) => patch.split('\n').map((line) => line[0] ?? '').join();
 function createLookups({ source, github, jira = null, redactor }) {
   const clients = github instanceof Map ? github : null;
   const names = clients ? [...clients.keys()] : [];
   const bound = (ctx) => ctx.project?.github || ctx.project?.githubs?.length;
   const boundJira = (ctx) => Boolean(ctx.project?.jira?.projects?.length);
+  // the reader, binding and read context for one bound repository; `selected` is null with a single reader
+  const readerFor = (ctx, selected) => {
+    const gh = selected ? ctx.project.githubs.find((b) => `${b.owner}/${b.repo}`.toLowerCase() === selected) : ctx.project.github;
+    const readCtx = selected ? (ctx.githubContexts ??= new Map()).get(selected) || (() => {
+      const own = { project: { github: gh }, signal: ctx.signal, commit: null };
+      ctx.githubContexts.set(selected, own);
+      return own;
+    })() : ctx;
+    return { reader: selected ? clients.get(selected) : github, gh, readCtx };
+  };
   return {
     tools(ctx) {
       const jiraProjects = ctx.project?.jira?.projects ?? [];
@@ -131,14 +152,8 @@ function createLookups({ source, github, jira = null, redactor }) {
           (JIRA.includes(name) && (!jira || !boundJira(ctx)))) throw new Error('lookup-refused');
         if (ctx.signal?.aborted) throw new Error('aborted');
         const selected = GITHUB.includes(name) ? names.length > 1 ? args.repo : names[0] : null;
-        const reader = selected ? clients.get(selected) : github;
-        const gh = selected ? ctx.project.githubs.find((b) => `${b.owner}/${b.repo}`.toLowerCase() === selected) : ctx.project.github;
-        const readCtx = selected ? (ctx.githubContexts ??= new Map()).get(selected) || (() => {
-          const own = { project: { github: gh }, signal: ctx.signal, commit: null };
-          ctx.githubContexts.set(selected, own);
-          return own;
-        })() : ctx;
-        let result, kind, title, evidence;
+        const { reader, gh, readCtx } = readerFor(ctx, selected);
+        let result, kind, title, evidence, diff;
         if (name === 'find_cards') {
           // lookupCards returns in-scope cards only
           const text = args.text.toLowerCase();
@@ -162,6 +177,25 @@ function createLookups({ source, github, jira = null, redactor }) {
               plan: wrap(card.plan || card.description), acceptance: wrap(card.acceptance || card.acceptance_criteria),
               ...numbered('issue', card.issue_ref, card.issue_state), ...numbered('pr', card.pr_ref, card.pr_state),
               updated_at: card.updated_at };
+            // #219: CFactory has no pr_ref, so ask GitHub which pull requests close the card's issue
+            const issue = !card.pr_ref && github && ctx.tools.includes('pr_diff') &&
+              String(card.issue_ref ?? '').match(/^([^#]+)#(\d+)$/);
+            const repoKey = issue && issue[1].toLowerCase();
+            const match = issue && bindings.find((b) => `${b.owner}/${b.repo}`.toLowerCase() === repoKey);
+            const single = ctx.project.github && `${ctx.project.github.owner}/${ctx.project.github.repo}`.toLowerCase();
+            if (match && (clients ? clients.has(repoKey) : repoKey === single)) {
+              delete result.pr;
+              ctx.linked ??= new Set();
+              try {
+                const { reader, readCtx } = readerFor(ctx, clients ? repoKey : null);
+                const pulls = await reader.linkedPulls({ ...readCtx,
+                  signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5000)].filter(Boolean)) }, Number(issue[2]));
+                // never a fork: anyone can open a pull request that says "Fixes #N"
+                result.prs = pulls.filter((p) => !p.fork && !p.offBase)
+                  .map(({ number, state }) => ({ number, state, ...(bindings.length > 1 ? { repo: repoKey } : {}) }));
+                for (const p of result.prs) ctx.linked.add(`${repoKey}#${p.number}`);
+              } catch { result.prs_unavailable = true; }
+            }
           }
           if (name === 'card_comments') {
             const reply = await source.lookupComments(args.card_key, ctx.signal);
@@ -213,12 +247,27 @@ function createLookups({ source, github, jira = null, redactor }) {
             result = { ...issue, title: wrap(issue.title), body: wrap(issue.body), labels: issue.labels?.map(wrap),
               ...(issue.head === undefined ? {} : { head: wrap(issue.head), base: wrap(issue.base) }) };
           } else if (name === 'issue_comments') { kind = 'issue'; title = `#${number}`; result = (await reader.issueComments(readCtx, number)).map((x) => ({ ...x, author: wrap(x.author), text: wrap(x.text) })); }
-          else if (name === 'pr_diff') { kind = 'pr'; title = `#${number}`; result = (await reader.prDiff(readCtx, number)).map((x) => ({ ...x, filename: wrap(x.filename), patch: wrap(x.patch) })); }
+          // once a card's pull requests were looked up, the turn reads no other diff (a comment could steer it)
+          else if (name === 'pr_diff' && ctx.linked && !ctx.linked.has(`${gh.owner}/${gh.repo}#${number}`.toLowerCase())) throw new Error('lookup-refused');
+          else if (name === 'pr_diff') { kind = 'pr'; title = `#${number}`; diff = await reader.prDiff(readCtx, number);
+            result = diff.map(({ changes, ...x }) => ({ ...x, filename: wrap(x.filename), patch: wrap(x.patch) })); }
           else { kind = 'file'; title = args.path; result = await reader.readFile(readCtx, args.path); if (result.content !== undefined) result.content = wrap(result.content); }
         }
-        const safe = cap(redactor.toModel({ result, ...(name === 'jira_list' && result.length === 20 ? { limited: true } : {}) }), 8 * 1024);
+        const limited = (name === 'jira_list' && result.length === 20) || diff?.length === 50;
+        const redacted = redactor.toModel({ result, ...(limited ? { limited: true } : {}) });
+        // numbered after redaction, which must see the original text; a patch whose line markers it changed gets no numbers
+        let unnumbered = false;
+        diff?.forEach(({ patch }, i) => {
+          const file = redacted.result[i];
+          if (!patch) return;
+          if (marks(file.patch.text) === marks(patch)) file.patch.text = numberPatch(file.patch.text);
+          else unnumbered = true;
+        });
+        const safe = cap(redacted, 8 * 1024);
         const proof = evidence && redactor.toModel(evidence);
         Object.assign(entry, { ref: redactor.toModel(ref), ok: true, ...(GITHUB.includes(name) && ctx.project.bound ? { repo: `${gh.owner}/${gh.repo}` } : {}), ...(kind ? { kind } : {}),
+          ...(diff ? { files: redacted.result.map((f) => f.filename.text), partial: Boolean(safe.truncated || limited || unnumbered ||
+            diff.some((f) => !f.patch && (f.status !== 'renamed' || f.changes > 0))) } : {}),
           ...(title ? { title: clip(redactor.toModel(title)) } : {}),
           ...(proof ? { evidence: Array.isArray(proof) ? proof.map((p) => ({ ...p, title: clip(p.title) })) : { ...proof, title: clip(proof.title) } } : {}) });
         return safe;

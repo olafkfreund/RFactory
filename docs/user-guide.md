@@ -16,6 +16,8 @@ The call status changes to `in-call` once Factory is admitted. Factory introduce
 
 If Meet refuses admission, Factory retries within its join window. If the page reports a final refusal, ask the meeting host to be ready to admit Factory, then try again. [Meet admission issue](https://github.com/olafkfreund/RFactory/issues/49)
 
+On a standalone GitHub installation with calls on, only an approver can **Join**; others see `Failed: forbidden`. Factory answers the standup, what is next and questions about that repository. It cannot change anything, look things up or share a screen.
+
 ## Choose a listening mode
 
 Choose one source from **Listen** before clicking **Join**. The choice lasts for the whole call.
@@ -70,6 +72,8 @@ When lookups are enabled, Factory can read current CFactory data and GitHub data
 
 Factory remembers the last 3 spoken questions and answers of the current call, so a follow-up such as “why is that one blocked?” can be understood. They are sent again to the project’s approved answer provider, shared by everyone in the call, never saved, and gone when the call ends. Typed workspace questions are not included. An answer that looks like it holds a credential is not remembered.
 
+You can also ask Factory to review a card's code, for example “Hey Factory, review the code for FCT-12”. It reads only the pull request linked to the card's issue (from this repository, not a fork, and targeting the default branch), answers with up to three findings with file and line, says when it read only part of the change, and posts nothing. It needs lookups and a GitHub connection.
+
 ### Read-only investigation
 
 Say “Hey Factory, investigate why the checkout test is failing in alpha-service.”
@@ -110,7 +114,7 @@ Decisions on proposals and running work happen on the signed-in page or the sign
 
 Every `approver` and `admin` must also be listed as a `member`.
 
-When elevated builds are enabled for a deployment, `code_card`, `run_card`, `delete_card` and `create_card` require an active `branch-write` grant, and so do `update_card`, `move_card` and `reprioritise_card` when they set a tier or status or would start the code stage. Without a grant, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card` and other card edits need no grant. Two things create a card without a grant, each still needing an approver: a card from an agreed meeting item, proposed after the call (backlog, no tier), and an approved investigation, which creates a card and starts a read-only run. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. A restart forgets which stages those were. Check the board when told to.
+When elevated builds are enabled for a deployment, `code_card`, `run_card`, `delete_card` and `create_card` require an active `branch-write` grant, and so do `update_card`, `move_card` and `reprioritise_card` when they set a tier or status or would start the code stage. Without a grant, Factory refuses the proposal or approval with `"Needs elevation"`. `plan_card`, `test_card` and other card edits need no grant. Two things create a card without a grant, each still needing an approver: a card from an agreed meeting item, proposed after the call (backlog, no tier), and an approved investigation, which creates a card and starts a read-only run. Clicking **Revoke**, letting the grant expire, or ending the call expires pending elevated proposals and blocks unapproved dispatches. With `stage_stop_enabled` also on, **Revoke** (only Revoke) also stops the stages started by actions approved under that grant; expiry and call end do not. Stopping a running plan may discard it, which cannot be undone. A restart forgets which stages those were. Check the board when told to.
 
 ## CLI approvals and decisions
 
