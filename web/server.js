@@ -325,7 +325,11 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       return;
     }
     const sendList = (manager) => {
-      const reply = (list) => json(res, 200, { ...list, can_approve: roles.has(email, 'approver') });
+      // #216: a command run's output is for the page; a CLI caller may be a coding agent that would read it
+      const bare = (entry) => { if (!entry?.grant_id) return entry; const { output, report, ...rest } = entry; return rest; };
+      const forCaller = (list) => manager !== investigations || req.headers.authorization === undefined ? list
+        : { ...list, running: bare(list.running), active: list.active?.map(bare), history: list.history?.map(bare) };
+      const reply = (list) => json(res, 200, { ...forCaller(list), can_approve: roles.has(email, 'approver') });
       const list = () => manager === actions ? manager.list(false, email) : manager.list();
       if (!allowed) return reply(list());
       bind(query.get('project')).then((binding) => reply(mine(list(), binding))).catch(readFailed(res));
@@ -526,17 +530,25 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
       return json(res, 403, { error: 'project-not-allowed' });
     }
     if (call && schedule && req.method === 'GET' && url === '/api/call/grant') {
-      const status = !allowed || (call.running && call.project?.id === project) ? { ...call.grantStatus(email), generation: call.generation }
+      const own = !allowed || (call.running && call.project?.id === project);
+      const commands = (own && investigations?.commandTargets?.()) || [];
+      const status = own ? { ...call.grantStatus(email), generation: call.generation, ...(commands.length ? { commands } : {}) }
         : { grant: null, pending: false, can_verify: false, scheduled: false, display_ready: false };
       return json(res, 200, { ...status, can_approve: roles.has(email, 'approver') });
     }
-    const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke)$/.exec(url);
+    const pairing = call && schedule && req.method === 'POST' && /^\/api\/call\/grant\/(request|verify|revoke|command)$/.exec(url);
     if (pairing) {
-      if (!roles.has(email, 'approver') || !sameOriginStrict(req)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
+      // #216: a command is proposed on the page only, never by a CLI session
+      if (!roles.has(email, 'approver') || !sameOriginStrict(req) || (pairing[1] === 'command' && req.headers.authorization !== undefined)) { req.resume(); return json(res, 403, { error: 'forbidden' }); }
       readJson(req).then(async (body) => {
         if (!body || body.generation !== call.generation) return json(res, 409, { error: 'stale-generation' });
         if (allowed && call.project?.id !== query.get('project')) return json(res, 409, { error: 'not-this-project' });
         const verb = pairing[1];
+        if (verb === 'command') { // #216: propose the configured test command; approval is a separate click
+          if (!investigations?.requestCommand) return json(res, 404, { error: 'not-found' });
+          const result = await investigations.requestCommand(email, { generation: body.generation, repository_id: body.repository_id });
+          return json(res, result.status, result.status === 202 ? { ok: true } : { error: result.text });
+        }
         const { status, error, grant, revoked } = await (verb === 'request' ? call.requestPairing(email, body.scope)
           : verb === 'verify' ? call.verifyPairing(email, body.code) : call.revokeGrant(email, body.grant_id));
         return json(res, status, { ...(error ? { error } : { ok: true }), ...(grant ? { grant } : {}), ...(revoked ? { revoked } : {}) });
@@ -578,6 +590,11 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     }
     if (call && url === '/api/call') {
       if (req.method === 'POST') {
+        // #207: standalone calls are started by an approver from the page's own origin.
+        if (source.kind === 'github' && !(roles.has(email, 'approver') && sameOriginStrict(req))) {
+          req.resume();
+          return json(res, 403, { error: 'forbidden' });
+        }
         readJson(req).then((body) => {
           if (!body || !validLink(body.link)) return json(res, 400, { error: 'bad-link' });
           if (body.listen !== undefined && !['auto', 'platform', 'audio'].includes(body.listen)) return json(res, 400, { error: 'invalid-listen' });
@@ -780,7 +797,7 @@ async function composeWrites({ scope, source, brain, redactor, roles, dir, rebin
       }, displayName: email => names?.[email] });
     await actions.recover();
     if (scope.investigations_enabled) {
-      investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind });
+      investigations = require('./investigations.js').createInvestigationManager({ readSource: source, writer, brain, shares, record, redactor, scope, roles, enabled: true, rebind, grants });
       await investigations.recover();
     }
   }
@@ -897,8 +914,11 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 }
 
 async function composeStandalone({ scope, token, env, createSource }) {
-  if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
+  if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
   const kind = scope.source?.kind;
+  // #207: calls only for github + claude-cli, and none of the Factory features behind them.
+  if (env.RFACTORY_CALLS === '1' && (kind !== 'github' || scope.brain?.kind !== 'claude-cli' || scope.writes_enabled ||
+      scope.investigations_enabled || scope.notes_enabled || scope.agents || scope.meeting_workspaces)) throw new Error('unsupported-scope');
   if (['gitlab', 'linear', 'local-git'].includes(kind)) {
     if (kind === 'linear') {
       refuseLinearEnv(env);
@@ -928,13 +948,21 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
-function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot }) {
+function composeTts() {
+  const { createTts } = require('./tts.js');
+  const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
+  const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
+    ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
+  return { tts, maleTts };
+}
+
+function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot, call }) {
   let highlight = null;
   if (scope.summary_brain_enabled === true) {
     highlightSnapshot ??= require('@rfactory/core/src/brains/openai-compat.js').highlightSnapshot;
     highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env, apiKey });
   }
-  return createApp({ scope, source, redactor, roles, commit, highlight });
+  return createApp({ scope, source, redactor, roles, commit, highlight, call });
 }
 
 function composeProviders({ extras, redactor, fetcher }) {
@@ -959,7 +987,14 @@ async function main() {
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
   if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
-    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
+    const redactor = makeRedactor(secrets);
+    let call = null;
+    if (process.env.RFACTORY_CALLS === '1') {
+      const brain = require('@rfactory/core/src/brains/claude-cli.js').createClaudeBrain(scope, redactor);
+      call = require('./call.js').createCallManager({ source, brain, ...composeTts(), avatar: scope.avatar, listen: scope.listen,
+        language: scope.language, redactor, scope });
+    }
+    return standaloneApp({ source, scope, redactor, call, roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
@@ -1030,11 +1065,7 @@ async function main() {
       destroy: (id) => runner.destroy(id), openVnc: (id) => runner.openVnc(id) });
   }
   if (callsEnabled) {
-    const { createTts } = require('./tts.js');
-    const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
-    const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
-      ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
-    call = require('./call.js').createCallManager({ source, brain, tts, maleTts, avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
+    call = require('./call.js').createCallManager({ source, brain, ...composeTts(), avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
       record, grants, scope, ...composeProviders({ extras, redactor }), meetings, ...(lookup ?? {}),
       ...(runner ? { runner, spawn: createVmSpawn({ runner, scope: scope.name }) } : {}) });
   }

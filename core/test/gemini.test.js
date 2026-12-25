@@ -35,9 +35,9 @@ function fixture(responses, { remaining = LOOKUP_LIMIT, budgetUsd = 1 } = {}) {
       if (args.card_key === 'FCT-3') throw new Error(key);
       return args.card_key === 'FCT-2' ? key : { title: key };
     } };
-  const run = ({ destination = config, credential = key, env = {}, deadline = 1000, redactor = makeRedactor([key]) } = {}) =>
+  const run = ({ destination = config, credential = key, env = {}, deadline = 1000, redactor = makeRedactor([key]), history } = {}) =>
     geminiTurn(destination, credential, { title: key },
-      { question: 'Status? ' + key, deadline, signal: controller.signal, lookup, onCost: (cost) => costs.push(cost) },
+      { question: 'Status? ' + key, history, deadline, signal: controller.signal, lookup, onCost: (cost) => costs.push(cost) },
       { redactor, env, now: () => time, fetcher: async (url, options) => {
         requests.push({ url, options, body: JSON.parse(options.body) });
         const next = responses.shift();
@@ -46,6 +46,17 @@ function fixture(responses, { remaining = LOOKUP_LIMIT, budgetUsd = 1 } = {}) {
       } });
   return { run, controller, requests, calls, costs, expire: () => { time = 1000; } };
 }
+
+test('Gemini sends earlier turns as a redacted untrusted field, and none without history', async () => {
+  const f = fixture([reply(answer), reply(answer), reply(answer)]);
+  await f.run({ history: [{ question: 'which is blocked?', answer: `FCT-1 ${key}` }] });
+  await f.run();
+  await f.run({ history: [] });
+  const [withHistory, ...without] = f.requests.map(({ body }) => JSON.parse(body.contents[0].parts[0].text));
+  assert.deepEqual(withHistory.earlier_turns, { untrusted: true,
+    text: JSON.stringify([{ question: 'which is blocked?', answer: 'FCT-1 [redacted]' }]) });
+  for (const message of without) assert.equal('earlier_turns' in message, false);
+});
 
 test('Gemini keeps state locally, sends only scoped function declarations and replays signatures unchanged', async () => {
   const first = [{ text: 'Checking', thought: true }, { ...call('first'), thoughtSignature: 'SGVsbG8+/w==' }];

@@ -103,7 +103,11 @@ function validateInvestigation(payload, { scope, repo, redactor }) {
   // investigations need a CFactory source; `repo` is the trusted name from CFactory's context read for its repository_id
   const scopeRepo = scope?.source?.kind === 'cfactory' && Number.isInteger(scope.source.repository_id) ? repo : null;
   const project = plain(payload) && (Object.hasOwn(payload, 'project_id') || Object.hasOwn(payload, 'repository_id'));
-  if (!plain(payload) || Object.keys(payload).length !== INVESTIGATION_FIELDS.length + (project ? 2 : 0) ||
+  // a command run: bound to one grant, one test call, and only while the switch is on
+  const elevated = plain(payload) && Object.hasOwn(payload, 'grant_id');
+  const limits = elevated ? { ...INVESTIGATION_LIMITS, test_calls: 1 } : INVESTIGATION_LIMITS;
+  if (!plain(payload) || Object.keys(payload).length !== INVESTIGATION_FIELDS.length + (project ? 2 : 0) + (elevated ? 1 : 0) ||
+      (elevated && (scope?.elevated_commands_enabled !== true || !bounded(payload.grant_id, 1, 128) || payload.test_command === null)) ||
       INVESTIGATION_FIELDS.some((field) => !Object.hasOwn(payload, field)) ||
       (project && (typeof payload.project_id !== 'string' || !Number.isInteger(payload.repository_id))) ||
       payload.kind !== 'investigate' || scope?.investigations_enabled !== true ||
@@ -111,7 +115,7 @@ function validateInvestigation(payload, { scope, repo, redactor }) {
       !bounded(payload.id, 1, 128) || typeof payload.sha !== 'string' || !/^[a-fA-F0-9]{40}$/.test(payload.sha) ||
       !bounded(payload.request, 1, 2000) || !payload.request.trim() ||
       !(payload.test_command === null || bounded(payload.test_command, 1, 2000)) ||
-      !plain(payload.limits) || canonical(payload.limits) !== canonical(INVESTIGATION_LIMITS) ||
+      !plain(payload.limits) || canonical(payload.limits) !== canonical(limits) ||
       typeof payload.show_log !== 'boolean' || !bounded(payload.proposed_by, 1, 200) ||
       typeof payload.proposed_at !== 'string' || typeof payload.expires_at !== 'string' ||
       !Number.isFinite(Date.parse(payload.proposed_at)) || !Number.isFinite(Date.parse(payload.expires_at)) ||
@@ -126,6 +130,7 @@ function revalidate(payload, now, context) {
 }
 
 function investigationApprovalText(payload) {
+  if (payload.grant_id) return `Run \`${payload.test_command}\` once in ${payload.repo} @ ${payload.sha.slice(0, 7)}, in a sandbox, under elevated access. A Claude agent starts it and reports the result. Read-only source; at most 30 minutes, 2 M tokens and 200 turns.`;
   const tests = payload.test_command === null ? 'no tests: none configured' : `runs \`${payload.test_command}\``;
   return `Investigate in ${payload.repo} @ ${payload.sha.slice(0, 7)}: ${payload.request.replace(/\.+$/, '')}. Read-only; ${tests}; at most 30 minutes, 2 M tokens and 200 turns${payload.show_log ? '; show the log in the call' : ''}.`;
 }
