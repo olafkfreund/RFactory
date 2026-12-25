@@ -129,7 +129,7 @@ test('hard-tier intake retries planning before queued code, and stopping code st
 test('stop effects name the stage and service and reserve no work', () => {
   for (const [stage, status, text] of [
     ['plan', 'queued', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves."],
-    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; the stop holds the later stages."],
+    ['plan', 'dispatched', "Stop the planning on FCT-9, 'Dark theme', in PFactory. Later stages will not start by themselves. PFactory cannot interrupt a running plan; CFactory may discard it instead, which cannot be undone."],
     ['code', 'dispatched', "Stop the build on FCT-9, 'Dark theme', in AIFactory. Later stages will not start by themselves."],
     ['test', 'dispatched', "Stop the tests on FCT-9, 'Dark theme', in TFactory. Later stages will not start by themselves."],
   ]) {

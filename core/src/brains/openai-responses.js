@@ -10,7 +10,7 @@ const instructions = fs.readFileSync(path.join(__dirname, 'claude-lookup-system-
 const MAX_OUTPUT = 1024;
 const validTokens = (number) => Number.isSafeInteger(number) && number >= 0;
 
-async function openAiTurn(config, key, snapshot, { question, deadline, signal, lookup, onCost = () => {} },
+async function openAiTurn(config, key, snapshot, { question, history, deadline, signal, lookup, onCost = () => {} },
   { redactor, env = process.env, fetcher = fetch, now = Date.now }) {
   checkOpenAiDestination(config, env);
   if (!key) throw new Error('destination-missing');
@@ -24,6 +24,7 @@ async function openAiTurn(config, key, snapshot, { question, deadline, signal, l
   const input = [{ role: 'user', content: JSON.stringify({
     snapshot: { untrusted: true, text: JSON.stringify(redactor.toModel(snapshot)) },
     question: { untrusted: true, text: redactor.toModel(question) },
+    ...(history?.length ? { earlier_turns: { untrusted: true, text: JSON.stringify(redactor.toModel(history)) } } : {}),
   }) }];
   const seen = new Set();
   const destination = `${config.base_url}/responses`;

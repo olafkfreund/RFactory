@@ -158,3 +158,21 @@ test('captions emit one refusal even after a snapshot-only first pass', () => {
   assert.deepEqual(checkFactsDetailed(raw, snapshot, { dedupeRefusals: true }), { text: expected, cut: true });
   assert.equal(checkFacts(firstPass, snapshot, { dedupeRefusals: true }), expected);
 });
+
+test('a finding with a file and line of a diff read this turn skips only the count check', () => {
+  const snapshot = { items: [] };
+  const run = (text, files) => checkFactsDetailed(text, snapshot, { ...(files ? { files } : {}) }).text;
+  const no = "I couldn't confirm that.";
+  const files = ['web/server.js'];
+  for (const text of ['web/server.js line 42 leaves two open handles.', 'In `server.js`, line 42 leaves two open handles.',
+    '**web/server.js**:42 leaves two open handles.', 'server.js, line 42 leaves two open handles.']) assert.equal(run(text, files), text);
+  const finding = 'web/server.js line 42 leaves two open handles.';
+  assert.equal(run(finding), no);
+  assert.equal(run('web/server.js line 42 leaves two open handles for FCT-99.', files), no);
+  assert.equal(run('web/server.js leaves two open handles.', files), no);
+  assert.equal(run('myserver.js line 42 leaves two open handles.', files), no);
+  assert.equal(run('There are two blocked cards.', ['cards']), no);
+  // a file name is the pull request author's choice: it must neither widen the pattern nor break it
+  assert.equal(run('There are 9 blocked cards, line 3.', ['docs/*']), no);
+  assert.equal(run('a(.tsx:4 leaves two open handles.', ['app/[id]/a(.tsx']), 'a(.tsx:4 leaves two open handles.');
+});

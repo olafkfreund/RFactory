@@ -590,6 +590,11 @@ function createApp({ source, redactor, roles, highlight = null, now = Date.now, 
     }
     if (call && url === '/api/call') {
       if (req.method === 'POST') {
+        // #207: standalone calls are started by an approver from the page's own origin.
+        if (source.kind === 'github' && !(roles.has(email, 'approver') && sameOriginStrict(req))) {
+          req.resume();
+          return json(res, 403, { error: 'forbidden' });
+        }
         readJson(req).then((body) => {
           if (!body || !validLink(body.link)) return json(res, 400, { error: 'bad-link' });
           if (body.listen !== undefined && !['auto', 'platform', 'audio'].includes(body.listen)) return json(res, 400, { error: 'invalid-listen' });
@@ -909,8 +914,11 @@ async function composeAgents({ scope, agents, key, redactor, call, slot, actions
 }
 
 async function composeStandalone({ scope, token, env, createSource }) {
-  if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_CALLS === '1' || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
+  if (scope.shares_enabled || scope.lookups_enabled || env.RFACTORY_DESKTOP === '1') throw new Error('unsupported-scope');
   const kind = scope.source?.kind;
+  // #207: calls only for github + claude-cli, and none of the Factory features behind them.
+  if (env.RFACTORY_CALLS === '1' && (kind !== 'github' || scope.brain?.kind !== 'claude-cli' || scope.writes_enabled ||
+      scope.investigations_enabled || scope.notes_enabled || scope.agents || scope.meeting_workspaces)) throw new Error('unsupported-scope');
   if (['gitlab', 'linear', 'local-git'].includes(kind)) {
     if (kind === 'linear') {
       refuseLinearEnv(env);
@@ -940,13 +948,21 @@ async function composeStandalone({ scope, token, env, createSource }) {
   return source;
 }
 
-function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot }) {
+function composeTts() {
+  const { createTts } = require('./tts.js');
+  const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
+  const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
+    ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
+  return { tts, maleTts };
+}
+
+function standaloneApp({ scope, source, redactor, roles, commit, env, apiKey, highlightSnapshot, call }) {
   let highlight = null;
   if (scope.summary_brain_enabled === true) {
     highlightSnapshot ??= require('@rfactory/core/src/brains/openai-compat.js').highlightSnapshot;
     highlight = snapshot => highlightSnapshot(scope.brain, snapshot, redactor, { env, apiKey });
   }
-  return createApp({ scope, source, redactor, roles, commit, highlight });
+  return createApp({ scope, source, redactor, roles, commit, highlight, call });
 }
 
 function composeProviders({ extras, redactor, fetcher }) {
@@ -971,7 +987,14 @@ async function main() {
   if (kind === 'jira' || extras.jiraTokens) refuseJiraEnv(process.env);
   if (['jira', 'gitlab', 'github', 'linear', 'local-git'].includes(kind)) {
     const source = await composeStandalone({ scope, token: extras[`${kind}Token`], env: process.env });
-    return standaloneApp({ source, scope, redactor: makeRedactor(secrets), roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
+    const redactor = makeRedactor(secrets);
+    let call = null;
+    if (process.env.RFACTORY_CALLS === '1') {
+      const brain = require('@rfactory/core/src/brains/claude-cli.js').createClaudeBrain(scope, redactor);
+      call = require('./call.js').createCallManager({ source, brain, ...composeTts(), avatar: scope.avatar, listen: scope.listen,
+        language: scope.language, redactor, scope });
+    }
+    return standaloneApp({ source, scope, redactor, call, roles, env: process.env, apiKey: extras.summaryKey, commit: process.env.RFACTORY_COMMIT || '' })
       .listen(Number(process.env.PORT) || 8080, '127.0.0.1');
   }
   if (scope.source.kind !== 'cfactory' || scope.brain.kind !== 'claude-cli') throw new Error('unsupported-scope');
@@ -1042,11 +1065,7 @@ async function main() {
       destroy: (id) => runner.destroy(id), openVnc: (id) => runner.openVnc(id) });
   }
   if (callsEnabled) {
-    const { createTts } = require('./tts.js');
-    const tts = createTts({ voicePath: process.env.RFACTORY_VOICE });
-    const maleTts = process.env.RFACTORY_VOICE_MALE && fs.existsSync(process.env.RFACTORY_VOICE_MALE)
-      ? createTts({ voicePath: process.env.RFACTORY_VOICE_MALE }) : tts;
-    call = require('./call.js').createCallManager({ source, brain, tts, maleTts, avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
+    call = require('./call.js').createCallManager({ source, brain, ...composeTts(), avatar: scope.avatar, listen: scope.listen, language: scope.language, redactor, actions, shares, investigations, notes, desktop,
       record, grants, scope, ...composeProviders({ extras, redactor }), meetings, ...(lookup ?? {}),
       ...(runner ? { runner, spawn: createVmSpawn({ runner, scope: scope.name }) } : {}) });
   }
