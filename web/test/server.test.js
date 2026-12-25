@@ -1171,7 +1171,10 @@ test('CLI proposes an investigation into the running call, and every other reque
   const [name, project, seen, input, viewOf, origin] = calls[0];
   assert.deepEqual([name, project, seen, input, typeof viewOf, origin],
     [ME, ALPHA, generation, { request, repository: 'r' }, 'function', { kind: 'cli', email: ME }]);
-  assert.equal((await post({ body: { generation, request: 'é'.repeat(2000) } })).status, 202); // longer than 4096 bytes
+  assert.equal((await post({ body: { generation, request: '"'.repeat(2500) } })).status, 202); // past the 4096 default
+  const sent = calls.length;
+  await assert.rejects(post({ body: { generation, request: 'x'.repeat(17000) } })); // past 16384 the server drops the connection
+  assert.equal(calls.length, sent);
   answer = { status: 409, text: 'The call or investigation slot is unavailable.' };
   const refused = await post({ body });
   assert.deepEqual([refused.status, await refused.json()], [409, { text: answer.text }]);

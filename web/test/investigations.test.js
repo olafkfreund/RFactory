@@ -1071,6 +1071,7 @@ test('a CLI proposal keeps its origin and terms-only text, holds its slot and su
   const entry = f.manager.list().pending[0];
   assert.deepEqual([entry.origin, entry.proposed_by], [{ kind: 'cli', email }, 'CLI: ' + email]);
   assert.doesNotMatch(entry.approval_text, /why tests fail/);
+  assert.ok(!f.calls.some((call) => call[0] === 'card')); // proposing writes nothing
   assert.equal((await f.manager.request('why demo', 'Caller')).status, 409); // a person's proposal is not replaced
   assert.equal(f.manager.list().pending[0].id, made.investigation.id);
   const restarted = setup({ record: { unfinishedInvestigations: () => [{ ...f.rows[0], state: 'starting', card_key: 'RF-1' }],
