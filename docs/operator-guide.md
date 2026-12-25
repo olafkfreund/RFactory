@@ -72,7 +72,9 @@ Members can access static pages, `GET /api/config` and `POST /api/standup`. Each
 
 The [Brain highlights example](../README.md#brain-highlights) shows the required `brain` block and `summary_brain_enabled: true`. It works for all five standalone sources. Enable it with both `summary_brain_enabled: true` and `RFACTORY_SUMMARY_BRAIN=on`. Approve the destination with the switch off: set the scope value to `false` and the environment value to `off`, then run `node core/bin/rfactory-standup.js approve-destination --scope <file>` from the repository root. Paste the printed hash into `brain.approved_hash`, then switch both values on.
 
-The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Errors are `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` and `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved endpoint. Errors are `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` and `summary-unavailable`.
+
+The brain is Ollama, or a remote OpenAI-compatible API (`"kind": "openai-compat"`) over `https:` with its key in an absolute `key_file`; the README has the example. The key file is a regular file, not a symlink, with mode `0600`, and holds only the key. The key must differ from every source credential. It is read once at start-up, so restart after rotating it. `approve-destination` sends the key to the endpoint; `standup` and `ask` do not use this brain. Item titles go to that provider.
 
 ## In-call answer providers: Gemini
 

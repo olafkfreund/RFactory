@@ -87,7 +87,7 @@ In this mode calls, the desktop, shares, lookups, changes and the review panel a
 
 ### Brain highlights
 
-The standup page of any standalone source can ask an Ollama model to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
+The standup page of any standalone source can ask a model (Ollama, or a remote OpenAI-compatible API) to pick up to five items that need attention. It is off by default. Replace the `brain` block of the scope file and add the switch:
 
 ```json
 {
@@ -98,7 +98,18 @@ The standup page of any standalone source can ask an Ollama model to pick up to 
 
 Set `RFACTORY_SUMMARY_BRAIN=on` in the server environment as well. To approve a destination, first set the scope switch to `false` and `RFACTORY_SUMMARY_BRAIN=off`. From the repository root run `node core/bin/rfactory-standup.js approve-destination --scope <file>`. Paste the printed hash into `brain.approved_hash`, then switch the scope and environment on.
 
-The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved Ollama endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`. Remote OpenAI-compatible APIs are not supported yet.
+The model receives ids, states and titles for at most 100 items. Titles are redacted and cut to 120 characters. Item titles reach the approved endpoint. Failures use `destination-changed`, `destination-override`, `destination-redirect`, `summary-timeout`, `summary-invalid` or `summary-unavailable`.
+
+For a remote OpenAI-compatible API, use this `brain` block instead. Item titles then go to that provider.
+
+```json
+{
+  "brain": { "kind": "openai-compat", "base_url": "https://llm.example.com/v1", "model": "example-model", "key_file": "/etc/rfactory/brain-key", "approved_hash": "fe94473fbbd30a538a3f96179112379221f1b6a5c81888979aa05c9767961bc4", "destination": "other-machine" },
+  "summary_brain_enabled": true
+}
+```
+
+The URL must be `https:`, and `api_key_env` is refused. The `key_file` path is absolute and names a regular file, not a symlink, with mode `0600`, holding the key alone (8 to 512 printable ASCII characters, no spaces). The key must differ from every source credential. The server reads it once at start-up, so restart after rotating it. Approve the destination as above; that command sends the key to the endpoint. The `standup` and `ask` commands do not use this brain.
 
 ### Jira
 
