@@ -526,7 +526,8 @@ async function projectPage(t, path, { config = { projects: true }, routes = {}, 
   const { doc, byId } = shim();
   for (const id of ['run', 'status', 'stale', 'summary-card', 'call', 'call-join', 'call-leave', 'call-link', 'call-listen', 'call-error', 'call-state-text', 'call-log',
     'call-mic', 'call-voice', 'call-projects', 'call-project', 'project-info', 'call-busy', 'actions', 'actions-pending', 'actions-history', 'actions-count', 'history',
-    'call-readiness', 'call-hearing', 'call-state', 'share-progress', 'project-board-link', 'share', 'share-list', 'investigation', 'investigation-list', 'notes', 'notes-list', 'notes-status']) byId[id] = new Node('x');
+    'call-readiness', 'call-hearing', 'call-state', 'share-progress', 'project-board-link', 'share', 'share-list', 'investigation', 'investigation-list', 'notes', 'notes-list', 'notes-status',
+    'actions-status', 'propose', 'propose-op', 'propose-number-field', 'propose-number', 'propose-title-field', 'propose-title', 'propose-body-field', 'propose-body']) byId[id] = new Node('x');
   byId['call-leave'].disabled = true;
   if (elevation) {
     for (const id of ['call-elevation', 'grant-status', 'grant-error', 'grant-request', 'grant-request-button', 'grant-scope', 'grant-verify',
@@ -2379,4 +2380,73 @@ test('card review shows only the attempts note when nothing was read, and nothin
   assert.ok(!/attempts$|build attempts|claimed by none/.test(byId['review-card-body'].textContent));
   renderReviewCard(doc, reviewData({}));
   assert.ok(!/attempts|claimed by none/i.test(byId['review-card-body'].textContent));
+});
+
+// #208: standalone source writes
+const sourceAction = (over) => ({ id: 'a1', hash: 'h1', action: 'issue_comment', source_kind: 'github', origin: 'page',
+  repository_path: 'demo/repo', args: { number: 5, body: '<img src=x onerror=1>' }, issue_title: '<b>Old</b>',
+  proposed_by: 'owner@example.com', expires_at: '2999-01-01T00:00:00Z', state: 'pending', description: 'Comment on issue #5 in demo/repo.',
+  effects: { stages: [], text: 'Comment on issue #5 in demo/repo.' }, ...over });
+const sourcePage = (t, list, config = { source: 'github', projects: false, writes: true }) => projectPage(t, '/', {
+  config, routes: { '/api/standup': [200, { ...base, items: [], unknown: [] }], '/api/actions': [200, list],
+    '/api/actions/a1/approve': [200, { text: 'The source confirmed the write.' }] } });
+
+test('source writes: the form is visible on an empty list and posts only the fields of the operation', async (t) => {
+  const list = { pending: [], history: [], can_approve: true };
+  const p = await sourcePage(t, list);
+  assert.equal(p.byId.actions.hidden, false);
+  assert.equal(p.byId.propose.hidden, false);
+  const set = (id, value) => { p.byId[id].value = value; };
+  set('propose-op', 'issue_close');
+  p.byId['propose-op'].listeners.change();
+  assert.deepEqual(['number', 'title', 'body'].map((f) => p.byId[`propose-${f}-field`].hidden), [false, true, true]);
+  set('propose-number', '5');
+  set('propose-title', 'ignored');
+  set('propose-body', 'ignored');
+  await p.byId.propose.listeners.submit({ preventDefault() {} });
+  await settle();
+  const i = p.requests.findIndex(([method, url]) => method === 'POST' && url === '/api/actions');
+  assert.deepEqual(p.requests[i][2], { action: 'issue_close', args: { number: 5 } });
+  assert.equal(p.headers[i]['x-rfactory-action'], '1');
+  assert.ok(p.requests.slice(i + 1).some(([method, url]) => method === 'GET' && url === '/api/actions'));
+  assert.deepEqual(['number', 'title', 'body'].map((f) => p.byId[`propose-${f}`].value), ['', '', '']);
+  set('propose-op', 'issue_create');
+  p.byId['propose-op'].listeners.change();
+  assert.deepEqual(['number', 'title', 'body'].map((f) => p.byId[`propose-${f}-field`].hidden), [true, false, false]);
+});
+
+test('source writes: a proposal renders as text, moves to history on approve and arrives by timer', async (t) => {
+  const list = { pending: [], history: [], can_approve: true };
+  const p = await sourcePage(t, list);
+  list.pending = [sourceAction()];
+  await p.panelTimers[0]();
+  await settle();
+  const pending = p.byId['actions-pending'];
+  for (const text of ['#5', '<b>Old</b>', '<img src=x onerror=1>', 'demo/repo', 'Proposed by owner@example.com']) {
+    assert.ok(pending.textContent.includes(text), text);
+  }
+  assert.ok(!pending.all().some((n) => n.tag === 'img' || n.tag === 'b'));
+  list.pending = [];
+  list.history = [sourceAction({ state: 'done', detail: 'The source confirmed the write.' })];
+  await pending.all().find((n) => n.tag === 'button' && n.textContent === 'Approve').listeners.click();
+  await settle();
+  assert.ok(p.byId['actions-history'].textContent.includes('done: The source confirmed the write.'));
+});
+
+test('source writes: a card the server no longer holds is removed by the timer', async (t) => {
+  const list = { pending: [sourceAction()], history: [], can_approve: true };
+  const p = await sourcePage(t, list);
+  assert.ok(p.byId['actions-pending'].textContent.includes('#5'));
+  list.pending = []; // the server restarted: the proposal is in neither list
+  await p.panelTimers[0]();
+  await settle();
+  assert.ok(!p.byId['actions-pending'].textContent.includes('#5'));
+});
+
+test('source writes: a member sees no form and a page without writes reads nothing new', async (t) => {
+  const member = await sourcePage(t, { pending: [], history: [], can_approve: false });
+  assert.equal(member.byId.propose.hidden, true);
+  const off = await sourcePage(t, {}, { source: 'github', projects: false });
+  assert.deepEqual(off.requests, [['POST', '/api/standup']]);
+  assert.equal(off.panelTimers.length, 0);
 });

@@ -2578,7 +2578,7 @@ test('composeStandalone refuses Factory features and missing GitLab tokens befor
   const scope = gitlabScope();
   const source = { kind: 'gitlab' };
   const options = { scope, token: gitlabToken, env: {}, createSource: () => assert.fail('unexpected source') };
-  for (const field of ['writes_enabled', 'shares_enabled', 'lookups_enabled', 'investigations_enabled', 'notes_enabled',
+  for (const field of ['shares_enabled', 'lookups_enabled', 'investigations_enabled', 'notes_enabled',
     'projects', 'agents', 'meeting_workspaces']) {
     await assert.rejects(composeStandalone({ ...options, scope: { ...scope, [field]: true } }), { message: 'unsupported-scope' });
   }
@@ -2586,6 +2586,7 @@ test('composeStandalone refuses Factory features and missing GitLab tokens befor
     await assert.rejects(composeStandalone({ ...options, env: { [name]: '1' } }), { message: 'unsupported-scope' });
   }
   await assert.rejects(composeStandalone({ ...options, token: '' }), { message: 'gitlab-token-missing' });
+  assert.equal(await composeStandalone({ ...options, scope: { ...scope, writes_enabled: true }, createSource: () => source }), source); // #208
   assert.equal(await composeStandalone({ ...options, createSource: args => {
     assert.deepEqual(args, { scope, token: gitlabToken });
     return source;
@@ -3134,7 +3135,7 @@ test('highlights off: five sources unchanged, brain never called', async t => {
   };
   let calls = 0;
   for (const [kind, text] of Object.entries(expected)) {
-    const request = await listen(t, standaloneApp({ ...highlightFixture(kind), env: { RFACTORY_SUMMARY_BRAIN: 'off' },
+    const request = await listen(t, await standaloneApp({ ...highlightFixture(kind), env: { RFACTORY_SUMMARY_BRAIN: 'off' },
       highlightSnapshot: () => { calls++; return ['A']; } }));
     assert.equal(await (await postStandup(request)).text(), text, kind);
   }
@@ -3147,7 +3148,7 @@ test('highlights on: tally, server-written states, destination label', async t =
   const env = { RFACTORY_SUMMARY_BRAIN: 'on' };
   const raw = await opts.source.snapshot();
   let calls = 0;
-  const request = await listen(t, standaloneApp({ ...opts, env, highlightSnapshot: (brain, snapshot, redactor, options) => {
+  const request = await listen(t, await standaloneApp({ ...opts, env, highlightSnapshot: (brain, snapshot, redactor, options) => {
     calls++;
     assert.equal(brain, opts.scope.brain);
     assert.equal(redactor, opts.redactor);
@@ -3172,7 +3173,7 @@ test('highlights: a remote brain gets the key and is named', async t => {
   const opts = highlightFixture();
   Object.assign(opts.scope, { summary_brain_enabled: true, brain: { kind: 'openai-compat', model: 'hosted', destination: 'other-machine' } });
   let got;
-  const request = await listen(t, standaloneApp({ ...opts, env: {}, apiKey: 'remote-key-0123456789',
+  const request = await listen(t, await standaloneApp({ ...opts, env: {}, apiKey: 'remote-key-0123456789',
     highlightSnapshot: (brain, snapshot, redactor, options) => { got = options.apiKey; return ['A']; } }));
   const text = await (await postStandup(request)).text();
   assert.equal(got, 'remote-key-0123456789');
@@ -3386,3 +3387,103 @@ test('card review attempts need the switch and ?attempts=1, and are redacted', a
   assert.equal((await (await off('/api/review/AF-1?attempts=1')).json()).attempts, undefined);
   assert.deepEqual(reads, [{ attempts: true }, undefined, undefined, undefined]);
 });
+
+const writeSecrets = { read: 'synthetic-source-read-token', write: 'synthetic-source-write-token' };
+async function writeServer(t, kind, { writes = true } = {}) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'rfactory-source-writes-')), 'record');
+  t.after(() => fs.rmSync(path.dirname(dir), { recursive: true, force: true }));
+  const sent = [];
+  const issue = { [kind === 'gitlab' ? 'iid' : 'number']: 5, title: 'Old', state: kind === 'gitlab' ? 'opened' : 'open', updated_at: 'T1' };
+  const sourceFetch = async (url, options) => {
+    sent.push({ url: String(url), ...options });
+    const reply = (status, body) => new Response(JSON.stringify(body), { status });
+    if (/\/(collaborators|members)\//.test(String(url))) return reply(200, { permission: 'admin', state: 'active', access_level: 40 });
+    if (options.method === 'GET') return reply(200, issue);
+    const chunks = [];
+    for await (const c of options.body) chunks.push(c);
+    return reply(201, { id: 9, ...JSON.parse(Buffer.concat(chunks)) });
+  };
+  const scope = { writes_enabled: writes, name: 'demo', brain: { kind: 'ollama', model: 'local', destination: 'rfactory-host' },
+    source: { kind, owner: 'demo', repo: 'repo', project: 'group/repo', write_origin: 'https://standup.example',
+      write_identities: { [ME]: kind === 'gitlab' ? 7 : 'octo' } } };
+  const request = await listen(t, await standaloneApp({ scope, source: { kind, snapshot: async () => ({ items: [] }) },
+    redactor: makeRedactor(Object.values(writeSecrets)), roles: rolesFor(ME + ',member@example.com', ME),
+    env: { RFACTORY_ACTIONS_DIR: dir }, sourceFetch, ...(writes ? { sourceWriteToken: writeSecrets.write } : {}) }));
+  return { request, sent, dir };
+}
+// http.request, because fetch does not let a test set Host (the rebinding case)
+function rawPost(f, url, body, headers) {
+  const all = { 'content-type': 'application/json', 'x-rfactory-action': '1', origin: 'https://standup.example',
+    'x-forwarded-email': ME, ...headers };
+  for (const key of Object.keys(all)) if (all[key] === undefined) delete all[key];
+  return new Promise((resolve, reject) => {
+    const req = http.request(f.request.base + url, { method: 'POST', headers: all }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, text }));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+for (const kind of ['github', 'gitlab']) {
+  test(kind + ' standalone writes: propose, list and approve send one write with the write token', async (t) => {
+    const f = await writeServer(t, kind);
+    assert.equal((await (await f.request('/api/config')).json()).writes, true);
+    const local = { host: 'standup.example' };
+    const proposed = await rawPost(f, '/api/actions', { action: 'issue_comment', args: { number: 5, body: 'hello' } }, local);
+    assert.equal(proposed.status, 202, proposed.text);
+    const listed = await (await f.request('/api/actions')).json();
+    assert.equal(listed.can_approve, true);
+    const [a] = listed.pending;
+    assert.equal(a.args.body, 'hello');
+    const approved = await rawPost(f, '/api/actions/' + a.id + '/approve', { hash: a.hash }, local);
+    assert.equal(approved.status, 200, approved.text);
+    const writes = f.sent.filter((c) => c.method !== 'GET');
+    assert.equal(writes.length, 1);
+    const sentToken = kind === 'github' ? writes[0].headers.Authorization : writes[0].headers['PRIVATE-TOKEN'];
+    assert.equal(sentToken, kind === 'github' ? 'Bearer ' + writeSecrets.write : writeSecrets.write);
+    const fs = require('node:fs');
+    const recorded = fs.readdirSync(f.dir).map((name) => fs.readFileSync(require('node:path').join(f.dir, name), 'utf8')).join('');
+    const replies = proposed.text + approved.text + await (await f.request('/api/actions')).text();
+    assert.ok(recorded.includes('"done"'));
+    assert.ok(!(recorded + replies).includes(writeSecrets.write));
+  });
+
+  test(kind + ' standalone writes refuse a foreign origin, rebinding, members and CLI-style requests', async (t) => {
+    const f = await writeServer(t, kind);
+    const body = { action: 'issue_close', args: { number: 5 } };
+    const host = { host: 'standup.example' };
+    for (const headers of [
+      { ...host, origin: 'https://evil.example' },
+      { ...host, origin: undefined },
+      { host: 'evil.example', origin: 'https://evil.example' },
+      { ...host, 'x-forwarded-email': 'member@example.com' },
+      { ...host, 'x-rfactory-action': undefined },
+      { ...host, authorization: 'Bearer x' },
+    ]) {
+      assert.equal((await rawPost(f, '/api/actions', body, headers)).status, 403, JSON.stringify(headers));
+    }
+    assert.equal(f.sent.length, 0);
+    const proposed = await rawPost(f, '/api/actions', body, host);
+    assert.equal(proposed.status, 202);
+    const { action } = JSON.parse(proposed.text);
+    for (const verb of ['approve', 'reject']) {
+      const reply = await rawPost(f, '/api/actions/' + (action?.id ?? 'x') + '/' + verb, { hash: action?.hash ?? 'x' },
+        { host: 'evil.example', origin: 'https://evil.example' });
+      assert.equal(reply.status, 403, verb);
+    }
+    assert.equal(f.sent.filter((c) => c.method !== 'GET').length, 0);
+  });
+
+  test(kind + ' standalone writes off has no action route and no record', async (t) => {
+    const f = await writeServer(t, kind, { writes: false });
+    assert.equal((await rawPost(f, '/api/actions', { action: 'issue_close', args: { number: 5 } }, { host: 'standup.example' })).status, 404);
+    assert.equal((await f.request('/api/actions')).status, 404);
+    assert.equal((await (await f.request('/api/config')).json()).writes, undefined);
+    assert.ok(!require('node:fs').existsSync(f.dir));
+  });
+}

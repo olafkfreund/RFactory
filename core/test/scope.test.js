@@ -1527,3 +1527,70 @@ test('the README local Git example loads without credentials and refuses a clone
   fs.writeFileSync(file, JSON.stringify(scope));
   assert.throws(() => loadScope(file, {}), { message: 'invalid-scope' });
 });
+
+function sourceWriteFixture(t, kind) {
+  const f = fixture();
+  t.after(f.cleanup);
+  const dir = path.dirname(f.keyFile);
+  const put = (file, value) => { fs.writeFileSync(path.join(dir, file), value + '\n', { mode: 0o600 }); return path.join(dir, file); };
+  const read = `synthetic-${kind}-read-token`;
+  const write = `synthetic-${kind}-write-token`;
+  f.scope.source = { kind, ...(kind === 'gitlab' ? { project: 'demo/repo' } : { owner: 'demo', repo: 'repo' }),
+    token_file: put('read', read), write_token_file: put('write', write), write_origin: 'https://standup.example',
+    write_identities: { 'owner@example.com': kind === 'gitlab' ? 7 : 'octo-cat' } };
+  f.scope.writes_enabled = true;
+  return { ...f, dir, put, read, write };
+}
+
+for (const kind of ['github', 'gitlab']) {
+  test(kind + ' standalone writes load their own credential and register it as a secret', (t) => {
+    const f = sourceWriteFixture(t, kind);
+    const secrets = [];
+    const extras = {};
+    f.load(secrets, { RFACTORY_WRITES: 'on' }, extras);
+    assert.equal(extras.sourceWriteToken, f.write);
+    assert.equal(extras[kind + 'Token'], f.read);
+    assert.deepEqual(secrets, [f.read, f.write]);
+    assert.ok(!makeRedactor(secrets).toModel('x ' + f.write + ' y').includes(f.write));
+  });
+
+  test(kind + ' standalone writes refuse incomplete, malformed or reused configuration', (t) => {
+    const on = { RFACTORY_WRITES: 'on' };
+    const bad = (change, message = /^Error: invalid-scope$/) => {
+      const f = sourceWriteFixture(t, kind);
+      change(f.scope.source, f);
+      assert.throws(() => f.load([], on), message);
+    };
+    for (const field of ['write_token_file', 'write_origin', 'write_identities']) bad((s) => { delete s[field]; });
+    bad((s) => { s.write_token_file = 'relative'; });
+    bad((s) => { s.write_origin = 'https://standup.example/path'; });
+    bad((s) => { s.write_origin = 'ftp://standup.example'; });
+    bad((s) => { s.write_identities = {}; });
+    bad((s) => { s.write_identities = { 'Owner@example.com': kind === 'gitlab' ? 7 : 'octo' }; });
+    bad((s) => { s.write_identities = { 'owner@example.com': kind === 'gitlab' ? '7' : 'no/slash' }; });
+    bad((s) => { s.write_identities = { 'owner@example.com': kind === 'gitlab' ? 0 : 7 }; });
+    if (kind === 'github') {
+      bad((s) => { s.repo = '..'; });
+      // projects and agents are refused by their own CFactory-only checks; the other two by the write rule
+      for (const [key, value, env, message] of [['projects', [], {}, 'invalid-projects'], ['agents', [], {}, 'invalid-agents'],
+        ['investigations_enabled', true, { RFACTORY_INVESTIGATIONS: 'on' }, 'invalid-scope'],
+        ['notes_enabled', true, { RFACTORY_NOTES: 'on' }, 'invalid-scope']]) {
+        const f = sourceWriteFixture(t, kind);
+        f.scope[key] = value;
+        assert.throws(() => f.load([], { ...on, ...env }), new RegExp(`^Error: ${message}$`), key);
+      }
+    }
+    bad((s) => fs.chmodSync(s.write_token_file, 0o640), new RegExp('^Error: ' + kind + '-write-token-file-mode$'));
+    bad((s) => { s.write_token_file = s.token_file; }, /^Error: source-write-credential-reuse$/);
+    bad((s, f) => { s.write_token_file = f.put('copy', f.read); }, /^Error: source-write-credential-reuse$/);
+  });
+
+  test(kind + ' standalone writes off never reads the write file', (t) => {
+    const f = sourceWriteFixture(t, kind);
+    f.scope.writes_enabled = false;
+    f.scope.source.write_token_file = path.join(f.dir, 'missing');
+    const extras = {};
+    f.load([], {}, extras);
+    assert.equal(extras.sourceWriteToken, undefined);
+  });
+}
