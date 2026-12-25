@@ -1,7 +1,7 @@
 # Graph Report - 22-w14  (2026-12-25)
 
 ## Corpus Check
-- 630 files · ~1,090,645 words
+- 630 files · ~1,090,711 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: (none) 11, .nix 6, .graphql 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `5f7cbbe3`
+- Built from commit: `e34f00c9`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -537,12 +537,12 @@
   plan/2026-11-17-3-agent-workspace.md → web/actions.js
 - `Steps` --references--> `refuseElevation()`  [INFERRED]
   plan/2026-12-12-22-dispatch-elevation.md → web/actions.js
-- `Why` --references--> `publishDenial()`  [INFERRED]
-  plan/2026-12-23-158-reject-durable.md → web/actions.js
-- `Decisions carried over (intent and spec, approved 2026-11-27)` --references--> `has()`  [INFERRED]
-  plan/2026-11-27-27-mcp-server.md → core/src/roles.js
-- `2. The agent listener (decision 2; constraints "never taken for a person", "keys are secrets")` --references--> `has()`  [INFERRED]
-  spec/2026-11-27-27-mcp-server.md → core/src/roles.js
+- `Steps` --references--> `createHearing()`  [INFERRED]
+  plan/2026-12-24-192-partial-caption.md → core/src/call/hearing.js
+- `3. Tests` --references--> `createHearing()`  [INFERRED]
+  spec/2026-11-26-62-bot-name-factory.md → core/src/call/hearing.js
+- `2. Hearing a note` --references--> `createHearing()`  [INFERRED]
+  spec/2026-11-27-58-standup-notes.md → core/src/call/hearing.js
 
 ## Import Cycles
 - 2-file cycle: `core/src/share/board.js -> core/src/sources/cfactory.js -> core/src/share/board.js`
@@ -2454,16 +2454,16 @@ Nodes (4): Alternatives rejected, Risks, Spec: Standalone GitLab standup on the 
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Cursor` connect `Cursor` to `rfb.js`, `browser.js`?**
-  _High betweenness centrality (0.069) - this node is a cross-community bridge._
+  _High betweenness centrality (0.081) - this node is a cross-community bridge._
 - **What connects `BEATS`, `PODUID`, `RUNNER_URL` to the rest of the system?**
   _38 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `verify lib.sh` be split into smaller, more focused modules?**
   _Cohesion score 0.0672316384180791 - nodes in this community are weakly interconnected._
 - **Why does `RFB` connect `RFB` to `rfb.js`, `Display`, `RSAAESAuthenticationState`, `._updateConnectionState`, `Websock`, `Keyboard`, `browser.js`?**
-  _High betweenness centrality (0.039) - this node is a cross-community bridge._
+  _High betweenness centrality (0.032) - this node is a cross-community bridge._
 - **Should `web/call.js` be split into smaller, more focused modules?**
   _Cohesion score 0.09885057471264368 - nodes in this community are weakly interconnected._
-- **Why does `makeRedactor()` connect `makeRedactor` to `test/call.test.js`, `cfactory-write.js`, `Plan: Refuse a spoken request that carries a wrapped credential`, `rfactory-meetings.test.js`, `scope.test.js`, `server.js`, `redact.test.js`, `core/test/notes.test.js`, `cfactory-write.test.js`, `cfactory.js`, `claude-cli.test.js`, `brain.test.js`, `lookups.test.js`, `rfactory-standup.js`, `rfactory-notes.test.js`, `rfactory.test.js`, `Plan: a read-only standup from one Jira project, on the page (first slice of #59)`, `core/test/actions.test.js`, `e2e-inventory.js`, `spike hello-call.test.js`, `openai-responses.test.js`, `e2e-remove.js`, `cli.test.js`, `gemini.test.js`, `bot run()`, `test/standup.test.js`, `gateway.test.js`, `Steps`, `cfactory.test.js`, `Plan: Phase 1a, a text standup in the web UI`, `cardMeeting`, `Intent: removal script and operator runbook for `e2e-*` cleanup`, `resolveListen`, `loadScope`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+- **Why does `Display` connect `Display` to `rfb.js`, `RFB`, `createShareManager`, `browser.js`?**
+  _High betweenness centrality (0.030) - this node is a cross-community bridge._
 - **Should `test/call.test.js` be split into smaller, more focused modules?**
   _Cohesion score 0.0553306342780027 - nodes in this community are weakly interconnected._

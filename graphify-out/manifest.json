@@ -4728,9 +4728,9 @@
     "semantic_hash": ""
   },
   "plan/2026-12-25-22-elevated-live.md": {
-    "mtime": 1798196421.6049654,
-    "seen": 1798196440.056313,
-    "ast_hash": "678e49384f362e8f4ae409359c3c2410",
+    "mtime": 1798196633.432763,
+    "seen": 1798196647.2443228,
+    "ast_hash": "08d641b3355b3fc618a47c71e5d374bf",
     "semantic_hash": ""
   },
   "bot/package-lock.json": {
