@@ -19,12 +19,12 @@ const ACTION = /^[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?
 const BARE = /^[\s"'“‘(]*factory$/i;
 const SHARED = String.raw`(?:board|screen|issues?[\s-]+list)`;
 const BARE_SHARE = new RegExp(String.raw`^[^.!?…]*\b${SHARED}\b`, 'i');
-const BARE_ACTION = new RegExp(ACTION.source + String.raw`\s+(?:the|a|an|my|our|card|fct)\b`, 'i');
+const BARE_ACTION = new RegExp(ACTION.source + String.raw`\s+(?:the|a|an|my|our|card|[fs]ct|car\.ct)\b`, 'i');
 // #239: captions write "SCT 172" or "car.ct 172" for "card FCT 172"
 const FCT_KEY = String.raw`(?:[fs]ct|car\.ct)(?:\s*-\s*|\s+)(\d+)`;
 const TEST_WATCH = new RegExp(`^tell me when the tests on ${FCT_KEY} finish[.!?…]*$`, 'i');
 const MOVE = /^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:move|put)\b/;
-const MOVE_FRAGMENT = /^(?: card)? [a-z][a-z0-9]* ?\d+(?: to)?$/;
+const MOVE_FRAGMENT = /^(?: card)? (?:car ct|[a-z][a-z0-9]*) ?\d+(?: to)?$/;
 // a share request starts with a display verb and names the board, screen or issue list (#186)
 const SHARE = new RegExp(String.raw`^(?=[\s\S]*\b${SHARED}\b)[\s,.:;-]*(?:please[,\s]+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:show|display|share|bring(?:\s+up|\s+(?:the|your)\s+${SHARED}\s+up)|pull\s+up|put(?:\s+(?:the|your)\s+${SHARED})?\s+up)\b`, 'i');
 // an investigation request starts with investigate / find out / look into / "open a terminal ... and ..."
@@ -46,7 +46,8 @@ function cardTarget(text) {
   const verb = DISPLAY.exec(text);
   if (!verb && !SHARE.test(text)) return;
   const remainder = text.slice(verb?.[0].length ?? 0).trimStart();
-  const rest = remainder.replace(/^[\s\p{P}\p{S}]+/u, '');
+  const rest = remainder.replace(/^[\s\p{P}\p{S}]+/u, '')
+    .replace(/^(card\s+)?(?:sct|car\.ct)(?=[\s-]+\d)/i, '$1fct'); // #240: the misheard forms of FCT_KEY
   const exact = /^(?:card\s+)?([a-z][a-z0-9]+-\d+)[.!?…]*$/i.exec(rest);
   if (exact && exact[1].length <= 16) return exact[1].toUpperCase();
   if (/\bcard\b|\b[a-z][a-z0-9]*-(?:\d|(?=[\s.!?…]|$))|^fct\b/i.test(rest) || /^-\d/.test(remainder)) return null;

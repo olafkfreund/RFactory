@@ -65,4 +65,12 @@ None yet.
 
 ## Evidence
 
+- 1 red: `node --test core/test/hearing.test.js` → 67 pass, 1 fail, before the change
+- 1: `node --test core/test/hearing.test.js` → 68 pass, 0 fail
+- 1: `node --test` in core and in web → 848 pass and 1074 pass, 0 fail
+- O1: `node --test core/test/hearing.test.js` → each misheard form gives the same result as its FCT form
+- O2: `node --test core/test/hearing.test.js` → ABC2-3 and SCT2-3 keep their own key, "act 12" does not wake
+
 ## Review triage
+
+- agy-diff r1: 0 findings

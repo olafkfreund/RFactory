@@ -1140,3 +1140,32 @@ test('#239: a card key heard as SCT or car.ct is still the FCT card, other words
     assert.deepEqual(heardAs(`stop ${key}`).map(([kind]) => kind), ['question'], key);
   }
 });
+
+test('#240: sharing, bare requests and unfinished moves treat SCT and car.ct as FCT', () => {
+  const heard = (text, options) => {
+    const out = [];
+    createHearing({ onAddressed: (item) => out.push(item), ...options }).heard({ id: 'a', text, speaker: 'Owner', settled: true });
+    return out.map(({ kind, target }) => [kind, target?.card_key]);
+  };
+  for (const [misheard, key] of [['SCT-172', 'FCT-172'], ['card sct-172', 'card FCT-172'], ['car.ct-172', 'FCT-172'], ['SCT 172', 'FCT 172'], ['car.ct 172', 'FCT 172'],
+    ['SCT-172 then click', 'FCT-172 then click']]) {
+    assert.deepEqual(heard(`Hey Factory, show ${misheard}.`), heard(`Hey Factory, show ${key}.`), misheard);
+  }
+  assert.deepEqual(heard('Hey Factory, show SCT-172.'), [['share', 'FCT-172']]);
+  assert.deepEqual(heard('Hey Factory, show ABC2-3.'), [['share', 'ABC2-3']]);
+  assert.deepEqual(heard('Hey Factory, show SCT2-3.'), [['share', 'SCT2-3']]);
+  for (const key of ['SCT 172', 'car.ct 172']) {
+    assert.deepEqual(heard(`Factory build ${key}.`, { captionsMode: true }), [['action', undefined]], key);
+  }
+  assert.deepEqual(heard('Factory build act 12.', { captionsMode: true }), []);
+
+  let run;
+  const clock = { setTimeout: (fn) => { run = fn; return 1; }, clearTimeout: () => { run = undefined; } };
+  const moves = [];
+  const { heard: say } = createHearing({ clock, captionsMode: true, recoverCaptionMoves: true, onAddressed: ({ text }) => moves.push(text) });
+  for (const text of ['move car.ct 172', 'move car.ct 172 to', 'move car.ct 172 to ready.']) {
+    say({ id: 'm', text: `Hey Factory, ${text}`, speaker: 'Owner' });
+    run?.();
+  }
+  assert.deepEqual(moves, ['move car.ct 172 to ready.']);
+});
