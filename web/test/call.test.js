@@ -1544,7 +1544,7 @@ test('end to end: conflicting agent prose and several run_tests results reach TT
 });
 
 // #51: lookups on. The fake brain pushes into the turn context the endpoint was given.
-function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, gemini, sourceSnapshot, sourceStandup, ttsSay, tts } = {}) {
+function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira = null, brainTurn, openAi, gemini, sourceSnapshot, sourceStandup, ttsSay, tts, extra = {} } = {}) {
   const records = [], turns = [], contexts = new Map(), revoked = [];
   const endpoint = {
     register(ctx) { const token = `token-${contexts.size + 1}`; contexts.set(token, ctx); return token; },
@@ -1565,7 +1565,7 @@ function lookupCall({ scope = {}, github = { owner: 'Olaf', repo: 'Demo' }, jira
     return brainTurn ? brainTurn(ctx, options) : { text: 'FCT-1 is blocked.', cost: 0.1, model: 'claude-x' };
   }, extra: { lookups: {}, endpoint, lookupUrl: 'http://127.0.0.1:1/mcp', project: { repositoryId: 2, github },
     lookupsFor: () => ({ lookups: {}, githubs: [], jira }), openAi, gemini,
-    scope: { lookups_enabled: true, ...scope }, record: { append: async (line) => { records.push(line); } } } });
+    scope: { lookups_enabled: true, ...scope }, record: { append: async (line) => { records.push(line); } }, ...extra } });
   const said = () => f.messages().filter((m) => m.type === 'speak').map((m) => Buffer.from(m.wav, 'base64').toString());
   const end = async () => { const stopping = f.manager.stop(); f.children[0].close(); await stopping; f.restore(); };
   return { ...f, records, turns, contexts, revoked, said, end };
@@ -3672,4 +3672,65 @@ test('hearing capture emits nothing for a caption that settles after the call st
     f.clock.tick(2000); await flush();
     assert.equal(heardEvents(f).length, 0);
   } finally { f.restore(); }
+});
+
+const PARTIAL_NOTE = ' I only read part of the change.';
+const REVIEW = 'web/server.js line 42 leaves two open handles. core/src/github_read.js:7 drops an error. web/call.js line 9 skips a check.';
+const reviewTurn = (partial) => async (ctx) => {
+  ctx.reads.push({ tool: 'pr_diff', ref: 7, ok: true, kind: 'pr', partial,
+    files: ['web/server.js', 'core/src/github_read.js', 'web/call.js'] });
+  return { text: REVIEW, cost: 0.1, model: 'm' };
+};
+
+test('a code review keeps its findings and says when only part of the change was read', async () => {
+  for (const [partial, note, outcome] of [[true, PARTIAL_NOTE, 'answered-partial'], [false, '', 'answered']]) {
+    const f = lookupCall({ brainTurn: reviewTurn(partial), ttsSay: async (t) => Buffer.from(t) });
+    try {
+      await f.manager.start('link');
+      await f.heard('q1', 'Factory, review the code for FCT-1'); await settle();
+      await finishSpeech(f);
+      assert.equal(f.events.find((e) => e.type === 'answer').text, REVIEW + note);
+      assert.equal(f.said().join(' '), REVIEW + note);
+      assert.equal(f.records[0].outcome, outcome);
+    } finally { await f.end(); }
+  }
+});
+
+test('with a second opinion, only the provider that read the diff gets the note and the finding exemption', async () => {
+  const finding = 'web/server.js line 42 leaves two open handles.';
+  const f = lookupCall({ scope: providerScope(), brainTurn: reviewTurn(true), ttsSay: async (t) => Buffer.from(t),
+    openAi: async () => ({ text: finding, model: 'gpt-5-mini', cost: 0.1 }) });
+  try {
+    await startWithProviders(f);
+    await f.heard('q1', 'Factory, second opinion on a review of the code for FCT-1'); await finishSpeech(f);
+    const [first, second] = f.events.filter(({ type }) => type === 'answer');
+    // a second-opinion answer keeps fewer sentences, so the third finding is cut there
+    assert.ok(first.text.startsWith(finding) && first.text.endsWith(PARTIAL_NOTE), first.text);
+    assert.equal(second.text, "I couldn't confirm that.");
+    assert.equal(f.said().join(' ').split(PARTIAL_NOTE.trim()).length, 2);
+  } finally { await f.end(); }
+});
+
+test('a typed private review gets the partial note only in its private reply', async (t) => {
+  let id;
+  const f = lookupCall({ brainTurn: reviewTurn(true),
+    scope: { meeting_workspaces: { origin: 'https://rfactory.example', members: { alpha: ['one@example.com'] } } },
+    extra: { meetings: { start: (key) => { id = key; }, finish() {} } } });
+  await f.manager.start('https://meet.google.com/abc-defg-hij', {
+    binding: { projectId: 'alpha', name: 'Alpha', repositories: [] }, view: { snapshot: async () => f.snapshot } });
+  f.children[0].output({ type: 'state', state: 'in-call' });
+  try {
+    f.manager.askMeeting(id, 'one@example.com', 'review the code for FCT-1'); await settle();
+    assert.equal(f.manager.meetingState(id, 'one@example.com').question.answer, REVIEW + PARTIAL_NOTE);
+    assert.doesNotMatch(JSON.stringify(f.events), /part of the change|open handles/);
+    assert.equal(f.messages().filter(({ type }) => type === 'speak').length, 0);
+  } finally { await f.end(); }
+});
+
+test('spoken() keeps underscores inside names and drops paired emphasis', () => {
+  const { spoken } = require('../call.js');
+  assert.equal(spoken('It is _done_. See github_read.js.'), 'It is done. See github_read.js.');
+  assert.equal(spoken('__init__.py and core/__init__.py'), '__init__.py and core/__init__.py');
+  assert.equal(spoken('A __bold__, b'), 'A bold, b');
+  assert.equal(spoken('self.__dict__ and x'), 'self.__dict__ and x');
 });

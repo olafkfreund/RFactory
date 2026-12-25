@@ -44,7 +44,7 @@ async function boundedJson(response, prefix = 'github') {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-const LINKED_PULLS = 'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:50,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}}}}}}';
+const LINKED_PULLS = 'query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){defaultBranchRef{name} issue(number:$number){closedByPullRequestsReferences(first:50,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state baseRefName isCrossRepository repository{nameWithOwner}}}}}}';
 
 function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
@@ -89,11 +89,13 @@ function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
       const links = body.data?.repository?.issue?.closedByPullRequestsReferences;
       if (body.errors || links?.pageInfo?.hasNextPage !== false || !Array.isArray(links.nodes)) throw new Error('github-linked-pulls');
       const name = `${owner}/${repo}`.toLowerCase();
+      const base = body.data.repository.defaultBranchRef?.name;
       return links.nodes.filter((node) => {
         if (typeof node?.repository?.nameWithOwner !== 'string' || !validNumber(node.number) ||
             !['OPEN', 'MERGED', 'CLOSED'].includes(node.state)) throw new Error('github-linked-pulls');
         return node.repository.nameWithOwner.toLowerCase() === name;
-      }).map(({ number: pull, state }) => ({ number: pull, state: state.toLowerCase() })).sort((a, b) => a.number - b.number);
+      }).map(({ number: pull, state, baseRefName, isCrossRepository }) => ({ number: pull, state: state.toLowerCase(),
+        ...(isCrossRepository !== false ? { fork: true } : {}), ...(!base || baseRefName !== base ? { offBase: true } : {}) })).sort((a, b) => a.number - b.number);
     },
     async getIssue(ctx, number) {
       if (!validNumber(number)) throw new Error('invalid-number');
@@ -116,7 +118,7 @@ function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
       if (!validNumber(number)) throw new Error('invalid-number');
       await commit(ctx);
       const files = await get(ctx, `pulls/${number}/files`, { per_page: 50 });
-      return files.slice(0, 50).map(({ filename, status, patch }) => ({ filename, status, patch }));
+      return files.slice(0, 50).map(({ filename, status, changes, patch }) => ({ filename, status, changes, patch }));
     },
     async readFile(ctx, path) {
       if (!validPath(path)) throw new Error('invalid-path');
