@@ -376,7 +376,7 @@ test('Jira tools: bound project only, pre-query validation, defensive filtering,
 });
 
 test('linkedPulls posts one fixed query and keeps only this repository, sorted', async () => {
-  const node = (number, state, nameWithOwner = 'Bound/Demo') => ({ number, state, repository: { nameWithOwner }, baseRefName: 'main' });
+  const node = (number, state, nameWithOwner = 'Bound/Demo') => ({ number, state, repository: { nameWithOwner }, baseRefName: 'main', isCrossRepository: false });
   const reply = (nodes, pageInfo = { hasNextPage: false }) => ({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { closedByPullRequestsReferences: { pageInfo, nodes } } } } });
   const calls = [];
   const read = (body, status = 200) => createGithubRead({ token: 'test', fetch: async (url, init) => {
@@ -453,15 +453,30 @@ test('get_card asks the repository of the issue for linked pull requests when se
 
 test('linkedPulls marks fork pull requests and ones not into the default branch', async () => {
   const node = (number, extra) => ({ number, state: 'OPEN', repository: { nameWithOwner: 'bound/demo' }, baseRefName: 'main', isCrossRepository: false, ...extra });
-  let sent;
+  let sent, defaultBranchRef = { name: 'main' };
   const reader = createGithubRead({ token: 'test', fetch: async (_url, init) => {
     sent = JSON.parse(init.body);
-    return new Response(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { closedByPullRequestsReferences: {
-      pageInfo: { hasNextPage: false }, nodes: [node(1), node(2, { isCrossRepository: true }), node(3, { baseRefName: 'next' })] } } } } }));
+    return new Response(JSON.stringify({ data: { repository: { defaultBranchRef, issue: { closedByPullRequestsReferences: {
+      pageInfo: { hasNextPage: false }, nodes: [node(1), node(2, { isCrossRepository: true }), node(3, { baseRefName: 'next' }), node(4, { isCrossRepository: undefined })] } } } } }));
   } });
   assert.deepEqual(await reader.linkedPulls({ project: { github: { owner: 'bound', repo: 'demo' } } }, 4),
-    [{ number: 1, state: 'open' }, { number: 2, state: 'open', fork: true }, { number: 3, state: 'open', offBase: true }]);
-  assert.match(sent.query, /isCrossRepository/);
+    [{ number: 1, state: 'open' }, { number: 2, state: 'open', fork: true }, { number: 3, state: 'open', offBase: true },
+      { number: 4, state: 'open', fork: true }]);
+  for (const field of ['isCrossRepository', 'baseRefName', 'defaultBranchRef']) assert.ok(sent.query.includes(field), field);
+  defaultBranchRef = null;
+  const unread = await reader.linkedPulls({ project: { github: { owner: 'bound', repo: 'demo' } } }, 4);
+  assert.ok(unread.length === 4 && unread.every((pull) => pull.offBase));
+});
+
+test('a slow pull request lookup does not hold up the card', async (t) => {
+  const limit = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms) => { assert.equal(ms, 5000); return limit.signal; });
+  const github = { linkedPulls: (readCtx) => new Promise((_, reject) => {
+    readCtx.signal.addEventListener('abort', () => reject(readCtx.signal.reason)); limit.abort(); }) };
+  const c = ctx({ owner: 'Bound', repo: 'Demo' });
+  const out = await lookup(source({ ...card, issue_ref: 'bound/demo#4' }), github).call(c, 'get_card', { card_key: 'PROJ-1' });
+  assert.equal(out.result.prs_unavailable, true);
+  assert.equal(c.reads[0].ok, true);
 });
 
 test('after get_card looked up pull requests, pr_diff reads only the listed ones', async () => {

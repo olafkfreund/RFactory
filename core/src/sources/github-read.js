@@ -95,7 +95,7 @@ function createGithubRead({ token, fetch: fetcher = globalThis.fetch }) {
             !['OPEN', 'MERGED', 'CLOSED'].includes(node.state)) throw new Error('github-linked-pulls');
         return node.repository.nameWithOwner.toLowerCase() === name;
       }).map(({ number: pull, state, baseRefName, isCrossRepository }) => ({ number: pull, state: state.toLowerCase(),
-        ...(isCrossRepository ? { fork: true } : {}), ...(!base || baseRefName !== base ? { offBase: true } : {}) })).sort((a, b) => a.number - b.number);
+        ...(isCrossRepository !== false ? { fork: true } : {}), ...(!base || baseRefName !== base ? { offBase: true } : {}) })).sort((a, b) => a.number - b.number);
     },
     async getIssue(ctx, number) {
       if (!validNumber(number)) throw new Error('invalid-number');

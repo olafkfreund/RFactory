@@ -188,7 +188,8 @@ function createLookups({ source, github, jira = null, redactor }) {
               ctx.linked ??= new Set();
               try {
                 const { reader, readCtx } = readerFor(ctx, clients ? repoKey : null);
-                const pulls = await reader.linkedPulls(readCtx, Number(issue[2]));
+                const pulls = await reader.linkedPulls({ ...readCtx,
+                  signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5000)].filter(Boolean)) }, Number(issue[2]));
                 // never a fork: anyone can open a pull request that says "Fixes #N"
                 result.prs = pulls.filter((p) => !p.fork && !p.offBase)
                   .map(({ number, state }) => ({ number, state, ...(bindings.length > 1 ? { repo: repoKey } : {}) }));
