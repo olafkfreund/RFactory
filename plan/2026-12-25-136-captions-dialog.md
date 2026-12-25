@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 136
 tiers:
   1: "standard — the captions watcher reports the banner state, with a regression check in bot/test/run.test.js"
