@@ -108,3 +108,4 @@ None yet.
 - claude-diff, round 1: no code defect, one process finding.
 - claude-diff, low, plan still `status: draft` and untracked: accepted, no code change. Left to the lead: record the owner's
   approval as its own `docs(plan): approve` commit before committing the code.
+- agy-diff r1: 0 findings
