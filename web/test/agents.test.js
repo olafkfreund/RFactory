@@ -243,14 +243,65 @@ async function proposals(t, { grants, writer, onAppend, view, stageStop, allowed
   return { propose, client, connect, rows, writes, events, reads, approve, queue, actions, ctx, slot, call };
 }
 
-test('agent stop proposals remain bad requests with the stage stop switch off or on', async t => {
-  for (const stageStop of [false, true]) {
-    const f = await proposals(t, { stageStop });
-    assert.deepEqual(await f.propose({ action: 'stop_stage', args: { card_key: 'AF-1', stage: 'test' } }),
-      { error: 'bad-request' });
+const stopRun = { status: 'dispatched', service: 'tfactory', run_id: '12345678-abcd-4abc-8abc-123456789abc',
+  revision: 2, repository_id: 2 };
+const stopProposal = { action: 'stop_stage', args: { card_key: 'AF-1', stage: 'test' } };
+async function stops(t, { stageStop = true, run = stopRun } = {}) {
+  const card = { ...cards.cards[0], stage_runs: { test: run && { ...run } } };
+  const view = { snapshot: async () => ({ items: [{ id: 'AF-1' }] }),
+    getCard: async () => ({ inRepository: true, repositoryId: 2, card }) };
+  const writes = [];
+  const writer = { apply: async (...args) => { writes.push(args); return { outcome: 'stopped' }; } };
+  const f = await proposals(t, { stageStop, view, writer });
+  return { ...f, card, writes, propose: () => f.propose(stopProposal) };
+}
+
+test('agent stop proposals stay refused with the stage stop switch absent or off', async t => {
+  for (const stageStop of [null, false]) { // null: the switch absent (undefined would take the default)
+    const f = await stops(t, { stageStop });
+    assert.deepEqual(await f.propose(), { error: 'bad-request' });
     assert.deepEqual(f.actions.list().pending, []);
     assert.deepEqual(f.writes, []);
   }
+});
+
+test('an agent stop proposal waits for an approver and sends the run it named', async t => {
+  const f = await stops(t);
+  assert.equal((await f.propose()).state, 'pending');
+  const [item] = await f.queue();
+  assert.equal(item.proposed_by, 'MCP: writer');
+  assert.equal(item.stop.run_id, stopRun.run_id);
+  assert.equal(item.origin.key_name, 'writer');
+  assert.deepEqual(f.writes, []);
+  assert.equal((await f.approve(item, ALPHA, { Authorization: 'Bearer ' + writeAgents[0].key })).status, 401);
+  assert.equal((await f.approve(item, ALPHA, { 'X-Forwarded-Email': 'reader@example.com' })).status, 403);
+  assert.deepEqual(f.writes, []);
+  assert.equal((await f.approve(item)).status, 200);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.writes[0].slice(0, 2), ['stop_stage',
+    { card_key: 'AF-1', stage: 'test', run_id: stopRun.run_id, revision: 2, repository_id: 2 }]);
+});
+
+test('an agent stop proposal writes nothing for a replaced run, an ended call or an idle stage', async t => {
+  const replaced = await stops(t);
+  await replaced.propose();
+  const [item] = await replaced.queue();
+  replaced.card.stage_runs.test.run_id = '87654321-abcd-4abc-8abc-123456789abc';
+  const refused = await replaced.approve(item);
+  assert.equal(refused.status, 409);
+  assert.match(JSON.stringify(await refused.json()), /That run has changed or finished\. Nothing was stopped\./);
+  assert.deepEqual(replaced.writes, []);
+
+  const ended = await stops(t);
+  await ended.propose();
+  const [late] = await ended.queue();
+  ended.call.running = false;
+  assert.notEqual((await ended.approve(late)).status, 200);
+  assert.deepEqual(ended.writes, []);
+
+  const idle = await stops(t, { run: { ...stopRun, status: 'passed' } });
+  assert.deepEqual(await idle.propose(), { error: 'action-unavailable' });
+  assert.deepEqual(idle.actions.list().pending, []);
 });
 
 test('MCP proposal reaches browser approval', async t => {

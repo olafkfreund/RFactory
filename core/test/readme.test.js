@@ -57,7 +57,8 @@ test('README links and inline repository paths resolve', () => {
 test('README brain highlight example loads with the switch enabled', () => {
   const block = (heading) => readme.match(new RegExp(heading + '[\\s\\S]*?```json\\n([\\s\\S]*?)\\n```'));
   const base = block('## Without the Factories'), example = block('### Brain highlights');
-  assert.ok(base && example, 'Brain highlights section contains a JSON example');
+  const remote = readme.match(/### Brain highlights[\s\S]*?```json[\s\S]*?```json\n([\s\S]*?)\n```/);
+  assert.ok(base && example && remote, 'Brain highlights section contains both JSON examples');
   const scope = { ...JSON.parse(base[1]), ...JSON.parse(example[1]) };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-readme-scope-'));
   const file = path.join(dir, 'scope.json');
@@ -67,6 +68,12 @@ test('README brain highlight example loads with the switch enabled', () => {
     assert.equal(scope.brain.approved_hash, destinationHash(scope.brain));
     fs.writeFileSync(file, JSON.stringify(scope));
     assert.deepEqual(loadScope(file, { RFACTORY_SUMMARY_BRAIN: 'on' }), scope);
+    const other = { ...scope, ...JSON.parse(remote[1]) };
+    assert.equal(other.brain.approved_hash, destinationHash(other.brain));
+    other.brain.key_file = path.join(dir, 'brain-key');
+    fs.writeFileSync(other.brain.key_file, 'synthetic-brain-key', { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify(other));
+    assert.deepEqual(loadScope(file, { RFACTORY_SUMMARY_BRAIN: 'on' }), other);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

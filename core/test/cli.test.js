@@ -205,3 +205,44 @@ test('CFactory standup prints destination, data age, counts, and checked summary
   assert.deepEqual(calls, ['start', 'snapshot', 'close']);
   assert.equal(fake.calls.length, 2);
 });
+
+test('approve-destination sends the key file of a remote brain', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const sent = [];
+  globalThis.fetch = async (url, init) => { sent.push([url, init.headers?.Authorization]); return new Response('{}', { status: 200 }); };
+  const key = 'remote-key-0123456789';
+  const key_file = path.join(dir, 'brain-key');
+  fs.writeFileSync(key_file, key, { mode: 0o600 });
+  const brain = { kind: 'openai-compat', base_url: 'https://llm.example/v1', model: 'm', destination: 'other-machine', key_file };
+  const hash = destinationHash(brain);
+  const go = async (command, file, extra = {}) => {
+    const lines = [];
+    const code = await main([command, '--scope', file], { GH_TOKEN: env.GH_TOKEN, ...extra }, (line) => lines.push(line));
+    assert.doesNotMatch(lines.join('\n'), new RegExp(key));
+    return { code, last: lines.at(-1) };
+  };
+  const off = scopeFile('remote-off', brain);
+  assert.deepEqual(await go('approve-destination', off), { code: 0, last: `approved_hash: ${hash}` });
+  const local = scopeFile('remote-local', brain, { source: { kind: 'local-git', repo_path: dir }, mapping: undefined });
+  assert.equal((await go('approve-destination', local)).code, 0);
+  // An enabled scope has already loaded the key; approving again still works.
+  const on = scopeFile('remote-on', brain, { summary_brain_enabled: true });
+  assert.equal((await go('approve-destination', on, { RFACTORY_SUMMARY_BRAIN: 'on' })).code, 0);
+  assert.deepEqual(sent, Array(3).fill(['https://llm.example/v1/models', `Bearer ${key}`]));
+  sent.length = 0;
+  for (const file of [off, local]) assert.deepEqual(await go('standup', file), { code: 4, last: 'error: unsupported-scope' });
+  const ollama = scopeFile('remote-ollama', { key_file });
+  assert.deepEqual(await go('approve-destination', ollama), { code: 4, last: 'error: unsupported-scope' });
+  for (const [file, extra] of [[off, {}], [on, { RFACTORY_SUMMARY_BRAIN: 'on' }]]) {
+    assert.deepEqual(await go('approve-destination', file, { ...extra, GH_TOKEN: key }), { code: 4, last: 'error: scope: invalid-summary-brain' });
+  }
+  for (const extra of [{ NODE_TLS_REJECT_UNAUTHORIZED: '0' }, { HTTPS_PROXY: 'http://proxy.example' }]) {
+    assert.deepEqual(await go('approve-destination', off, extra), { code: 3, last: 'error: destination-override' });
+  }
+  for (const base_url of ['https://llm.example/v1?x=1', 'https://llm.example/v1#x', 'https://u:p@llm.example/v1']) {
+    const file = scopeFile('remote-url', { ...brain, base_url });
+    assert.deepEqual(await go('approve-destination', file), { code: 4, last: 'error: scope: invalid-summary-brain' });
+  }
+  assert.equal(sent.length, 0);
+});

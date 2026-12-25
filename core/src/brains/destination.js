@@ -5,6 +5,8 @@ const path = require('node:path');
 const OPENAI_URL = 'https://api.openai.com/v1';
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
+const OVERRIDES = ['OPENAI_BASE_URL', 'OPENAI_API_BASE', 'OPENAI_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NODE_USE_ENV_PROXY'];
+
 function destinationHash({ kind, base_url, model }) {
   return createHash('sha256').update(`${kind}|${base_url}|${model}`).digest('hex');
 }
@@ -38,9 +40,12 @@ function checkClaudeModel(config) {
   }
 }
 
-async function resolveDestination(config, env = process.env) {
+async function resolveDestination(config, env = process.env, apiKey) {
+  // A key read from a file leaves only over verified, unproxied TLS, as the highlight call does.
+  if (apiKey && (env.NODE_TLS_REJECT_UNAUTHORIZED === '0' ||
+      OVERRIDES.some((name) => Object.hasOwn(env, name) || Object.hasOwn(env, name.toLowerCase())))) throw new Error('destination-override');
   const url = `${config.base_url.replace(/\/$/, '')}/models`;
-  const key = config.api_key_env && env[config.api_key_env];
+  const key = apiKey || (config.api_key_env && env[config.api_key_env]);
   const response = await fetch(url, { method: 'GET', redirect: 'manual', ...(key && { headers: { Authorization: `Bearer ${key}` } }) });
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get('location');
@@ -74,4 +79,4 @@ function checkClaudeHome(home) {
   if (hasOverride(value)) throw new Error('destination-override');
 }
 
-module.exports = { destinationHash, resolveDestination, claudeHash, checkClaudeHome, checkOpenAiDestination, checkGeminiDestination, checkClaudeModel };
+module.exports = { OVERRIDES, destinationHash, resolveDestination, claudeHash, checkClaudeHome, checkOpenAiDestination, checkGeminiDestination, checkClaudeModel };

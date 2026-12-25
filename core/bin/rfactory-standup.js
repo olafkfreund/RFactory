@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-const { loadScope } = require('../src/scope.js');
+const { loadScope, readSummaryKey } = require('../src/scope.js');
 const { makeRedactor } = require('../src/redact.js');
 const { connect } = require('../src/sources/github.js');
 const { createGateway } = require('../src/gateway.js');
@@ -30,10 +30,14 @@ function parse(argv) {
 async function setup(scopeFile, env, { needSource = true, spawn, sourceFactory = createCfactorySource } = {}) {
   let scope;
   const loaded = [];
-  try { scope = loadScope(scopeFile, env, loaded); } catch (e) { throw fail(4, `scope: ${e.message}`); }
+  const extras = {};
+  try { scope = loadScope(scopeFile, env, loaded, extras); } catch (e) { throw fail(4, `scope: ${e.message}`); }
+  // A key_file brain serves the page's highlights only; here it can just approve its destination.
+  const keyed = ['openai-compat', 'ollama'].includes(scope.brain.kind) && scope.brain.key_file !== undefined;
+  if (keyed && (needSource || scope.brain.kind !== 'openai-compat')) throw fail(4, 'unsupported-scope');
   if (!((scope.source.kind === 'cfactory' && scope.brain.kind === 'claude-cli') ||
         (scope.source.kind === 'github' && ['openai-compat', 'ollama'].includes(scope.brain.kind)) ||
-        (!needSource && scope.brain.kind === 'ollama' &&
+        (!needSource && (scope.brain.kind === 'ollama' || keyed) &&
          ['gitlab', 'jira', 'linear', 'local-git'].includes(scope.source.kind)))) {
     throw fail(4, 'unsupported-scope');
   }
@@ -41,10 +45,17 @@ async function setup(scopeFile, env, { needSource = true, spawn, sourceFactory =
   const token = secretOf(scope.source.token_env);
   const cfactory = scope.source.kind === 'cfactory';
   if (needSource && !cfactory && !token) throw fail(4, 'scope: token_env is not set');
-  const secrets = [...loaded, token, secretOf(scope.brain.api_key_env)].filter(Boolean);
-  let redactor;
-  try { redactor = makeRedactor(secrets); } catch (e) { throw fail(4, `scope: ${e.message}`); }
-  if (!needSource) return { scope, redactor };
+  // An enabled scope already put the brain key in `loaded`; it is added back below, after the reuse check.
+  const secrets = [...loaded.filter((s) => s !== extras.summaryKey), token, secretOf(scope.brain.api_key_env)].filter(Boolean);
+  let redactor, apiKey;
+  try {
+    if (keyed) {
+      apiKey = readSummaryKey(scope.brain, secrets);
+      secrets.push(apiKey);
+    }
+    redactor = makeRedactor(secrets);
+  } catch (e) { throw fail(4, `scope: ${e.message}`); }
+  if (!needSource) return { scope, redactor, apiKey };
   const logSafe = (s) => process.stderr.write(redactor.logSafe(s));
   if (cfactory) {
     const source = sourceFactory({ mcpUrl: scope.source.mcp_url, key: loaded[0], repositoryId: scope.source.repository_id });
@@ -118,7 +129,7 @@ async function main(argv, env, write, { spawn = nodeSpawn, sourceFactory } = {})
     out(destinationLine(ctx.scope));
     if (command === 'approve-destination') {
       const hash = ctx.scope.brain.kind === 'claude-cli'
-        ? await approveClaude(ctx.scope.brain, spawn) : (await resolveDestination(ctx.scope.brain, env)).hash;
+        ? await approveClaude(ctx.scope.brain, spawn) : (await resolveDestination(ctx.scope.brain, env, ctx.apiKey)).hash;
       out(`approved_hash: ${hash}`);
       return 0;
     }
