@@ -66,7 +66,7 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- After the diff review the passage says "aloud in the call", because typed questions use the same prompts, and the prompt without lookups no longer mentions reviews, which it cannot do.
 
 ## Evidence
 
@@ -75,7 +75,9 @@ None yet.
 - 1: `cd core && node --test` → 846 pass, 0 fail, 1 skipped
 - O1: `claude -p --system-prompt-file <new prompt>` → for a cut-off change, a misheard note and a misheard share: "I didn't catch that as a request. Please say it again in one sentence starting with "Hey Factory"", with both prompts
 - O2: `claude -p --system-prompt-file <old prompt>` → "I can't update FCT-12", "I can't record that action item", "I can't share a screen from here"; none of these with the new prompts
-- O3: `claude -p --system-prompt-file <new prompt>` → what is blocked, last updated, who works on what and a board summary give the same facts as before; "review the code of FCT-12" and "what should we do about the login timeout?" are still answered as questions (sent without lookup tools)
+- O3: `claude -p --system-prompt-file <new prompt>` → what is blocked, last updated, who works on what and a board summary give the same facts as before; "review the code of FCT-12" and "what should we do about the login timeout?" are still answered as questions (sent without lookup tools, so a real review with tools is left to the live check of #219)
+
+- After the diff review: `claude -p --system-prompt-file <final prompt>` → the same three requests get "I didn't catch that as a request. Please say it again aloud in the call, in one sentence starting with "Hey Factory"" from both prompts; the four ordinary questions still get the facts
 
 ## Review triage
 
@@ -86,3 +88,8 @@ None yet.
 - agy-plan r1 F4 [blocker] reviews and other abilities could be refused => fixed (plan/2026-12-25-237-honest-fallback.md)
 - agy-plan r1 F5 the writable test does not match how changes are accepted => fixed (plan/2026-12-25-237-honest-fallback.md)
 - agy-plan r1 F6 the answer path without lookups was forgotten => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 the review check ran without tools and the evidence should say what that leaves open => fixed (plan/2026-12-25-237-honest-fallback.md)
+- agy-diff r1 F2 a typed request would be told to repeat it in the same box => fixed (core/src/brains/claude-lookup-system-prompt.txt)
+- agy-diff r1 F3 the prompt without lookups mentions reviews => fixed (core/src/brains/claude-qa-system-prompt.txt)
+- agy-diff r1 F4 the test does not pin the guard for ordinary questions => fixed (core/test/claude-cli.test.js)
