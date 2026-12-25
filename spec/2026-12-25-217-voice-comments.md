@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 217
 intent: intent/2026-12-25-217-voice-comments.md
 ---
