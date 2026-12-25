@@ -82,3 +82,4 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 with actions off an action turn becomes an ask and would get the looser rule => fixed (plan/2026-12-25-57-captions-questions.md)
 - agy-plan r1 F2 a late status update shares content words with some questions => rejected: updates carry no wake phrase, and audio has had this limit since #170; recorded under Risk
+- agy-diff r1: 0 findings
