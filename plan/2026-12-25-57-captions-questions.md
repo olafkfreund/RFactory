@@ -71,6 +71,12 @@ None yet.
 
 ## Evidence
 
+- 1 red: `node --test desktop/verify/standup.test.js` → 74 pass, 1 fail (the misheard-question test), before the change
+- 1: `node --test desktop/verify/standup.test.js` → 75 pass, 0 fail
+- O1: `node --test desktop/verify/standup.test.js` → "back clock" passes for `p3-ask` in both modes
+- O2: `node --test desktop/verify/standup.test.js` → three stray texts stay `ambiguous` in both modes
+- O3: `node --test desktop/verify/standup.test.js` → without `exact: true` the actions-off test fails; with it all pass
+
 ## Review triage
 
 - agy-plan r1: 2 findings
