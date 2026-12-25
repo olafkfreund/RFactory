@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 155
 spec: spec/2026-12-25-155-remote-brains.md
 tiers:
