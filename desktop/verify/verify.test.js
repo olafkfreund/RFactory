@@ -721,7 +721,7 @@ test('readiness does not stop a call when start was refused', () => {
 });
 
 test('readiness does not retry a stop or start the next mode without stop confirmation', () => {
-  const r = readiness({ markStopped: false, stopWait: 1 });
+  const r = readiness({ markStopped: false, stopWait: 4 });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /FAIL readiness-platform-stop/);
   assert.equal(r.log.filter((line) => line.startsWith('DELETE call')).length, 1);
