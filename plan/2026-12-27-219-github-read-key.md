@@ -72,6 +72,7 @@ None yet.
 - 2: docs/operator-guide.md
 - O1: `bash deploy/k8s/bootstrap-secrets.test.sh` → bootstrap-secrets tests passed
 - O2: `bash deploy/k8s/bootstrap-secrets.test.sh` → the existing cases pass unchanged; an unnamed token is not published
+- O3: `live call 219-review on production, 2026-12-27 22:38 UTC` → the spoken review named the 3 bugs planted in olafkfreund/aifactory-demo#630 with file and line, and nothing false; it posted nothing
 
 ## Review triage
 
