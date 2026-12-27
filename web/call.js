@@ -1121,6 +1121,12 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       }, quietMs, clock, captionsMode: selected === 'platform', recoverCaptionMoves: platform === 'meet',
         testWatch: scope?.test_watch_enabled === true, stageStop: scope?.stage_stop_enabled === true,
         selfNames: SELF_NAMES, onAddressed: (item) => { c.lastAddressed = item.id; addressed(c, item); }, notes: !!notes,
+        // #234: say so when the words after "Hey Factory" were lost, but never over a person, an answer or a goodbye
+        onLoneWake: ({ cancelled }) => {
+          if (call !== c || c.stopping || c.speaking) return;
+          const busy = () => cancelled() || c.working || c.turns.length > 0;
+          if (!busy()) queueSpeech(c, "Yes? I didn't catch the rest.", c.generation, { cancelled: busy });
+        },
         // #190: one event per settle of a woken caption block; a quiet timer can fire after the call stops
         onScan: selected === 'platform' ? (scan) => {
           if (!c.capture || c.stopping || c.closed) return;

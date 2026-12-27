@@ -4089,3 +4089,92 @@ test('a grown comment is not dropped by a full queue, submitted or still submitt
     await endCall(f);
   }
 });
+
+const LONE_REPLY = "Yes? I didn't catch the rest.";
+
+async function loneCall(t, { listen = 'platform', ttsSay, brainTurn, stt, greeted = true } = {}) {
+  const speech = [];
+  const f = setup({ listen, brainTurn: brainTurn ?? (async () => ({ text: 'Nothing is blocked.' })), ...(stt ? { stt } : {}),
+    ttsSay: text => { speech.push(text); return ttsSay ? ttsSay(text) : Buffer.from(text); } });
+  t.after(f.restore);
+  await f.manager.start('link');
+  f.children.at(-1).output({ type: 'state', state: 'in-call' });
+  await flush();
+  if (greeted) await speakAll(f);
+  return { ...f, speech, reply: () => speech.filter(text => /^Yes\?|catch the rest/.test(text)).join(' ') };
+}
+
+test('#234: a lone "Hey Factory" gets one short reply, and the next request is answered', async t => {
+  const f = await loneCall(t);
+  await f.heard('1', 'Hey Factory!');
+  assert.equal(f.reply(), '');
+  f.clock.tick(4000); await flush(); await speakAll(f);
+  assert.equal(f.reply(), LONE_REPLY);
+  await f.heard('2', 'Hey Factory, what is blocked?'); await speakAll(f);
+  assert.ok(f.speech.includes('Nothing is blocked.'));
+  f.clock.tick(10000); await flush();
+  assert.equal(f.reply(), LONE_REPLY);
+  await endCall(f);
+});
+
+test('#234: no reply while a request is being answered, even when nothing is spoken', async t => {
+  const answer = deferred();
+  const f = await loneCall(t, { brainTurn: () => answer.promise });
+  await f.heard('1', 'Hey Factory, what is blocked?');
+  await f.heard('2', 'Hey Factory, who is working on what?');
+  f.clock.tick(4000); await speakAll(f); // "One moment." is over
+  assert.equal(f.events.filter(e => e.type === 'bot-speech').at(-1).state, 'idle');
+  await f.heard('3', 'Hey Factory!');
+  f.clock.tick(4000); await flush();
+  assert.equal(f.reply(), '');
+  answer.resolve({ text: 'Done.' });
+  await endCall(f);
+});
+
+test('#234: no reply while something is being spoken, the farewell included', async t => {
+  const f = await loneCall(t, { greeted: false }); // the greeting is still playing
+  await f.heard('1', 'Hey Factory!');
+  f.clock.tick(4000); await flush();
+  await speakAll(f);
+  assert.equal(f.reply(), ''); // and it does not follow late either
+  await endCall(f);
+
+  const leaving = await loneCall(t);
+  leaving.children.at(-1).output({ type: 'heard', id: '1', speaker: 'Ben', text: 'Hey Factory, goodbye.', final: true });
+  await leaving.heard('2', 'Hey Factory!');
+  assert.ok(leaving.speech.includes('Leaving now.'));
+  leaving.clock.tick(4000); await flush(); // the farewell may take 5 s
+  assert.equal(leaving.reply(), '');
+  await endCall(leaving);
+});
+
+test('#234: no reply while another audio turn is unfinished', async t => {
+  const second = deferred();
+  const run = async (interrupted) => {
+    let n = 0;
+    const f = await loneCall(t, { listen: 'audio', stt: { transcribe: () => n++ ? second.promise : Promise.resolve({ text: 'Hey Factory!' }) } });
+    f.children.at(-1).output(audio(1)); await flush();
+    f.clock.tick(3000); await flush(); await flush();
+    if (interrupted) { f.children.at(-1).output(audio(9)); await flush(); }
+    f.clock.tick(3900); await flush(); await flush();
+    return f;
+  };
+  const alone = await run(false);
+  assert.equal(alone.speech.filter(text => /^Yes/.test(text)).length, 1);
+  const talked = await run(true);
+  assert.equal(talked.reply(), '');
+  second.resolve({ text: 'so' });
+});
+
+test('#234: words that arrive while the reply is synthesised stop it', async t => {
+  const wav = deferred();
+  const f = await loneCall(t, { ttsSay: text => /^Yes/.test(text) ? wav.promise : Buffer.from(text) });
+  await f.heard('1', 'Hey Factory!');
+  f.clock.tick(4000); await flush();
+  assert.ok(f.speech.some(text => /^Yes/.test(text)));
+  const before = f.messages().filter(m => m.type === 'speak').length;
+  f.children.at(-1).output({ type: 'heard', id: '2', speaker: 'Ana', text: 'Hey Factory, what', final: true });
+  wav.resolve(Buffer.from('late')); await flush(); await flush();
+  assert.equal(f.messages().filter(m => m.type === 'speak').length, before);
+  await endCall(f);
+});

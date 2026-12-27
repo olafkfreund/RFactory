@@ -51,7 +51,7 @@ When an approved board share starts, Factory says “Sharing the board” and sh
 
 ## Address Factory in a call
 
-Start a new sentence with “Hey Factory” and a short pause, then say the request. A sentence that opens with “Factory,” also works. A casual mention in the middle of a sentence does not wake it.
+Start a new sentence with “Hey Factory” and a short pause, then say the request. A sentence that opens with “Factory,” also works. A casual mention in the middle of a sentence does not wake it. If Factory hears only “Hey Factory”, it says “Yes? I didn't catch the rest.”: say the whole request again, starting with “Hey Factory”.
 
 ## Common requests during a call
 
