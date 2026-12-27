@@ -35,8 +35,9 @@ dependencies: []
 ## Steps
 
 1. `deploy/k8s/bootstrap-secrets.sh`: after the Atlassian block, check and stage the token; add the key to the dry-run line
-   and to `write_secret rfactory-keys`. Tests: published bytes through a link, mode 644, missing, empty, inner space, wrong
-   `token_file`, a per-project binding → verify by `bash deploy/k8s/bootstrap-secrets.test.sh`
+   and to `write_secret rfactory-keys`. Tests: published bytes through a link that is changed after the check, token
+   absent from output and arguments, mode 644, missing, empty, inner space, wrong `token_file`, a per-project binding, a value
+   reused from each other kind of key, bad `owner`, each missing condition of `close_pr_evidence_enabled` → verify by `bash deploy/k8s/bootstrap-secrets.test.sh`
    Deps: none
    Traps: no message may quote the file; never `assert` in the Python blocks
    Skills: none
@@ -48,7 +49,7 @@ dependencies: []
 ## Post-merge
 
 1. factory-gitops PR: `stage-keys` copies `github-read` when present. Merge when no call runs, wait until healthy.
-2. Link `~/.config/rfactory/github-read` to `/run/agenix/api-github-token`. Add `source.github_read` (aifactory-demo) and
+2. Check that CFactory calls repository 2 `olafkfreund/aifactory-demo`. Link `~/.config/rfactory/github-read` to `/run/agenix/api-github-token`. Add `source.github_read` (aifactory-demo) and
    `close_pr_evidence_enabled` to the scope, keeping a copy of the old scope. Run the script, check the pod starts.
 3. The live call for O3.
 
@@ -67,3 +68,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 4 findings
+- codex-plan r1 F1 [blocker] a reused token could reach Jira => fixed (spec/2026-12-27-219-github-read-key.md)
+- codex-plan r1 F2 [blocker] a scope could pass the script and stop the web app => fixed (spec/2026-12-27-219-github-read-key.md)
+- codex-plan r1 F3 the read_file lookup exists => fixed (spec/2026-12-27-219-github-read-key.md)
+- codex-plan r1 F4 tests did not prove the checked bytes are published => fixed (plan/2026-12-27-219-github-read-key.md)
