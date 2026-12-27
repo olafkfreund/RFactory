@@ -46,6 +46,16 @@ The live checks above. Before them: `bash -n` and shellcheck on both scripts, an
 
 `flags.sh off` (restarts `deploy/rfactory`). Card and issue writes are undone by deleting the disposable cards and issues.
 
+## Evidence
+
+Run on production on 2026-12-25; details are on #28.
+
+- 2: `stop-call.sh stop` → passed twice on FCT-171 (runs e24ff3bf and 143244a7)
+- 3: `stop-call.sh plan` → planning started and stopped by voice on FCT-173; the stop was confirmed at once, so #154 O5 was not exercised and stays open there
+- 4: `GET /api/review/FCT-174?attempts=1` → one plan attempt, the same as `cfactory_get_workitem`
+- 5: `stop-call.sh describe` → passed: create, update, and an outdated approval refused
+- 7: `cfactory_delete_card` → the disposable cards are deleted
+
 ## Review triage
 
 claude-plan:

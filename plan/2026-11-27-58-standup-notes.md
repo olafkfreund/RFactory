@@ -376,6 +376,9 @@ Step 11 and the later O4/O5 checks, item by item:
 #58 closes when L1 and L3 pass and are recorded on #58 and #448, and L2 passes or the owner records it as
 not checkable or deferred. The items marked "not live" stay covered by tests unless the owner asks for a run.
 
+Results of 2026-12-25 on production (details on #58): L1 passed (card from an action item) and L3 passed (approved notes published
+as a pull request). L2 is not run: production has no read-only GitHub token (`github_read`).
+
 ## Review triage
 
 - claude-plan 1 (high, live script broke `callevents.js` and `observer.js` paths): fixed; only `standup.js` is patched and the script checks the other paths. Audio-only dry run of both modes passes.
