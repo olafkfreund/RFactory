@@ -73,9 +73,14 @@ Suggestions asked on 2026-12-23:
 
 ## Post-merge
 
-1. Lead, before any binding: in `factory-gitops` `apps/rfactory/manifests/manifests.yaml`, add to `stage-keys` a loop like the `agent-*` one for `/keys-src/atlassian-*` (copy, `chmod 600`). It does nothing without such keys.
+1. Lead, before any binding: in `factory-gitops` `apps/rfactory/manifests/manifests.yaml`, add to `stage-keys` a loop like the `agent-*` one for `/keys-src/atlassian-*` (copy, `chmod 600`). It does nothing without such keys. The `rfactory-keys` volume must also drop its `items:` list (see Deviations).
 2. Lead: after that sync, run `bash deploy/k8s/check-egress.sh`.
-3. Owner: any real binding, its credentials and switches, and the live checks still open for #59.
+3. Owner: any real binding, its credentials and switches, and the live checks still open for #59. #59 stays open until each is recorded, or the owner moves it to a follow-up issue:
+   - Jira call lookup (`plan/2026-11-28-59-jira-call-lookups.md` step 4): restricted read account, Jira admin's agreement, an allowed answer and the cross-project refusal through the Claude lookup path, and an out-of-binding refusal before any query.
+   - Jira writes, O5 (`plan/2026-12-12-59-jira-followups.md` Post-merge 1-3). The deployment already has `RFACTORY_WRITES=on` and `RFACTORY_NOTES=on`, so the first `jira_write` binding is itself the activation.
+   - Jira project the account may not browse (`plan/2026-11-27-59-jira-confluence.md` step 9.6). First show that the hidden project returns items to an account that can browse it, or an empty result proves nothing.
+   - Confluence authority recordings and scope issuance check (`plan/2026-12-12-59-confluence-notes.md` step 1), then a code change that passes the recorded permission tuple to the writer.
+   - First live Confluence page, O4 (same plan, Post-merge 1-3).
 
 ## Tests
 
@@ -92,6 +97,8 @@ Revert the commit. Remove Atlassian bindings from `scope.cluster.json` before re
 - The test's output-leak pattern matches any `synthetic` value, ignoring case, so it also covers the refusal-case values.
 
 - README.md no longer names the GitOps repository in the Atlassian line: `core/test/readme.test.js` forbids that name in the public README, and the full core suite (not among this plan's named checks) caught it when main was merged in. The operator guide keeps the name.
+
+- Post-merge step 1 (not yet applied): adding the loop alone would deliver nothing. The `rfactory-keys` volume in `factory-gitops` lists `items:` with only the two CFactory keys, so neither `atlassian-*` nor `agent-*` files reach `/keys-src`. The same change removes that `items:` list, so the volume projects every key of the Secret into the init container.
 
 ## Evidence
 
@@ -114,3 +121,9 @@ Revert the commit. Remove Atlassian bindings from `scope.cluster.json` before re
 - agy-diff r1: 0 findings
 - claude-latefix r1: 1 findings
 - claude-latefix r1 F1 BOM strip only at the file start differs from JS trim for contrived mid-whitespace BOMs => rejected: the leading-BOM case is the realistic one; the reuse check is a second defence and refusing more is fail-safe
+- claude-plan r1: 5 findings (on the #59 close-out plan and its live-check scripts)
+- claude-plan r1 F1 High: the live Jira call lookup was missing and the other open checks had no entry => fixed (Post-merge step 3 lists all of them)
+- claude-plan r1 F2 Medium: the Confluence probe was weaker than confluence-notes step 1 => fixed (the lead's script refuses a continuation, checks the parent's base origin and saves sanitized allow/deny recordings; the scope issuance check stays a manual part of step 1)
+- claude-plan r1 F3 Medium: an empty hidden project passed the browse check => fixed (control added to Post-merge step 3)
+- claude-plan r1 F4 Low: "every Atlassian write switch off" was wrong for Jira => fixed (Post-merge step 3)
+- claude-plan r1 F5 Low: a failed cluster check did not fail the script => fixed (each check exits 1; tried with a stubbed kubectl)

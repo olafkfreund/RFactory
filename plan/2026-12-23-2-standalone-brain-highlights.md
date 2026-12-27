@@ -131,6 +131,8 @@ Rule for every coder: `graphify-out/graph.json` exists. Run `graphify query "<qu
 
 ## Post-merge
 
+Steps 1 to 3 are replaced by the temporary-instance check and the closing steps under Deviations.
+
 1. Lead: check that an Ollama endpoint is reachable from the live web pod and name the model. If none is, stop here: the switch stays off and O6 stays open.
 2. Lead: for one non-Factory scope, run `approve-destination` with the switch off, set `approved_hash`, set `summary_brain_enabled: true` and `RFACTORY_SUMMARY_BRAIN=on` through factory-gitops, and deploy the web image.
 3. Lead: open the standalone page, read the highlight line and the destination line, and record the result on issue #2. This also serves as the issue's open live check with a non-Factory source.
@@ -154,6 +156,12 @@ Set `summary_brain_enabled` to `false` and `RFACTORY_SUMMARY_BRAIN=off`: the pag
 - Step 5: two existing page fixtures (Linear, local Git) now set `destination: 'the server'`, which is what the server sends; their old placeholder `'d'` would now count as a brain destination.
 - Step 6: Codex first turned the base GitHub example in the README into the opt-in example, which broke the existing test "the README \"Without the Factories\" scope file loads". The manager restored the base example, gave "Brain highlights" its own JSON snippet, and made the README test merge the two. The manager also moved the operator guide section out of "Scopes" (agy F1).
 - Traps: `npm ci` was run in `core/` and `web/` of the worktree as the plan says; no lockfile changed.
+- O6 and Post-merge 1-3: O6 is proven on a temporary standalone instance, not the live web app. Production declares `RFACTORY_CALLS=1` and `RFACTORY_DESKTOP=1`, which a standalone scope refuses, so nothing is deployed for it. Where a standalone instance should run stays an open owner question under #155.
+  - The check: a local-git source over an anonymous clone of this repo, local Ollama, and no other network. It does not live-check the `github`, GitLab, Jira or Linear sources.
+- Closing #2, after the check passes (lead, in this order):
+  1. File one follow-up issue each, as decision 5 of `plan/2026-11-26-2-web-github-standup.md` requires: S2 (Claude CLI brain for a standalone scope, and voice standups in calls), S4's repo-plus-tracker scope (not built), S6 (standalone writes) and S7 (Codex CLI brain).
+  2. Comment on #2 with the result and those issue numbers, and #155. State that standalone mode has no calls, no writes and, on the page, only Ollama highlights; that step 7 of the web-github plan was not run; and that the check used a temporary instance.
+  3. Close #2.
 
 ## Evidence
 
@@ -189,3 +197,8 @@ Set `summary_brain_enabled` to `false` and `RFACTORY_SUMMARY_BRAIN=off`: the pag
 - codex-plan r1 F5 the O5 test covered GitLab only => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
 - codex-plan r1 F6 the documented bare `rfactory-standup` command does not exist as an executable => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
 - codex-plan r1 F7 the function at app.js lines 161-164 is `render`, not `renderStandalone` => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
+
+- claude-plan r1: 3 findings
+- claude-plan r1 F1 the live check alone does not close #2: S2, S4's repo-plus-tracker scope, S6 and S7 have no follow-up issue => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
+- claude-plan r1 F2 O6 is checked on a temporary instance, not the live web app, and the plan did not say so => fixed (plan/2026-12-23-2-standalone-brain-highlights.md)
+- claude-plan r1 F3 step 7 of the web-github plan (live `github` source check) was never run => fixed (plan/2026-11-26-2-web-github-standup.md)

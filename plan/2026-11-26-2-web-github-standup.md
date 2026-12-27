@@ -327,6 +327,11 @@ otherwise, the spec is updated first (decision 6).
    - record whether the token could read the project board.
 
    Post the results on #2.
+
+   *Not run.* The local-git check in
+   `plan/2026-12-23-2-standalone-brain-highlights.md` closes #2 in its
+   place. It does not exercise the `github` source, so that source stays
+   without a live check of the page.
 8. **PR (lead):** one PR, linking the intent, the spec and this plan.
    Merging needs the owner's OK. Nothing is deployed: the cluster runs a
    CFactory scope, which this change leaves as it is.
