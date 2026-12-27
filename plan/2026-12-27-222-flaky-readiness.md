@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 222
 tiers:
   1: "light — one test file, under 40 lines, existing tests are the check"
