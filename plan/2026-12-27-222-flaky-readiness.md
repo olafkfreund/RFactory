@@ -58,4 +58,14 @@ None yet.
 
 ## Evidence
 
+- 1: `node --test --test-name-pattern=readiness desktop/verify/verify.test.js` → 15 pass, 0 fail
+- 1: `node --test desktop/verify/*.test.js` → 185 pass, 0 fail (before the stop limit went from 1 to 4 seconds; the 15 readiness tests after)
+- 1 red: `the three slowest tests before the change, at 8% of one CPU` → 0 pass, 3 fail
+- O1: `the same three tests after the change, at 8% of one CPU` → 3 pass, 0 fail
+- O2: `the stop test with a readiness.sh that ignores used time, and one that accepts a late status` → both fail
+
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 a one-second stop limit can still fail on a slow machine => fixed (d8de64f)
+- agy-diff r1 F2 the six-second limit can fail when overhead passes 4.9 seconds => rejected: it passes at 8% of one CPU, and more margin slows every run
