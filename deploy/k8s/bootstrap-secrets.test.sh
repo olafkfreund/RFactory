@@ -381,7 +381,7 @@ gh_fixture '"key_file":"x"'; FAKE_NOTES=on run --dry-run # not named in the scop
 if grep -q github-read "$root/output"; then echo 'an unnamed GitHub token was published' >&2; exit 1; fi
 gh_fixture; chmod 644 "$root/agenix"; gh_refused
 gh_fixture; rm "$root/agenix"; gh_refused
-for value in '' 'short' 'synthetic with space' 'synthetic-read-token' 'synthetic-read-token\n' '\xef\xbb\xbfsynthetic-github-token'; do
+for value in '' 'short' 'synthetic with space' 'synthetic:github-token' 'synthetic-read-token' 'synthetic-read-token\n' '\xef\xbb\xbfsynthetic-github-token'; do
   gh_fixture; gh_token "$value"; gh_refused
 done
 for key in cfactory-read-key cfactory-write-key; do
@@ -399,6 +399,9 @@ gh_fixture '"key_file":"x"' ',"close_pr_evidence_enabled":true'; gh_refused
 gh_fixture; sed -i 's/"lookups_enabled":true/"lookups_enabled":false/' "$RFACTORY_CONFIG/scope.cluster.json"; gh_refused
 gh_fixture '' ',"close_pr_evidence_enabled":true'; sed -i 's/"notes_enabled":true/"notes_enabled":false/' "$RFACTORY_CONFIG/scope.cluster.json"
 FAKE_NOTES=off refused; grep -qx 'invalid GitHub read binding or token' "$root/output"
+gh_fixture '' ',"close_pr_evidence_enabled":true'; sed -i 's/"writes_enabled":true/"writes_enabled":false/' "$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_WRITES=off gh_refused
+gh_fixture; sed -i 's/"kind":"cfactory"/"kind":"github"/' "$RFACTORY_CONFIG/scope.cluster.json"; gh_refused
 # an agent key reused as the GitHub token
 gh_fixture; mkdir -p "$RFACTORY_CONFIG/agent-keys"; gh_token "rfk_$(printf 'a%.0s' {1..32})"; cp "$root/agenix" "$RFACTORY_CONFIG/agent-keys/claude-code"
 sed -i 's#^{#{"agents":[{"name":"claude-code","scope":"read","key_file":"/run/rfactory/keys/agent-claude-code","projects":["repo:2"]}],#' "$RFACTORY_CONFIG/scope.cluster.json"

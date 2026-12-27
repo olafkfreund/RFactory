@@ -281,7 +281,7 @@ try:
             data = file.read()
         text = data.decode()
         need('\ufeff' not in text)  # JS trim() drops it, str.strip() does not
-        need(re.fullmatch(r'\S{8,}', text.strip()))
+        need(re.fullmatch(r'[^\s:]{8,}', text.strip()))
         # the web app does not compare a Jira read token with this one, and would send it to Jira
         others = [cfg / 'cfactory-read-key', cfg / 'cfactory-write-key'] + [cfg / 'agent-keys' / n for n in sys.argv[3:]]
         others += (tmp / 'atlassian.d').glob('*')
