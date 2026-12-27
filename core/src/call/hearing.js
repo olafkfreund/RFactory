@@ -6,6 +6,10 @@ function wakePattern(greetings) {
 // #170: the audio model writes "Hey" as "Hay"
 const WAKE = wakePattern('hey|hay|hi|hello');
 const CAPTION_WAKE = wakePattern('hey|hay|hi|hello|k|kay');
+// #234: the text ends with only a greeting and the name; stricter than the wake, because the bot speaks up on it
+const lonePattern = (greetings) => new RegExp(String.raw`(?:^|[.!?…]\s)[\s"'“‘(]*(?:${greetings})[,!.\s]+factory[\s\p{P}]*$`, 'iu');
+const LONE = lonePattern('hey|hay|hi|hello');
+const CAPTION_LONE = lonePattern('hey|hay|hi|hello|k|kay');
 const SEP = /^\s*(?:[,.!?:;…–—]|-+(?:\s|$))/;
 // a possessive or hyphenated name ("Factory's", "factory-floor") ends the request before it but never wakes
 const COMPOUND = /^(?:['’]|[-\u2010\u2011]\w)/;
@@ -65,14 +69,21 @@ const SECOND_OPINION = /^(?:please\s+)?(?:(?:give me|get|can i get)\s+)?(?:a\s+)
 const SELF_NAMES = Object.freeze(['You', 'Factory (AI)', 'RFactory Bot (AI)', 'RFactory Bot']);
 
 function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCardCorrection, selfNames = SELF_NAMES, notes = false, testWatch = false, stageStop = false,
-  captionsMode = false, recoverCaptionMoves = false, onScan }) {
+  captionsMode = false, recoverCaptionMoves = false, onScan, onLoneWake, loneMs = 4000 }) {
   const blocks = new Map();
+  // #234: `activity` counts text heard from people; one pending reply at a time
+  let activity = 0, lone = null;
   const ownNames = selfNames.map((name) => name.trim().toLowerCase());
 
   function invalidate(slot) {
     if (!slot.cardKey) return;
     onCardCorrection?.(slot.identity);
     delete slot.cardKey;
+  }
+
+  function dropLone() {
+    clock.clearTimeout(lone?.timer);
+    lone = null;
   }
 
   function heard({ id, speaker, text, settled = false, source, origin }) {
@@ -86,6 +97,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
       while (true) {
         if (ownNames.includes(label)) {
           clock.clearTimeout(block.timer);
+          if (lone?.block === block) dropLone();
           block.slots.forEach(invalidate);
           block.text = '';
           block.timer = null;
@@ -97,6 +109,10 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
       }
     }
     if (text === block.text && !settled) return;
+    if (text !== block.text) {
+      activity++;
+      dropLone();
+    }
 
     block.text = text;
     block.speaker = speaker;
@@ -163,7 +179,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             const second = SECOND_OPINION.exec(addressed);
             const providerRequest = ask ? { provider: /^claude$/i.test(ask[1]) ? 'anthropic' : /^open/i.test(ask[1]) ? 'openai' : 'google', text: ask[2] }
               : second ? { secondOpinion: true, text: second[1] } : null;
-            dispatched = true;
+            dispatched = slot.sent = true;
             onAddressed({
               kind, ...(watch ? { key: `FCT-${watch[1]}`, origin } : {}),
               ...(kind === 'stop' ? { target: { card_key: `FCT-${stop[2]}`, stage: STOP_STAGE[stop[1].toLowerCase()] } } : {}),
@@ -176,6 +192,16 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           match = next;
         }
         block.slots.slice(i).forEach(invalidate);
+        if (onLoneWake && !correctionsOnly && !block.lone && lone?.block !== block && !block.slots[i - 1]?.sent
+          && (pattern === CAPTION_WAKE ? CAPTION_LONE : LONE).test(block.text)) {
+          dropLone();
+          const at = activity;
+          lone = { block, timer: clock.setTimeout(() => {
+            lone = null;
+            block.lone = true;
+            onLoneWake({ id, cancelled: () => activity !== at });
+          }, loneMs) };
+        }
         if (!correctionsOnly) onScan?.({ id, text: block.text, dispatched, remainders });
       };
       if (settled) dispatch();

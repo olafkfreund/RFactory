@@ -1169,3 +1169,46 @@ test('#240: sharing, bare requests and unfinished moves treat SCT and car.ct as 
   }
   assert.deepEqual(moves, ['move car.ct 172 to ready.']);
 });
+
+test('#234: a lone "Hey Factory" is reported once, after about four quiet seconds', () => {
+  const run = (steps, options = { captionsMode: true }) => {
+    const clock = fakeClock();
+    const lone = [], sent = [];
+    const { heard } = createHearing({ clock, ...options, onAddressed: ({ kind }) => sent.push(kind),
+      onLoneWake: ({ id, cancelled }) => lone.push({ id, cancelled }) });
+    for (const step of steps) {
+      if (typeof step === 'number') clock.tick(step);
+      else heard({ id: 'a', speaker: 'Ana', ...(typeof step === 'string' ? { text: step } : step) });
+    }
+    return { lone, ids: lone.map(({ id }) => id), sent, heard };
+  };
+  const all = [1500, 4000];
+
+  // the captions Meet produced for "Hey Factory, goodbye!" on 2026-12-25
+  const recorded = run(['K factory.', 1000, 'K factory goodbye?', 1000, 'Hey Factory!', 1500, 3999]);
+  assert.deepEqual([recorded.ids, recorded.sent], [[], []]);
+  assert.deepEqual(run(['K factory.', 1000, 'K factory goodbye?', 1000, 'Hey Factory!', ...all]).ids, ['a']);
+
+  for (const text of ['Hey Factory', 'Hey, factory...', 'Hey! Factory!', 'The build is red. Hey Factory?', 'K factory.']) assert.deepEqual(run([text, ...all]).ids, ['a'], text);
+  for (const text of ['Factory.', 'Hay factories.', 'the factory', 'I said hey factory', 'Hey Factory-floor', "Hey Factory's"]) assert.deepEqual(run([text, ...all]).ids, [], text);
+  assert.deepEqual(run([{ text: 'Hey Factory.', settled: true, source: 'audio' }, 4000]).ids, ['a']);
+  for (const text of ['K factory.', 'Factory.', 'Hay factories.', 'the factory']) assert.deepEqual(run([{ text, settled: true, source: 'audio' }, 4000]).ids, [], `audio: ${text}`);
+
+  // at most once per caption
+  assert.deepEqual(run(['Hey Factory!', ...all, 'Hey Factory!', ...all, 'Hey Factory.', ...all]).ids, ['a']);
+  assert.deepEqual(run(['Hey Factory!', 1500, 'Hey Factory! Hey Factory!', ...all]).ids, ['a']);
+  // more words, or anyone else's, cancel it
+  const more = run(['Hey Factory', 1500, 2000, 'Hey Factory, what is blocked?', ...all]);
+  assert.deepEqual([more.ids, more.sent], [[], ['question']]);
+  assert.deepEqual(run(['Hey Factory', 1500, 3900, { id: 'b', speaker: 'Ben', text: 'the build is' }, 4000]).ids, []);
+  assert.deepEqual(run(['Hey Factory', 1500, { id: 'b', speaker: 'Factory (AI)', text: 'One card is blocked.' }, 4000]).ids, ['a']);
+  assert.deepEqual(run(['Hey Factory', 1500, { speaker: 'You', text: 'Hey Factory' }, 4000]).ids, []);
+  // a request that was already sent and then lost its words
+  assert.deepEqual(run(['Hey Factory, what is blocked?', 1500, 'Hey Factory!', ...all]).ids, []);
+  assert.deepEqual(run(['Hey Factory, show FCT-12.', 1500, 'Hey Factory!', ...all]).ids, []);
+
+  const fired = run(['Hey Factory', ...all]);
+  assert.equal(fired.lone[0].cancelled(), false);
+  fired.heard({ id: 'b', speaker: 'Ben', text: 'so' });
+  assert.equal(fired.lone[0].cancelled(), true);
+});
