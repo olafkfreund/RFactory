@@ -32,7 +32,7 @@ case " $* " in
           [[ $(stat -c %a "$file") == 600 ]]
           [[ $(tail -c1 "$file" | od -An -c | tr -d ' ') != '\n' ]]
           ;;
-        --from-file=atlassian-*=*)
+        --from-file=atlassian-*=*|--from-file=github-read=*)
           key=${arg#--from-file=}
           [[ $(stat -c %a "${key#*=}") == 600 ]]
           cat "${key#*=}" >"$FAKE_BYTES/${key%%=*}"
@@ -41,7 +41,9 @@ case " $* " in
     done
     # rotate every source file once the first Secret is being written
     if [[ ${FAKE_ROTATE:-0} == 1 ]]; then
-      for f in "$RFACTORY_CONFIG"/atlassian-keys/*; do printf 'rotated-after-validation' >"$f"; done
+      for f in "$RFACTORY_CONFIG"/atlassian-keys/* "$RFACTORY_CONFIG"/github-read; do
+        [[ ! -e $f ]] || printf 'rotated-after-validation' >"$f"
+      done
     fi
     printf 'kind: Secret\n' ;;
   *' annotate --local -f - '*) cat; printf 'annotated: %s\n' "${@: -3:1}" >>"$FAKE_LOG" ;;
@@ -356,5 +358,50 @@ done
 # agents on still refuses any other project key
 atl_fixture on "$R,\"other\":1"
 FAKE_AGENTS=on refused
+
+# #219: the GitHub read token, usually a link to an agenix secret
+GH='"github_read":{"owner":"o","repo":"r","token_file":"/run/rfactory/keys/github-read"}'
+# gh_fixture [source members] [other scope members] [project members]
+gh_fixture() {
+  atl_fixture off "${3:-$R}"
+  printf '{"writes_enabled":true,"shares_enabled":true,"notes_enabled":true,"lookups_enabled":true%s,"source":{"kind":"cfactory",%s},"projects":{"allow":[{"id":"repo:2",%s}]}}' \
+    "${2:-}" "${1:-$GH}" "${3:-$R}" >"$RFACTORY_CONFIG/scope.cluster.json"
+  gh_token 'synthetic-github-token\n'
+}
+gh_token() { rm -f "$RFACTORY_CONFIG/github-read"; printf "$1" >"$root/agenix"; chmod 600 "$root/agenix"; ln -s "$root/agenix" "$RFACTORY_CONFIG/github-read"; }
+gh_refused() { FAKE_NOTES=on refused; grep -qx 'invalid GitHub read binding or token' "$root/output"; }
+gh_fixture '' ',"close_pr_evidence_enabled":true'
+FAKE_NOTES=on run --dry-run
+grep -qx 'rfactory-keys: cfactory-read-key cfactory-write-key atlassian-reader github-read' "$root/output"
+FAKE_NOTES=on FAKE_ROTATE=1 run --no-restart
+[[ $(<"$root/agenix") == rotated-after-validation ]]
+cmp "$FAKE_BYTES/github-read" <(printf 'synthetic-github-token\n')
+if grep -q synthetic-github-token "$FAKE_LOG"; then echo 'GitHub token appeared in arguments' >&2; exit 1; fi
+gh_fixture '"key_file":"x"'; FAKE_NOTES=on run --dry-run # not named in the scope: not published
+if grep -q github-read "$root/output"; then echo 'an unnamed GitHub token was published' >&2; exit 1; fi
+gh_fixture; chmod 644 "$root/agenix"; gh_refused
+gh_fixture; rm "$root/agenix"; gh_refused
+for value in '' 'short' 'synthetic with space' 'synthetic-read-token' 'synthetic-read-token\n' '\xef\xbb\xbfsynthetic-github-token'; do
+  gh_fixture; gh_token "$value"; gh_refused
+done
+for key in cfactory-read-key cfactory-write-key; do
+  gh_fixture; printf 'synthetic-github-token' >"$RFACTORY_CONFIG/$key"; gh_refused
+done
+gh_fixture '' '' "$R,$W"; gh_token 'synthetic-write-token'; gh_refused
+gh_fixture '' '' "$C"; gh_token 'synthetic-notes-token'; gh_refused
+for bad in "${GH/github-read\"/other\"}" "${GH/\"o\"/\"..\"}" "${GH/\"r\"/7}" '"github_read":null' '"github_read":{}'; do
+  [[ $bad != "$GH" ]]
+  gh_fixture "$bad"; gh_refused
+done
+gh_fixture '' '' "$GH"; gh_refused
+gh_fixture '' ',"close_pr_evidence_enabled":"true"'; gh_refused
+gh_fixture '"key_file":"x"' ',"close_pr_evidence_enabled":true'; gh_refused
+gh_fixture; sed -i 's/"lookups_enabled":true/"lookups_enabled":false/' "$RFACTORY_CONFIG/scope.cluster.json"; gh_refused
+gh_fixture '' ',"close_pr_evidence_enabled":true'; sed -i 's/"notes_enabled":true/"notes_enabled":false/' "$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_NOTES=off refused; grep -qx 'invalid GitHub read binding or token' "$root/output"
+# an agent key reused as the GitHub token
+gh_fixture; mkdir -p "$RFACTORY_CONFIG/agent-keys"; gh_token "rfk_$(printf 'a%.0s' {1..32})"; cp "$root/agenix" "$RFACTORY_CONFIG/agent-keys/claude-code"
+sed -i 's#^{#{"agents":[{"name":"claude-code","scope":"read","key_file":"/run/rfactory/keys/agent-claude-code","projects":["repo:2"]}],#' "$RFACTORY_CONFIG/scope.cluster.json"
+FAKE_AGENTS=on gh_refused
 
 echo 'bootstrap-secrets tests passed'

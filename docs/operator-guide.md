@@ -23,6 +23,12 @@ Atlassian bindings (`jira_read`, `jira_write`, `confluence_notes`) take their cr
 - Every declared binding needs its file, including a dormant one. Files no binding names are not published.
 - Before the first binding, the `stage-keys` step in `factory-gitops` must copy `atlassian-*`, or the web app stops at start.
 
+Code review by voice and closing a card with its pull request as evidence read GitHub with one token, named by `source.github_read`:
+
+- `token_file` must be exactly `/run/rfactory/keys/github-read`. Its source is `github-read` next to `scope.cluster.json`: a file with mode `0600`, or a symbolic link to one, such as an agenix secret. The token may not equal any other credential the script publishes.
+- Use a fine-grained token for that one repository with read-only access to Contents, Issues and Pull requests. RFactory only reads, but anyone who can read the Secret or run code in the pod holds everything the token allows.
+- Before the first use, the `stage-keys` step in `factory-gitops` must copy `github-read`, or the web app stops at start.
+
 Zoom guest calls require a desktop runner and `RFACTORY_ZOOM_CALLS=1`. The recorded release left this switch off and the live guest check is pending. The user guide describes what the merged slice supports. [Platforms and listening modes](user-guide.md#platforms-and-listening-modes) · [Release record](https://github.com/olafkfreund/RFactory/issues/1#issuecomment-7237993130)
 
 ### Verify sign-in

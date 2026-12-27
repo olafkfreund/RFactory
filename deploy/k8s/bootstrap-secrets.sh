@@ -240,10 +240,67 @@ for name in "${atlassian_names[@]}"; do
   atlassian_key_args+=("--from-file=atlassian-$name=$tmp/atlassian.d/$name")
 done
 
+# #219: the GitHub read token. The bytes checked here are staged in $tmp and are the ones published.
+python3 - "$cfg" "$tmp" "${agent_names[@]}" <<'PY' || exit 2
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+
+cfg, tmp = map(pathlib.Path, sys.argv[1:3])
+
+
+# not assert: PYTHONOPTIMIZE would strip the checks
+def need(ok):
+    if not ok:
+        raise ValueError
+
+
+try:
+    scope = json.loads((cfg / 'scope.cluster.json').read_text())
+    source = scope.get('source') or {}
+    # nothing publishes per-project tokens, so the web app would not start
+    need(not any('github_read' in project for project in scope.get('projects', {}).get('allow', [])))
+    evidence = scope.get('close_pr_evidence_enabled', False)
+    need(isinstance(evidence, bool))
+    if evidence:
+        need(all(scope.get(flag) is True for flag in ('notes_enabled', 'writes_enabled', 'lookups_enabled')))
+        need('github_read' in source)
+    if 'github_read' in source:
+        read = source['github_read']
+        need(source.get('kind') == 'cfactory' and scope.get('lookups_enabled') is True)
+        need(all(re.fullmatch(r'(?!\.{1,2}\Z)[A-Za-z0-9_.-]+', read[key]) for key in ('owner', 'repo')))
+        need(read['token_file'] == '/run/rfactory/keys/github-read')
+        # a symbolic link is fine: the file can point at an agenix secret
+        fd = os.open(cfg / 'github-read', os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as file:
+            mode = os.fstat(fd).st_mode
+            need(stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o600)
+            data = file.read()
+        text = data.decode()
+        need('\ufeff' not in text)  # JS trim() drops it, str.strip() does not
+        need(re.fullmatch(r'\S{8,}', text.strip()))
+        # the web app does not compare a Jira read token with this one, and would send it to Jira
+        others = [cfg / 'cfactory-read-key', cfg / 'cfactory-write-key'] + [cfg / 'agent-keys' / n for n in sys.argv[3:]]
+        others += (tmp / 'atlassian.d').glob('*')
+        for path in others:
+            other = path.read_bytes().decode('utf-8-sig', errors='replace').strip()
+            need(text.strip() not in (other, other.rpartition(':')[2]))
+        (tmp / 'github-read').write_bytes(data)
+except Exception:
+    # a fixed message: an exception's own text could quote the token
+    print('invalid GitHub read binding or token', file=sys.stderr)
+    sys.exit(2)
+PY
+github_key_args=()
+[[ ! -f $tmp/github-read ]] || github_key_args=("--from-file=github-read=$tmp/github-read")
+
 names=(rfactory-config rfactory-keys rfactory-stt-path oauth2-proxy-rfactory rfactory-runner-client)
 keys=(
   'scope.json allowed-emails approvers admins'
-  "cfactory-read-key cfactory-write-key${agent_key_names[*]:+ ${agent_key_names[*]}}${atlassian_key_names[*]:+ ${atlassian_key_names[*]}}"
+  "cfactory-read-key cfactory-write-key${agent_key_names[*]:+ ${agent_key_names[*]}}${atlassian_key_names[*]:+ ${atlassian_key_names[*]}}${github_key_args[*]:+ github-read}"
   'path'
   'client-secret cookie-secret'
   'client.crt client.key ca.crt'
@@ -280,7 +337,8 @@ write_secret rfactory-keys \
   "--from-file=cfactory-read-key=$cfg/cfactory-read-key" \
   "--from-file=cfactory-write-key=$cfg/cfactory-write-key" \
   "${agent_key_args[@]}" \
-  "${atlassian_key_args[@]}"
+  "${atlassian_key_args[@]}" \
+  "${github_key_args[@]}"
 write_secret rfactory-stt-path "--from-file=path=$cfg/stt-path"
 write_secret oauth2-proxy-rfactory \
   "--from-file=client-secret=$cfg/keycloak-client-secret" \
