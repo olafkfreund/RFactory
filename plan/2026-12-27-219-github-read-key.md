@@ -67,6 +67,12 @@ None yet.
 
 ## Evidence
 
+- 1: `bash deploy/k8s/bootstrap-secrets.test.sh` → bootstrap-secrets tests passed
+- 1 red: `the GitHub cases with one safeguard removed at a time (writes, source kind, colon, reuse, mode, staged bytes)` → each of the six runs failed
+- 2: docs/operator-guide.md
+- O1: `bash deploy/k8s/bootstrap-secrets.test.sh` → bootstrap-secrets tests passed
+- O2: `bash deploy/k8s/bootstrap-secrets.test.sh` → the existing cases pass unchanged; an unnamed token is not published
+
 ## Review triage
 
 - codex-plan r1: 4 findings
@@ -74,3 +80,7 @@ None yet.
 - codex-plan r1 F2 [blocker] a scope could pass the script and stop the web app => fixed (spec/2026-12-27-219-github-read-key.md)
 - codex-plan r1 F3 the read_file lookup exists => fixed (spec/2026-12-27-219-github-read-key.md)
 - codex-plan r1 F4 tests did not prove the checked bytes are published => fixed (plan/2026-12-27-219-github-read-key.md)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 two conditions had no test => fixed (889182a)
+- agy-diff r1 F2 a token with a colon was accepted by the script and refused by the web app => fixed (889182a)
+- agy-diff r1 F3 evidence was empty => fixed (plan/2026-12-27-219-github-read-key.md)
