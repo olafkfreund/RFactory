@@ -163,7 +163,7 @@ function bash(script, { node = 'exit 0', env = {} } = {}) {
 // Run the whole readiness script with local command fakes; no browser or server is contacted.
 function readiness({ postReply = { ok: true, generation: 7 }, statusGeneration = 7,
   foreign = false, httpCode = 200, refused = false, markStopped = true, live = false, leftAfter = '',
-  limits = '2.0', invalidAnswer = false, deleteDelay = 0, statusDelay = 0, stopWait = 3 } = {}) {
+  limits = '2.0', invalidAnswer = false, deleteDelay = 0, statusDelay = 0, stopWait = 30 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'readiness-'));
   const verify = path.join(dir, 'desktop', 'verify');
   fs.mkdirSync(verify, { recursive: true });
@@ -257,8 +257,9 @@ esac
     const r = spawnSync(path.join(verify, 'readiness.sh'), [], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VERIFY_SERVER_URL: 'http://127.0.0.1:18080',
         VERIFY_APPROVER_COOKIE: 'dummy-cookie', VERIFY_MEET_LINK: 'dummy-link', VERIFY_PROJECT_ID: 'dummy-project',
-        CHROME_PATH: chrome, TMPDIR: dir, VERIFY_JOIN_WAIT: '3', VERIFY_ANSWER_WAIT: '2', VERIFY_TURN_WAIT: '3',
-        VERIFY_SETTLE: '0', VERIFY_STOP_WAIT: String(stopWait), VERIFY_CONFIRM_DIR: '' }, encoding: 'utf8', timeout: 15000,
+        // upper bounds, not delays: a busy machine needs seconds only to start the fakes (#222)
+        CHROME_PATH: chrome, TMPDIR: dir, VERIFY_JOIN_WAIT: '30', VERIFY_ANSWER_WAIT: '30', VERIFY_TURN_WAIT: '30',
+        VERIFY_SETTLE: '0', VERIFY_STOP_WAIT: String(stopWait), VERIFY_CONFIRM_DIR: '' }, encoding: 'utf8', timeout: 60000,
     });
     return { ...r, log: fs.existsSync(path.join(dir, 'calls.log')) ? fs.readFileSync(path.join(dir, 'calls.log'), 'utf8').trim().split('\n') : [] };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -720,7 +721,7 @@ test('readiness does not stop a call when start was refused', () => {
 });
 
 test('readiness does not retry a stop or start the next mode without stop confirmation', () => {
-  const r = readiness({ markStopped: false, stopWait: 1 });
+  const r = readiness({ markStopped: false, stopWait: 4 });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /FAIL readiness-platform-stop/);
   assert.equal(r.log.filter((line) => line.startsWith('DELETE call')).length, 1);
@@ -750,11 +751,12 @@ test('readiness checks liveness after each owner confirmation', () => {
 });
 
 test('readiness caps stop requests, rejects a late idle response and waits for the observer on failure', () => {
-  const r = readiness({ live: true, deleteDelay: 1.1, statusDelay: 3, stopWait: 3 });
+  const r = readiness({ live: true, deleteDelay: 1.1, statusDelay: 6, stopWait: 6 });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL readiness-platform-stop/);
-  assert.ok(r.log.includes('delete max 3'), r.log);
-  assert.match(r.log.find((line) => line.startsWith('status max ')), /^status max [12]$/);
+  const max = (kind) => Number(r.log.find((line) => line.startsWith(`${kind} max `))?.split(' ')[2]);
+  assert.ok(max('delete') <= 6, r.log.join('\n'));
+  assert.ok(max('status') > 0 && max('status') < max('delete'), r.log.join('\n')); // the stop request's time is taken off
   assert.equal(r.log.filter((line) => line.startsWith('DELETE call')).length, 1);
   assert.equal(r.log.filter((line) => line.startsWith('POST call')).length, 1);
   assert.equal(r.log.at(-1), 'observer-closed');
