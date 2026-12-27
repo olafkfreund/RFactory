@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 219
 spec: spec/2026-12-27-219-github-read-key.md
 tiers:
