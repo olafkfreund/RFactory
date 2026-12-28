@@ -50,8 +50,9 @@ function fields(names, nested = {}) {
 
 const item = fields('id title url state source_state', { evidence: list(string) });
 const action = fields('id action card_key description proposed_by state expires_at detail', {
-  args: fields('card_key title tier status assignee milestone priority repository_id body', { acceptance_criteria: list(string) }),
+  args: fields('card_key title tier status assignee milestone priority repository_id body change', { acceptance_criteria: list(string) }),
   effects: fields('text'),
+  plan: fields('description'),
 });
 const share = fields('id view state project approval_text reason stale as_of');
 const investigation = fields('id state reason stale repo sha request approval_text proposed_by', {

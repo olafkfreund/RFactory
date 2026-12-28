@@ -578,6 +578,18 @@ function renderAction(doc, a, store, now) {
     li.appendChild(el(doc, 'div', `Posts to ${a.issue_ref}.`, 'evidence'));
     li.appendChild(el(doc, 'div', 'RFactory retains the comment in the action record for 90 days.', 'evidence'));
   }
+  if (a.action === 'revise_plan') {
+    const { change, ...otherArgs } = args;
+    args = otherArgs;
+    const { text, card_description, issue_ref, description } = a.plan;
+    for (const [title, value] of [['Requested change', change], ['The plan now', text || '(empty)'], ['New card description', description]]) {
+      li.appendChild(el(doc, 'div', title));
+      li.appendChild(el(doc, 'pre', value, 'action-payload'));
+    }
+    if (text !== (card_description ?? '')) li.appendChild(el(doc, 'div', "The new plan is made from the card's text, not from the plan's own text.", 'evidence'));
+    if (issue_ref) li.appendChild(el(doc, 'div', `CFactory can replace the whole visible body of its linked issue ${issue_ref} if sync is enabled.`, 'evidence'));
+    li.appendChild(el(doc, 'div', 'RFactory retains the change, the plan and the description in the action record for 90 days.', 'evidence'));
+  }
   li.appendChild(el(doc, 'pre', JSON.stringify({ action: a.action, args, card_key: a.card_key }, null, 2), 'action-payload'));
   li.appendChild(el(doc, 'div', `Effects: ${a.effects && a.effects.text ? a.effects.text : 'none'}`, 'evidence'));
   if (a.repository_path) li.appendChild(el(doc, 'div', `Repository: ${a.repository_path}`, 'evidence'));
