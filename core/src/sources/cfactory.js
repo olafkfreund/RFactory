@@ -278,6 +278,19 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const inRepository = inScope(card, repos, ids, { requireIssueMatch: true });
       return legacy ? { card, inRepository } : { card: inRepository ? card : null, repositoryId, inRepository };
     },
+    // #218: the plan of one run, for a change to it; an answer about anything else is an error
+    async cardPlan({ repository_id, card_key, run_id }) {
+      const deadline = Date.now() + timeoutMs;
+      const { tools = [] } = await withClient((current) => current.listTools(), deadline);
+      if (!['cfactory_get_card_plan', 'cfactory_revise_plan'].every((name) => tools.some((tool) => tool.name === name))) return { unsupported: true };
+      const reply = await call('cfactory_get_card_plan', deadline, { repository_id, card_key, run_id });
+      const { plan, version } = reply;
+      if (reply.error || reply.repository_id !== repository_id || reply.card_key !== card_key || reply.run_id !== run_id ||
+          !Number.isSafeInteger(reply.revision) || reply.revision <= 0 || typeof reply.revisable !== 'boolean' ||
+          (reply.revisable && (typeof version !== 'string' || !version || !plan || typeof plan !== 'object' || Array.isArray(plan))))
+        throw new Error('source-error');
+      return reply;
+    },
     async lookupCards(signal) {
       const deadline = Date.now() + timeoutMs;
       const [repos, response] = await Promise.all([repoList(deadline, signal), call('cfactory_list_cards', deadline, {}, signal)]);

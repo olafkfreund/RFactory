@@ -633,3 +633,36 @@ test('review attempts: an old schema or a late CFactory keeps the base review', 
     assert.ok(Date.now() - started < 160, 'the work-item read shares the review deadline');
   }
 });
+
+// #218: the waiting plan of a card
+const planAsk = { repository_id: 1, card_key: 'FCT-1', run_id: '8ab849cf-36c9-4ec4-9d4e-b6fa3d112e99' };
+const planReply = { ...planAsk, revision: 3, stage_status: 'dispatched', plan: { status: 'processed', title: 'T', description: 'Plan text', criteria: [] },
+  card_description: 'Card text', version: 'v1', revisable: true, reason: null };
+const planTools = ['cfactory_get_card_plan', 'cfactory_revise_plan'];
+function planClient(answer = planReply, tools = planTools) {
+  const calls = [];
+  return { calls, listTools: async () => ({ tools: tools.map((name) => ({ name })) }),
+    callTool: async (req) => { calls.push(req); return reply(answer); } };
+}
+
+test('#218: cardPlan reads one plan run with exact arguments', async () => {
+  const client = planClient();
+  assert.deepEqual(await src(client).forRepositories([1]).cardPlan(planAsk), planReply);
+  assert.deepEqual(client.calls, [{ name: 'cfactory_get_card_plan', arguments: planAsk }]);
+  const closed = { ...planReply, revisable: false, reason: 'not_waiting', version: null, plan: null };
+  assert.deepEqual(await src(planClient(closed)).cardPlan(planAsk), closed);
+});
+
+test('#218: cardPlan without either tool reads nothing', async () => {
+  for (const tools of [[], [planTools[0]], [planTools[1]]]) {
+    const client = planClient(planReply, tools);
+    assert.deepEqual(await src(client).cardPlan(planAsk), { unsupported: true });
+    assert.deepEqual(client.calls, []);
+  }
+});
+
+test('#218: cardPlan refuses an answer that is not about that run or is incomplete', async () => {
+  for (const over of [{ repository_id: 2 }, { card_key: 'FCT-2' }, { run_id: 'other' }, { revision: 0 }, { revision: '3' }, { revisable: 'yes' },
+    { version: null }, { version: '' }, { plan: null }, { plan: [] }, { error: 'private marker' }])
+    await assert.rejects(src(planClient({ ...planReply, ...over })).cardPlan(planAsk), /^Error: source-error$/, JSON.stringify(over));
+});

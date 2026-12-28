@@ -82,20 +82,22 @@ const bareBlocked = { ...card, status: 'blocked', stage_runs: { code: { service:
 const refused = { error: 'the code stage is already running', reason: 'stage_already_running' };
 const reply = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 
-function setup(t, response = reply(card), listTools) {
+function setup(t, response = reply(card), listTools, replyTimeoutMs = 20) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rfactory-write-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'key');
   fs.writeFileSync(file, KEY, { mode: 0o600 });
   const calls = [];
-  const client = { listTools, async callTool(request) {
+  const options = [];
+  const client = { listTools, async callTool(request, schema, option) {
     calls.push(request);
+    options.push(option);
     return typeof response === 'function' ? response(request) : response;
   } };
   const redactor = makeRedactor([]);
   const writer = createCfactoryWriter({ mcpUrl: 'https://example.test/mcp', writeKeyFile: file,
-    redactor, client, timeoutMs: 20 });
-  return { writer, calls, redactor, file };
+    redactor, client, timeoutMs: 20, replyTimeoutMs });
+  return { writer, calls, options, redactor, file };
 }
 
 test('all eight allowed actions use their fixed CFactory tool names once', async (t) => {
@@ -697,4 +699,59 @@ test('without the comment tool nothing is sent', async t => {
   assert.deepEqual(await s.writer.apply('comment_card', commentArgs),
     { outcome: 'failed', detail: 'CFactory cannot add a comment here. Nothing was sent.', card: null });
   assert.deepEqual(s.calls, []);
+});
+
+// #218: change a waiting plan
+const planArgs = { repository_id: 2, card_key: 'FCT-9', run_id: '8ab849cf-36c9-4ec4-9d4e-b6fa3d112e99', expected_revision: 3,
+  expected_version: 'v1', description: 'Card text\n\nRequested plan change: add a step' };
+const planTool = 'cfactory_revise_plan';
+const listPlan = async () => ({ tools: [{ name: planTool }] });
+const revised = { repository_id: 2, card_key: 'FCT-9', stage: 'plan', run_id: planArgs.run_id, revision: 5, outcome: 'revised', reason: null,
+  card_updated: true, version: 'v2' };
+const planAnswer = (outcome, more = {}) => ({ outcome, card: null, started: null, ...more });
+const sorry = "I'm not sure the plan was changed. Read the plan again before asking once more.";
+const mayHave = planAnswer('uncertain', { detail: `${sorry} The card or its issue may have changed.` });
+
+test('#218: a plan change is sent once with its exact arguments and classified', async (t) => {
+  for (const [response, expected] of [
+    [reply(revised), planAnswer('done')],
+    [reply({ ...revised, outcome: 'refused', reason: 'not_waiting', card_updated: false, detail: 'provider text' }), planAnswer('refused', { reason: 'not_waiting' })],
+    [reply({ ...revised, outcome: 'refused', reason: 'provider text', card_updated: false }), planAnswer('refused', { reason: undefined })],
+    [reply({ ...revised, outcome: 'card_only', reason: 'plan_mismatch' }), planAnswer('card only')],
+    [reply({ ...revised, outcome: 'unconfirmed', card_updated: true, detail: 'provider text' }), planAnswer('uncertain', { detail: `${sorry} The card has the new text.` })],
+    [reply({ ...revised, outcome: 'unconfirmed', card_updated: null }), mayHave],
+    ...[['revised', false], ['revised', null], ['revised'], ['refused', true], ['refused', null], ['refused'], ['card_only', false], ['card_only', null], ['card_only'],
+      ['unconfirmed'], ['unconfirmed', false], ['other', true]].map(([outcome, card_updated]) => [reply({ ...revised, outcome, card_updated }), mayHave]),
+    ...[{ card_key: 'FCT-8' }, { repository_id: 3 }, { run_id: 'other' }, { stage: 'code' }, { error: 'no card' }, { error: 'Internal error' }]
+      .map((over) => [reply({ ...revised, ...over }), mayHave]),
+    [reply([revised]), mayHave], [reply(null), mayHave], [{ content: [{ type: 'text', text: 'not json' }] }, mayHave],
+    [{ ...reply(revised), isError: true }, mayHave], [() => { throw new Error('lost'); }, mayHave], [() => new Promise(() => {}), mayHave],
+  ]) {
+    const s = setup(t, response, listPlan);
+    assert.deepEqual(await s.writer.apply('revise_plan', planArgs), expected);
+    assert.deepEqual(s.calls, [{ name: planTool, arguments: planArgs }]);
+  }
+});
+
+test('#218: only a plan change waits longer, and only for its answer', async (t) => {
+  const late = (value) => () => new Promise((resolve) => setTimeout(resolve, 60, reply(value)));
+  const s = setup(t, late(revised), listPlan, 2000);
+  assert.equal((await s.writer.apply('revise_plan', planArgs)).outcome, 'done');
+  assert.ok(s.options[0].timeout > 2000, 'the client must not give up first');
+  const other = setup(t, late(card), listPlan, 2000);
+  assert.equal((await other.writer.apply('update_card', { card_key: 'FCT-9', title: 'a' }, before)).outcome, 'uncertain');
+  const slow = setup(t, reply(revised), () => new Promise((resolve) => setTimeout(resolve, 60, { tools: [{ name: planTool }] })), 2000);
+  assert.deepEqual(await slow.writer.apply('revise_plan', planArgs), { outcome: 'failed', detail: 'Nothing was sent.', card: null });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(slow.calls, []);
+});
+
+test('#218: a plan change without the tool, or after its proposal ended, sends nothing', async (t) => {
+  const s = setup(t, reply(revised), async () => ({ tools: [{ name: stopTool }] }));
+  assert.deepEqual(await s.writer.apply('revise_plan', planArgs),
+    { outcome: 'failed', detail: 'CFactory cannot change a plan here. Nothing was sent.', card: null });
+  const ended = setup(t, reply(revised), listPlan);
+  assert.deepEqual(await ended.writer.apply('revise_plan', planArgs, undefined, () => ({ ok: false, reason: 'proposal-expired' })),
+    { outcome: 'refused', reason: 'proposal-expired' });
+  assert.deepEqual([...s.calls, ...ended.calls], []);
 });

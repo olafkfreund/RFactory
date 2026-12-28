@@ -2,7 +2,7 @@
 const { createHash } = require('node:crypto');
 const { containsPreviewCredential } = require('../redact.js');
 
-const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage', 'delete_card', 'comment_card']);
+const ACTIONS = new Set(['create_card', 'update_card', 'move_card', 'reprioritise_card', 'run_card', 'plan_card', 'code_card', 'test_card', 'stop_stage', 'delete_card', 'comment_card', 'revise_plan']);
 const FIELDS = {
   create_card: ['title', 'description', 'acceptance_criteria', 'tier', 'status'],
   update_card: ['card_key', 'title', 'description', 'acceptance_criteria', 'tier', 'assignee', 'milestone'],
@@ -12,6 +12,7 @@ const FIELDS = {
   stop_stage: ['card_key', 'stage'],
   delete_card: ['card_key'],
   comment_card: ['card_key', 'body'],
+  revise_plan: ['card_key', 'change'],
 };
 const AGENT_NAMES = Object.freeze({ claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity (Gemini)' });
 // the display name of a known agent only, so 'toString' or '__proto__' never matches
@@ -34,26 +35,30 @@ function previewableText(value, redactor) {
     !containsPreviewCredential(value, redactor);
 }
 
-function hasAllowedFields(proposal, repositories, stageStop, comment) {
+function hasAllowedFields(proposal, repositories, stageStop, comment, planChange) {
   if (!plain(proposal) || Object.keys(proposal).some(key => !['action', 'args'].includes(key)) ||
       !ACTIONS.has(proposal.action) || (proposal.action === 'stop_stage' && stageStop !== true) ||
       (proposal.action === 'comment_card' && comment !== true) || // #217: call speech only
+      (proposal.action === 'revise_plan' && planChange !== true) || // #218: call speech only
       !plain(proposal.args)) return false;
   const { action, args } = proposal;
   return Object.keys(args).every(key => FIELDS[action].includes(key) ||
     (repositories && action === 'create_card' && key === 'repository_id'));
 }
 
+const HIDDEN = /[\p{Cf}\p{Zl}\p{Zp}]/u;
 // #217: no mention or email notifies anyone, no line runs a comment command, and no hidden character makes the
 // approver see other text than is posted
 const commentable = (value, redactor) => bounded(value, 1, 2000) && !!value.trim() && previewableText(value, redactor) &&
-  !/@[\p{L}\p{N}_-]/u.test(value) && !/^\s*\//m.test(value) && !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+  !/@[\p{L}\p{N}_-]/u.test(value) && !/^\s*\//m.test(value) && !HIDDEN.test(value);
+// #218
+const changeable = (value, redactor) => bounded(value, 1, 4096) && !!value.trim() && previewableText(value, redactor) && !HIDDEN.test(value);
 
-function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop, projectId, comment }) {
+function validate(proposal, { scope, snapshotKeys, redactor, repositories, stageStop, projectId, comment, planChange }) {
   const refuse = () => ({ ok: false, reason: "I can't do that." });
   if (plain(proposal) && plain(proposal.args) && Object.hasOwn(proposal.args, 'agent') &&
       !['run_card', 'code_card'].includes(proposal.action)) return { ok: false, reason: 'Only a build or a run can choose a coding agent.' };
-  if (!hasAllowedFields(proposal, repositories, stageStop, comment)) return refuse();
+  if (!hasAllowedFields(proposal, repositories, stageStop, comment, planChange)) return refuse();
   const { action, args } = proposal;
   if (action === 'create_card') {
     if (repositories && !repositories.length) return refuse();
@@ -68,6 +73,7 @@ function validate(proposal, { scope, snapshotKeys, redactor, repositories, stage
       (action === 'move_card' && !Object.hasOwn(args, 'status')) ||
       (action === 'reprioritise_card' && !Object.hasOwn(args, 'priority')) ||
       (action === 'comment_card' && !commentable(args.body, redactor)) ||
+      (action === 'revise_plan' && !changeable(args.change, redactor)) ||
       (action === 'stop_stage' && (!Object.hasOwn(args, 'card_key') || !Object.hasOwn(args, 'stage') ||
         !['plan', 'code', 'test'].includes(args.stage)))) return refuse();
   if (Object.hasOwn(args, 'agent')) {

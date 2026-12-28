@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED } = require('../actions/effects.js');
+const { mayCreateDescriptionIssue, deriveEffects, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED, PLAN_UNCONFIRMED } = require('../actions/effects.js');
 const { agentName } = require('../actions/allowlist.js');
 const { makeRedactor } = require('../redact.js');
 const { boundedFetch, parseIssueRef } = require('../sources/cfactory.js');
@@ -22,6 +22,7 @@ const TOOLS = Object.freeze({
   stop_stage: 'cfactory_stop_card_stage',
   delete_card: 'cfactory_delete_card',
   comment_card: 'cfactory_add_card_comment',
+  revise_plan: 'cfactory_revise_plan',
 });
 const STAGES = new Set(['run_card', 'plan_card', 'code_card', 'test_card']);
 const STOP_OUTCOMES = new Map([['stopped', 'stopped'], ['stop_accepted', 'stop accepted'], ['refused', 'refused']]);
@@ -29,6 +30,14 @@ const STOP_REASONS = new Set([
   'upstream_not_running', 'upstream_unconfirmed', 'upstream_stop_unsupported', 'no_upstream_id',
   'run_not_found', 'already_terminal', 'revision_mismatch', 'stop_in_progress', 'not_stoppable', 'upstream_refused',
 ]);
+
+const REVISE_REASONS = new Set([
+  'run_not_found', 'already_terminal', 'stop_in_progress', 'revise_in_progress', 'revision_mismatch', 'not_waiting', 'no_upstream_id',
+  'plan_unreadable', 'pfactory_too_old', 'version_mismatch', 'description_conflict', 'blank_description',
+]);
+// #218: an outcome counts only with the card_updated that belongs to it
+const REVISE_OUTCOMES = { revised: ['done', true], refused: ['refused', false], card_only: ['card only', true] };
+const REVISE_UNCERTAIN = Object.freeze({ outcome: 'uncertain', detail: `${PLAN_UNCONFIRMED} The card or its issue may have changed.`, card: null, started: null });
 
 const RECEIPT_STAGES = new Set(['plan', 'code', 'test']);
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -141,7 +150,7 @@ function confirmsDescription(action, args, before, card, target) {
   return card.description === lines.join('\n');
 }
 
-function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectClient, timeoutMs = 10000 }) {
+function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectClient, timeoutMs = 10000, replyTimeoutMs = 60000 }) {
   const key = fs.readFileSync(writeKeyFile, 'utf8').trim();
   if (!validKey(key)) throw new Error('invalid-write-key');
   const { getClient, invoke, safe, reset } = authenticatedClient({ mcpUrl, key, redactor, client, connectClient, timeoutMs });
@@ -155,15 +164,17 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
     async apply(action, args, before, checkBeforeSend, checkBinding, creation) {
       if (!Object.hasOwn(TOOLS, action)) throw new Error('write-action-not-allowed');
       const stopWrite = action === 'stop_stage';
-      const descriptionWrite = !stopWrite && Object.hasOwn(args, 'description');
+      const planWrite = action === 'revise_plan';
+      const descriptionWrite = !stopWrite && !planWrite && Object.hasOwn(args, 'description');
       const toolArgs = stopWrite ? { repository_id: args.repository_id, card_key: args.card_key,
         stage: args.stage, run_id: args.run_id, expected_revision: args.revision } : args;
       const bindingCheck = stopWrite ? undefined : checkBinding;
       const commentWrite = action === 'comment_card';
       const deadline = Date.now() + timeoutMs;
-      const uncertain = stopWrite ? { outcome: 'uncertain', card: null }
+      const uncertain = stopWrite ? { outcome: 'uncertain', card: null } : planWrite ? REVISE_UNCERTAIN
         : { outcome: 'uncertain', detail: descriptionWrite ? DESCRIPTION_UNCONFIRMED : commentWrite ? COMMENT_UNCONFIRMED : 'The result could not be confirmed.', card: null, started: null };
       let timer;
+      let giveUp;
       let expired = false;
       let sent = false;
       let reply;
@@ -171,10 +182,10 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
         reply = await Promise.race([
           getClient().then(async (c) => {
             if (expired) throw new Error('write-timeout');
-            if (stopWrite || commentWrite) {
+            if (stopWrite || commentWrite || planWrite) {
               const { tools } = await c.listTools();
               if (!tools.some(tool => tool.name === TOOLS[action]))
-                return { outcome: 'failed', detail: `CFactory cannot ${stopWrite ? 'stop a stage' : 'add a comment'} here. Nothing was sent.`, card: null };
+                return { outcome: 'failed', detail: `CFactory cannot ${stopWrite ? 'stop a stage' : planWrite ? 'change a plan' : 'add a comment'} here. Nothing was sent.`, card: null };
               if (expired || Date.now() >= deadline) throw new Error('write-timeout');
             } else if (descriptionWrite) {
               const { tools } = await c.listTools();
@@ -203,9 +214,17 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
             }
             if (bindingCheck && (expired || Date.now() >= deadline)) return { outcome: 'refused' };
             sent = true;
+            if (planWrite) { // #218: CFactory answers only after PFactory has planned again
+              clearTimeout(timer);
+              timer = setTimeout(giveUp, replyTimeoutMs);
+              return c.callTool({ name: TOOLS[action], arguments: toolArgs }, undefined, { timeout: replyTimeoutMs + 1000 });
+            }
             return c.callTool({ name: TOOLS[action], arguments: toolArgs });
           }),
-          new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('write-timeout')); }, timeoutMs); }),
+          new Promise((_, reject) => {
+            giveUp = () => { expired = true; reject(new Error('write-timeout')); };
+            timer = setTimeout(giveUp, timeoutMs);
+          }),
         ]);
       } catch {
         reset();
@@ -229,6 +248,16 @@ function createCfactoryWriter({ mcpUrl, writeKeyFile, redactor, client, connectC
             ['repository_id', 'card_key', 'stage', 'run_id'].some(key => !Object.hasOwn(result, key) || result[key] !== toolArgs[key]))
           return uncertain;
         return { outcome, reason: STOP_REASONS.has(result.reason) ? result.reason : undefined, card: null };
+      }
+      if (planWrite) {
+        if (typeof result.error === 'string' || result.stage !== 'plan' ||
+            ['repository_id', 'card_key', 'run_id'].some(key => result[key] !== toolArgs[key])) return uncertain;
+        if (result.outcome === 'unconfirmed' && result.card_updated === true)
+          return { ...uncertain, detail: `${PLAN_UNCONFIRMED} The card has the new text.` };
+        const [outcome, cardUpdated] = Object.hasOwn(REVISE_OUTCOMES, result.outcome) ? REVISE_OUTCOMES[result.outcome] : [];
+        if (!outcome || result.card_updated !== cardUpdated) return uncertain;
+        return { outcome, card: null, started: null,
+          ...(outcome === 'refused' ? { reason: REVISE_REASONS.has(result.reason) ? result.reason : undefined } : {}) };
       }
       if (action === 'delete_card') {
         // an error wins over deleted; only an explicit confirmation for this key is done
