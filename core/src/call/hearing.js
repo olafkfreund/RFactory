@@ -41,8 +41,15 @@ const STOP = new RegExp(ASK + String.raw`(?:stop|cancel|abort)\s+(?:the\s+)?(${S
 const STOP_UNCLEAR = new RegExp(ASK + String.raw`(?:stop\b.*\b(?:${STAGE_WORD}|${FCT_KEY})\b|(?:cancel|abort)\b)`, 'is');
 const STOP_OTHER_TOPIC = /share|sharing|screen|board|investigat/i;
 // #217: a number written "1,024" asks again instead of naming card 1
-const COMMENT = new RegExp(ASK + String.raw`(?:comment|add\s+a\s+comment)\s+(?:on|to)\s+(?:card\s+)?${FCT_KEY}(?![.,]\d)(?:\s*[:,.;—–]+\s*|\s+-+\s+|\s+)(?=[\s\S]*[\p{L}\p{N}])([^\s:,.;—–][\s\S]*)$`, 'iu');
+const CARD_AND_TEXT = String.raw`\s+(?:card\s+)?${FCT_KEY}(?![.,]\d)(?:\s*[:,.;—–]+\s*|\s+-+\s+|\s+)(?=[\s\S]*[\p{L}\p{N}])([^\s:,.;—–][\s\S]*)$`;
+const COMMENT = new RegExp(ASK + String.raw`(?:comment|add\s+a\s+comment)\s+(?:on|to)` + CARD_AND_TEXT, 'iu');
 const COMMENT_UNCLEAR = new RegExp(ASK + String.raw`(?:comment|add\s+a\s+comment)(?=\s+(?:on|to)\b|\s*[.!?…:,]*$)`, 'i');
+// #218
+const PLAN_CHANGE = new RegExp(ASK + String.raw`(?:ask\s+for\s+a\s+change\s+to|change)\s+the\s+plan\s+(?:for|of|on)` + CARD_AND_TEXT, 'iu');
+const PLAN_CHANGE_UNCLEAR = new RegExp(ASK + String.raw`(?:ask\s+for\s+a\s+change\b|change\s+the\s+plan(?=\s+(?:for|of|on)\b|\s*[.!?…:,]*$))`, 'i');
+// a longer or corrected text of these takes the place of the earlier one
+const REPLACES = new Set(['comment', 'plan-change']);
+const TAKES_BACK = new Set(['comment-clarify', 'plan-change-clarify']);
 const STOP_STAGE = { plan: 'plan', planning: 'plan', build: 'code', coding: 'code', code: 'code',
   test: 'test', tests: 'test', testing: 'test' };
 const DISPLAY = new RegExp(ASK + String.raw`(?:show|display|share|bring\s+up|pull\s+up|put\s+up)(?=[\s\p{P}\p{S}])`, 'iu');
@@ -139,14 +146,16 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const stop = stageStop && STOP.exec(addressed);
           const key = watch ? undefined : cardTarget(addressed);
           const comment = COMMENT.exec(addressed);
+          const change = PLAN_CHANGE.exec(addressed);
           const kind = watch ? 'watch' : key === null ? 'share-clarify' : key ? 'share' : LEAVE.test(addressed) ? 'leave' : SHARE.test(addressed) ? 'share' : INVESTIGATE.test(addressed) ? 'investigate'
             : stop ? 'stop' : stageStop && !STOP_OTHER_TOPIC.test(addressed) && STOP_UNCLEAR.test(addressed) ? 'stop-clarify'
               : comment ? 'comment' : COMMENT_UNCLEAR.test(addressed) ? 'comment-clarify'
+              : change ? 'plan-change' : PLAN_CHANGE_UNCLEAR.test(addressed) ? 'plan-change-clarify'
               : notes && NOTES.test(addressed) ? 'notes' : notes && (NOTE.test(addressed) || NOTE_MISHEARD.test(addressed)) ? 'note' : ACTION.test(addressed) ? 'action' : STANDUP.test(addressed) ? 'standup' : NEXT.test(addressed) ? 'next' : 'question';
           const bare = pattern === CAPTION_WAKE && match.index === 0 && BARE.test(match[0]);
           const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest) || bare && (kind === 'note'
             || kind === 'share' && (key || BARE_SHARE.test(addressed)) || kind === 'action' && BARE_ACTION.test(addressed)
-            || kind === 'comment'));
+            || REPLACES.has(kind)));
           if (accepted) remainders.push(addressed);
           if (!accepted || slot.cardKey !== key) invalidate(slot);
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;
@@ -161,7 +170,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             ? !slot.watched && block.origin === origin
             : kind === 'stop' ? !slot.stopped
               // #217: a grown or rewritten body dispatches again and replaces the pending one
-              : kind === 'comment' ? slot.commented !== n
+              : REPLACES.has(kind) || TAKES_BACK.has(kind) && slot.commented ? slot.commented !== n
               : key ? slot.cardKey !== key : !slot.history.some((seen) => seen.n.startsWith(n) || n.startsWith(seen.n) && !(seen.word || seen.cut && kind !== 'question'));
           // A final edit to the leave that closed watch intake must not interrupt its farewell.
           const replayedLeave = kind === 'leave' && slot.leaveOrigin && slot.leaveOrigin !== origin;
@@ -169,7 +178,8 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
             if (kind === 'leave' && testWatch) slot.leaveOrigin = origin;
             if (watch) slot.watched = true;
             if (kind === 'stop') slot.stopped = true;
-            if (kind === 'comment') slot.commented = n;
+            const takesBack = TAKES_BACK.has(kind) && !!slot.commented;
+            if (REPLACES.has(kind) || takesBack) slot.commented = n;
             if (key) {
               slot.cardKey = key;
               slot.identity ??= {};
@@ -184,6 +194,8 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
               kind, ...(watch ? { key: `FCT-${watch[1]}`, origin } : {}),
               ...(kind === 'stop' ? { target: { card_key: `FCT-${stop[2]}`, stage: STOP_STAGE[stop[1].toLowerCase()] } } : {}),
               ...(kind === 'comment' ? { target: { card_key: `FCT-${comment[1]}`, body: comment[2], slot: slot.identity ??= {} } } : {}),
+              ...(kind === 'plan-change' ? { target: { card_key: `FCT-${change[1]}`, change: change[2], slot: slot.identity ??= {} } } : {}),
+              ...(takesBack ? { target: { slot: slot.identity } } : {}),
               ...(key ? { target: { view: 'card', card_key: key, slot: slot.identity } } : {}),
               text: addressed, speaker: block.speaker, id, ...(providerRequest ? { providerRequest } : {}),
             });
@@ -209,8 +221,8 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
         if (block.slots.some((slot) => slot.cardKey)) dispatch(true);
         // #197: an unpunctuated leave may be a cut "stop the build", and leaving cannot be undone
         const last = text.split(new RegExp(pattern)).at(-1).replace(/^[\s,.:;!?…–—-]+/, '');
-        // #217: a pause mid-comment would cut the body
-        const held = pattern === CAPTION_WAKE && LEAVE.test(last) && !/[.!?…;]/.test(last) || COMMENT_UNCLEAR.test(last);
+        // #217, #218: a pause in the middle would cut the text
+        const held = pattern === CAPTION_WAKE && LEAVE.test(last) && !/[.!?…;]/.test(last) || COMMENT_UNCLEAR.test(last) || PLAN_CHANGE_UNCLEAR.test(last);
         block.timer = clock.setTimeout(dispatch, held ? quietMs * 3 : quietMs);
       }
     } else block.slots.forEach(invalidate);

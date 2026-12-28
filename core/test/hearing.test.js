@@ -1119,6 +1119,63 @@ test('a comment may follow a clarification in the same slot', () => {
   assert.deepEqual(out, ['comment-clarify', 'comment']);
 });
 
+// #218: a change to a waiting plan by voice
+test('#218: a spoken plan change carries the card and the exact words', () => {
+  for (const [text, change] of [
+    ['Factory, ask for a change to the plan for FCT-12: add a rollback step.', 'add a rollback step.'],
+    ['Factory, please ask for a change to the plan of card fct 12, use Postgres 16', 'use Postgres 16'],
+    ['Factory, can you change the plan on SCT 12 - 2 replicas?', '2 replicas?'],
+    ['Factory, change the plan for FCT-12 to use one queue', 'to use one queue'],
+  ]) assert.deepEqual(commented(text).map(({ kind, target }) => [kind, target.card_key, target.change, target.body]),
+    [['plan-change', 'FCT-12', change, undefined]], text);
+  assert.deepEqual(commented('Factory change the plan for FCT-12 use one queue', true).map((item) => item.kind), ['plan-change']);
+});
+
+test('#218: a plan change with no card or words asks instead, and other requests keep their kind', () => {
+  for (const text of ['ask for a change to the plan for FCT-12', 'ask for a change to the plan for FCT-12:', 'ask for a change',
+    'ask for a change to the plan for the login card: be fast', 'change the plan', 'change the plan for FCT-12.', 'change the plan for FCT-1,024: red',
+    "change the plan for FCT-12's build"])
+    assert.deepEqual(commented(`Factory, ${text}`).map(({ kind, target }) => [kind, target]), [['plan-change-clarify', undefined]], text);
+  for (const [text, kind] of [['change the title of FCT-12 to login', 'action'], ['change the plan view colour on the login card', 'action'],
+    ['plan FCT-12', 'action'], ['comment on FCT-12: change the plan for FCT-13: x', 'comment'], ['ask Claude what changed', 'question']])
+    assert.equal(commented(`Factory, ${text}`)[0].kind, kind, text);
+  const out = [];
+  createHearing({ stageStop: true, onAddressed: ({ kind }) => out.push(kind) })
+    .heard({ id: 'a', text: 'Factory, stop the plan on FCT-12.', speaker: 'Owner', settled: true });
+  assert.deepEqual(out, ['stop']);
+});
+
+test('#218: a plan change is held for its words, and grown or rewritten words dispatch again in the same slot', () => {
+  const clock = fakeClock();
+  const out = [];
+  const hearing = createHearing({ clock, onAddressed: (item) => out.push(item) });
+  const say = (text, wait = 4500) => { hearing.heard({ id: 'a', text: `Factory, ${text}`, speaker: 'Owner' }); clock.tick(wait); };
+  say('change the plan for FCT-12:', 3000);
+  assert.deepEqual(out, []);
+  say('change the plan for FCT-12: add a step');
+  say('change the plan for FCT-12: add a step for rollback');
+  say('change the plan for FCT-12: add a step, for rollback!');
+  say('comment on FCT-12: add a step for rollback');
+  assert.deepEqual(out.map(({ kind, target }) => [kind, target.change ?? target.body]),
+    [['plan-change', 'add a step'], ['plan-change', 'add a step for rollback'], ['comment', 'add a step for rollback']]);
+  assert.ok(out.every((item) => item.target.slot === out[0].target.slot));
+});
+
+test('#218: a request corrected to one without words names the slot it takes back, once', () => {
+  for (const [full, cut, kind] of [
+    ['change the plan for FCT-12: add a step', 'change the plan for FCT-12', 'plan-change-clarify'],
+    ['comment on FCT-12: the build is red', 'comment on FCT-12', 'comment-clarify'],
+  ]) {
+    const clock = fakeClock();
+    const out = [];
+    const hearing = createHearing({ clock, onAddressed: (item) => out.push(item) });
+    for (const text of [full, cut, `${cut}.`, full]) { hearing.heard({ id: 'a', text: `Factory, ${text}`, speaker: 'Owner' }); clock.tick(4500); }
+    assert.deepEqual(out.map((item) => item.kind), [kind.replace('-clarify', ''), kind, kind.replace('-clarify', '')], full);
+    assert.deepEqual(out[1].target, { slot: out[0].target.slot });
+    assert.equal(out[2].target.slot, out[0].target.slot);
+  }
+});
+
 test('#239: a card key heard as SCT or car.ct is still the FCT card, other words are not', () => {
   const heardAs = (text) => {
     const out = [];
