@@ -279,6 +279,21 @@ For the multi-participant live test runbook, see [`docs/multi-participant-test.m
 
 With writes on, say "Factory, comment on FCT-12: the build is red." during a call. Factory queues the heard words as a comment for that card's linked issue, and an approver approves or rejects it on the page or with `rfactory approve action`; both show the exact text. Only speech heard in the call can propose a comment: a typed request, the model and agent keys cannot. The card must be on the call's board, in one of the call's repositories, with a linked issue in that repository. A comment is 1 to 2000 characters and is refused if it holds a credential, an `@name` or email address, or a line starting with `/`. It is sent at most once and never retried; if Factory says it may have been posted, check the issue before asking again. It needs a CFactory with `cfactory_add_card_comment` (GitHub and GitLab issues only); without it nothing is sent. RFactory keeps the comment in the action record for 90 days.
 
+## Change a waiting plan by voice
+
+With writes on, say "Factory, ask for a change to the plan for FCT-12: add a rollback step." during a call ("change the plan for FCT-12: ..." works too). It works only while the card's plan waits for approval. An approver sees the heard words, the plan as it is now and the complete new card description on the page; `rfactory actions` prints the same, and `rfactory approve action` approves it. The new description is the card's current text followed by "Requested plan change:" and the heard words; no model rewrites it, and the whole text can be at most 4096 characters.
+
+After the approval CFactory writes that description to the card, and to its linked issue if sync is on, and PFactory plans again from it. Edits made only in PFactory's plan text are not carried over; the page says so when the two texts differ. **The new plan waits for its own approval in PFactory**: this approval starts no build. If the plan, the card's description or its linked issue changed after the proposal, nothing is sent and you ask again.
+
+The change is sent at most once and never retried. Factory then says one of these:
+
+- The plan was changed and made again, and waits for approval.
+- Nothing was changed, with the reason.
+- The card has the new text, but its plan was approved or changed meanwhile and was left as it is. A build gets the card's new text.
+- It is not sure the plan was changed. Read the plan again before asking once more.
+
+Only speech heard in the call can ask for a plan change: a typed request, the model and agent keys cannot. It needs a CFactory with `cfactory_get_card_plan` and `cfactory_revise_plan`, and a PFactory that checks the plan version on a change; without them nothing is sent. RFactory keeps the change, the plan and the new description in the action record for 90 days.
+
 ## Roles
 
 For a cluster deployment, set the three comma-separated email lists in `roles.env` (mode `0600`) and apply them with [`deploy/k8s/bootstrap-secrets.sh`](deploy/k8s/bootstrap-secrets.sh).
