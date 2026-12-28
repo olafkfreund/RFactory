@@ -32,6 +32,7 @@ const providerName = (provider) => provider === 'openai' ? 'OpenAI' : provider =
 const sameProvider = (a, b) => a.provider === b.provider && a.model === b.model;
 const NO_PROVIDER = 'That answer provider is not available for this project.';
 const CREDENTIAL_REFUSED = 'That request seems to contain a credential, so I did not pass it on. Please ask again without it.';
+const replaces = (kind) => ['comment', 'plan-change'].includes(kind); // #217, #218: one pending request per spoken one
 const PARTIAL_DIFF = ' I only read part of the change.';
 const firstSentences = (text, count) => text.split(/(?<=[.!?]["'’”)\]}]*)\s+/).slice(0, count).join(' ');
 
@@ -648,25 +649,28 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           });
           text = result.text;
         }
-      } else if (item.kind === 'comment') {
-        if (!actions) text = "Comments aren't available here.";
+      } else if (replaces(item.kind)) {
+        const { slot, card_key, body, change } = item.target;
+        const { none, handled, proposal, option } = item.kind === 'comment'
+          ? { none: "Comments aren't available here.", handled: 'comment', option: { comment: true }, proposal: { action: 'comment_card', args: { card_key, body } } }
+          : { none: "Changing a plan isn't available here.", handled: 'change', option: { planChange: true }, proposal: { action: 'revise_plan', args: { card_key, change } } };
+        if (!actions) text = none;
         else {
-          const { slot, card_key, body } = item.target;
           const callGeneration = callCount;
           const snap = await c.view.snapshot();
           if (call !== c || c.generation !== generation || c.stopping) return;
-          // #217: one pending comment per spoken request. Requests run one at a time, so the earlier submit has returned.
+          // #217: one pending comment or plan change per spoken request. Requests run one at a time, so the earlier submit has returned.
           const earlier = c.comments?.get(slot);
-          if (earlier && !await actions.withdraw(earlier)) text = 'The earlier comment was already handled, so I did not queue another.';
+          if (earlier && !await actions.withdraw(earlier)) text = `The earlier ${handled} was already handled, so I did not queue another.`;
           else {
             c.comments?.delete(slot);
-            result = await actions.submit({ action: 'comment_card', args: { card_key, body } }, item.speaker, {
+            result = await actions.submit(proposal, item.speaker, {
               generation: callGeneration, snapshotKeys: new Set(snap.items.map(item => item.id)),
-              defaultRepositoryOnly: false, comment: true,
+              defaultRepositoryOnly: false, ...option,
             });
             if (result.action) {
-              // a later caption with a credential was refused, and that was said, while this submit ran: withdraw it silently
-              if (c.latestComments?.get(slot)?.refused && await actions.withdraw(result.action.id)) return;
+              // a later caption was refused or asks again, and that is said, while this submit ran: withdraw it silently
+              if (c.latestComments?.get(slot)?.takesBack && await actions.withdraw(result.action.id)) return;
               (c.comments ??= new Map()).set(slot, result.action.id);
             }
             text = result.text;
@@ -743,9 +747,10 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     c.workingShareSlot = question.target?.slot;
     const generation = c.generation;
     if (question.requester) typedResult(c, question, generation, 'working');
-    (question.kind === 'comment-clarify' ? queueSpeech(c, 'Please name the card, for example: comment on FCT-12: the build is red.', generation)
+    (question.kind === 'plan-change-clarify' ? queueSpeech(c, 'Please name the card and the change, for example: ask for a change to the plan for FCT-12: add a rollback step.', generation)
+      : question.kind === 'comment-clarify' ? queueSpeech(c, 'Please name the card, for example: comment on FCT-12: the build is red.', generation)
       : question.kind === 'stop-clarify' ? queueSpeech(c, 'Please name one stage and one card, for example: stop the tests on FCT-12.', generation)
-      : question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : ['action', 'stop', 'comment'].includes(question.kind) ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
+      : question.kind === 'share-clarify' ? queueSpeech(c, 'Please name one card to share, for example FCT-12.', generation) : question.kind === 'share' ? requestShare(c, question, generation) : question.kind === 'investigate' ? requestInvestigation(c, question, generation) : ['action', 'stop', 'comment', 'plan-change'].includes(question.kind) ? requestAction(c, question, generation) : question.kind === 'notes' ? queueSpeech(c, notes.headline(), generation) : question.kind === 'note' ? requestNote(c, question, generation) : answer(c, question, generation)).catch((error) => {
       if (question.requester) typedResult(c, question, generation, 'failed', { answer: SORRY });
       else logFor(c, `answer failed: ${error.message}`);
     }).finally(() => {
@@ -854,17 +859,19 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       queueMicrotask(() => { if (c.batch === batch) c.batch = null; });
     }
     question.batch = c.batch;
-    // #217: a newer caption of the same comment takes the queued one's place, or drops it when refused
+    // #217, #218: a newer caption of the same comment or plan change takes the queued one's place, or drops it when refused.
+    // One that lost its text (a clarify in the same slot) takes the earlier request back too.
     let queued = -1;
-    if (question.kind === 'comment') {
-      if (refused) question.refused = true;
+    const slotted = (entry) => replaces(entry.kind) || ['comment-clarify', 'plan-change-clarify'].includes(entry.kind) && !!entry.target;
+    if (slotted(question)) {
+      question.takesBack = refused || !replaces(question.kind);
       (c.latestComments ??= new Map()).set(question.target.slot, question);
-      queued = c.queue.findIndex(entry => entry.kind === 'comment' && entry.target.slot === question.target.slot);
-      if (refused) {
-        if (queued >= 0) c.queue.splice(queued, 1);
+      queued = c.queue.findIndex(entry => slotted(entry) && entry.target.slot === question.target.slot);
+      if (question.takesBack) {
+        if (refused && queued >= 0) c.queue.splice(queued, 1);
         const earlier = c.comments?.get(question.target.slot);
         c.comments?.delete(question.target.slot);
-        // an already handled comment stays known, so a later caption does not queue a second one
+        // an already handled one stays known, so a later caption does not queue a second one
         if (earlier) void actions.withdraw(earlier).then(gone => { if (!gone) c.comments.set(question.target.slot, earlier); }).catch(() => {});
       }
     }
@@ -894,8 +901,8 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       const timer = clock.setTimeout(() => stopCall(c, 'asked'), withNotes ? 15000 : 5000);
       queueSpeech(c, withNotes ? `${notes.headline()} Leaving now.` : 'Leaving now.').finally(() => { clock.clearTimeout(timer); stopCall(c, 'asked'); });
     } else if (queued >= 0) c.queue[queued] = question;
-    // #217: a comment that is pending or being submitted must not keep its cut body because a limit dropped the newer one
-    else if (question.kind === 'comment' && (c.comments?.has(question.target.slot) || c.workingShareSlot === question.target.slot)) { c.queue.push(question); drain(c); }
+    // #217, #218: a request that is pending or being submitted must not keep its cut text because a limit dropped the newer one
+    else if (replaces(question.kind) && (c.comments?.has(question.target.slot) || c.workingShareSlot === question.target.slot)) { c.queue.push(question); drain(c); }
     else if (question.batch.queued >= 4) log('dropped question: batch full');
     else if (!question.batch.queued && c.working && c.queue.length >= 2) log('dropped question: queue full');
     else {
