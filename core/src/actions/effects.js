@@ -9,7 +9,11 @@ const stateOf = (card, stage) => card?.stage_runs?.[stage]?.status;
 
 const DESCRIPTION_UNCONFIRMED = 'The description save is unconfirmed. Check the card and any linked issue.';
 const COMMENT_UNCONFIRMED = 'The comment may have been posted. Check the issue before asking again.';
+const PLAN_UNCONFIRMED = "I'm not sure the plan was changed. Read the plan again before asking once more.";
 const DESCRIPTION_CONFLICT = 'Check the current text on the card and any linked issue, then make a fresh proposal.';
+
+// #218: no model writes this text; the approver sees all of it
+const revisedDescription = (current, change) => `${current?.trim() ? `${current}\n\n` : ''}Requested plan change: ${change}`;
 
 function mayCreateDescriptionIssue(args, card) {
   return !!args.description && !card?.issue_ref && ((args.status || card?.status) === 'ready' ||
@@ -53,6 +57,13 @@ function deriveEffects(action, args, cardBefore, creationTarget) {
     const text = `Add a comment to ${args.card_key}, '${cardBefore?.title || ''}', on its linked issue ${cardBefore?.issue_ref}.`;
     return { startsWork: false, stages: [], github: true, text };
   }
+  if (action === 'revise_plan') {
+    // #218: this text is spoken, so the words stay out of it
+    const issue = cardBefore?.issue_ref;
+    const text = `Change the plan for ${args.card_key}, '${cardBefore?.title || ''}', and plan it again. The new plan needs its own approval.` +
+      (issue ? ` CFactory can update its linked issue ${issue} if GitHub or GitLab sync is enabled.` : '');
+    return { startsWork: false, stages: [], github: !!issue, text };
+  }
   if (action === 'delete_card') {
     const linked = cardBefore?.issue_ref ? `The linked issue ${cardBefore.issue_ref} stays open.` : 'Any linked issue is left open.';
     const text = `Delete ${args.card_key}, '${cardBefore?.title || ''}'. RFactory cannot undo this. ${linked}`;
@@ -91,4 +102,4 @@ function describe(payload, effects) {
   return `${effects.text} Approve it on the RFactory page.`;
 }
 
-module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED };
+module.exports = { mayCreateDescriptionIssue, deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, DESCRIPTION_UNCONFIRMED, DESCRIPTION_CONFLICT, COMMENT_UNCONFIRMED, PLAN_UNCONFIRMED, revisedDescription };

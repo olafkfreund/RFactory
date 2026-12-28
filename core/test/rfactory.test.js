@@ -208,7 +208,7 @@ async function app(t, { scoped = true, calls = true } = {}) {
     current: () => world.events,
     subscribe(fn) { world.subscribers.add(fn); return () => world.subscribers.delete(fn); },
   };
-  const pending = [{ id: 'own', project_id: PROJECT }, { id: 'other', project_id: OTHER }];
+  const pending = [{ id: 'own', project_id: PROJECT, plan: { description: 'Card text\n\nRequested plan change: add a step' } }, { id: 'other', project_id: OTHER }];
   const actions = { list: () => ({ pending, history: [] }) };
   const shares = { list: () => ({ pending, running: null, history: [] }) };
   const investigations = { list: () => ({ pending, running: null, active: [], history: [] }) };
@@ -396,7 +396,7 @@ test('project reads use id first, then the canonical slug and the requested proj
   assert.ok(world.requests.slice(before).every(({ path }) => ['/api/config', '/api/projects'].includes(path)));
   for (const cmd of ['actions', 'shares', 'investigations']) {
     const data = await get([cmd, '--project', PROJECT]);
-    assert.deepEqual(data.pending, [{ id: 'own', project_id: PROJECT }]);
+    assert.deepEqual(data.pending, [{ id: 'own', project_id: PROJECT, plan: { description: 'Card text\n\nRequested plan change: add a step' } }]);
     assert.equal(data.can_approve, false);
     assert.deepEqual(data.history, []);
     assert.deepEqual((await get([cmd, '--project', OTHER])).pending, [{ id: 'other', project_id: OTHER }]);
@@ -464,6 +464,8 @@ test('heard projects allowlisted event fields in both outputs, including nested 
     { type: 'action-pending', action: { id: 'a', args: { title: 'Fix it', acceptance_criteria: ['a test', clip], ...clip },
       effects: { text: 'public effects', ...clip }, ...clip } },
     { type: 'action-pending', action: { id: 'c', args: { card_key: 'FCT-9', body: 'The build is red.\nPlease look.', ...clip } } },
+    { type: 'action-pending', action: { id: 'p', args: { card_key: 'FCT-9', change: 'add a step', ...clip },
+      plan: { description: 'Card text\n\nRequested plan change: add a step', ...clip } } },
     { type: 'share-unavailable', share: { reason: 'offline', ...clip } },
     { type: 'investigation-updated', investigation: { id: 'i', limits: { minutes: 2, ...clip },
       test_sentences: ['passed', clip], report: { findings: 'public finding', refs: [{ file: 'a', line: 7, ...clip }], ...clip }, ...clip } },
@@ -479,6 +481,8 @@ test('heard projects allowlisted event fields in both outputs, including nested 
       snapshot: { fetched_at: 'now', items: [{ id: '1', title: 'One', evidence: ['checked'] }], unknown: [{ id: '2' }] } },
     { type: 'action-pending', action: { id: 'a', args: { title: 'Fix it', acceptance_criteria: ['a test'] }, effects: { text: 'public effects' } } },
     { type: 'action-pending', action: { id: 'c', args: { card_key: 'FCT-9', body: 'The build is red.\nPlease look.' } } },
+    { type: 'action-pending', action: { id: 'p', args: { card_key: 'FCT-9', change: 'add a step' },
+      plan: { description: 'Card text\n\nRequested plan change: add a step' } } },
     { type: 'share-unavailable', share: { reason: 'offline' } },
     { type: 'investigation-updated', investigation: { id: 'i', limits: { minutes: 2 },
       test_sentences: ['passed'], report: { findings: 'public finding', refs: [{ file: 'a', line: 7 }] } } },

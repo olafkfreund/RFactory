@@ -2900,3 +2900,219 @@ test('withdraw expires a pending comment and refuses once it is handled', async 
   assert.equal(await f.manager.withdraw(other.id), false);
   assert.equal(f.manager.list().pending.length, 1);
 });
+
+// #218: change a waiting plan by voice
+const planRun = { run_id: '12345678-abcd-4abc-8abc-123456789abc', revision: 3, repository_id: 1, status: 'dispatched', service: 'pfactory' };
+const change = 'add a rollback step';
+const newText = `Card text\n\nRequested plan change: ${change}`;
+const planOk = "The plan for FCT-9 was changed and made again. It waits for approval.";
+const planGone = 'The plan or the card changed, or could not be read. Nothing was sent. Please ask again.';
+const planUnsure = "I'm not sure the plan was changed. Read the plan again before asking once more.";
+const never = () => { throw new Error('must not be called'); };
+async function planFixture(options = {}, target) {
+  const f = setup({ result: { outcome: 'done', card: null, started: null }, rebind: async () => binding, ...options });
+  Object.assign(f.card, { description: 'Card text', issue_ref: null, stage_runs: { plan: { ...planRun } } });
+  f.plan = { repository_id: 1, card_key: 'FCT-9', run_id: planRun.run_id, revision: 3, stage_status: 'dispatched',
+    plan: { status: 'processed', title: 'Card', description: 'Plan text', criteria: [] }, card_description: 'Card text', version: 'v1', revisable: true, reason: null };
+  f.asked = [];
+  f.readSource.cardPlan = async (ask) => { f.asked.push(ask); if (f.plan instanceof Error) throw f.plan; return f.plan; };
+  await f.manager.recover();
+  await f.manager.startCall(1, target && target(f));
+  const submit = (extra = { planChange: true }, words = change) => f.manager.submit({ action: 'revise_plan', args: { card_key: 'FCT-9', change: words } },
+    'Caller', { generation: 1, snapshotKeys: new Set(['FCT-9']), defaultRepositoryOnly: false, ...extra });
+  return { ...f, f, submit };
+}
+const planProject = (f) => ({ binding, view: { ...projectView(f), cardPlan: f.readSource.cardPlan } });
+const planSent = { repository_id: 1, card_key: 'FCT-9', run_id: planRun.run_id, expected_revision: 3, expected_version: 'v1', description: newText };
+
+test('#218: a plan change shows both texts, waits for approval and is sent once as shown', async () => {
+  for (const target of [undefined, planProject]) {
+    const f = await planFixture({}, target);
+    const { status, action, text } = await f.submit();
+    assert.equal(status, 202);
+    assert.deepEqual(action.args, { card_key: 'FCT-9', change });
+    assert.deepEqual(action.plan, { repository_id: 1, run_id: planRun.run_id, revision: 3, version: 'v1', status: 'processed', text: 'Plan text',
+      card_description: 'Card text', issue_ref: null, description: newText });
+    assert.ok(!text.includes(change) && text.includes('The new plan needs its own approval.'), text);
+    assert.deepEqual(f.asked, [{ repository_id: 1, card_key: 'FCT-9', run_id: planRun.run_id }]);
+    assert.deepEqual(f.calls, []);
+    f.card.updated_at = '2026-11-17T11:30:00Z'; // any other change of the card does not matter
+    const [a, b] = await Promise.all([approve(f, action), approve(f, action)]);
+    assert.deepEqual([a.status, a.text, b.status], [200, planOk, 409]);
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls[0].slice(0, 2), ['revise_plan', planSent]);
+    assert.deepEqual([f.entries.at(-1).state, f.entries.at(-1).detail], ['done', planOk]);
+    assert.equal(f.events.filter((e) => e.type === 'action-result').at(-1).action.text, planOk);
+  }
+});
+
+test('#218: a plan change is refused with a reason and proposes nothing', async () => {
+  const cases = [
+    [(f) => { f.card.stage_runs = {}; }, 'There is no plan waiting for approval on FCT-9.'],
+    [(f) => { f.card.stage_runs.plan.status = 'done'; }, 'There is no plan waiting for approval on FCT-9.'],
+    [(f) => { f.plan = { unsupported: true }; }, 'CFactory cannot change a plan here.'],
+    [(f) => { delete f.readSource.cardPlan; }, 'CFactory cannot change a plan here.'],
+    [(f) => { f.plan = new Error('source-error'); }, 'The plan of FCT-9 could not be read.'],
+    [(f) => { f.plan.revision = 4; }, 'The plan or the card has changed. Please ask again.'],
+    [(f) => { f.plan.card_description = 'Other'; }, 'The plan or the card has changed. Please ask again.'],
+    [(f) => { f.card.description = 'x'.repeat(4060).replace(/x{9}x/g, 'word word '); f.plan.card_description = f.card.description; }, 'The text of FCT-9 would be longer than 4096 characters. Shorten it first.'],
+    [(f) => { f.card.description = 'a\r\nb'; f.plan.card_description = 'a\r\nb'; }, 'The text of FCT-9 or its plan has characters that cannot be shown safely, so it cannot be changed by voice.'],
+    [(f) => { f.card.description = f.plan.card_description = '\r'; }, 'The text of FCT-9 or its plan has characters that cannot be shown safely, so it cannot be changed by voice.'],
+    [(f) => { f.plan.plan.description = 'bell \x07'; }, 'The text of FCT-9 or its plan has characters that cannot be shown safely, so it cannot be changed by voice.'],
+    [(f) => { f.plan.plan.description = 'word '.repeat(4001); }, 'The text of FCT-9 or its plan has characters that cannot be shown safely, so it cannot be changed by voice.'],
+    [(f) => { f.card.issue_ref = 'nonsense'; }, "I can't do that."],
+  ];
+  for (const [reason, sentence] of Object.entries({
+    not_waiting: 'There is no plan waiting for approval on FCT-9.', already_terminal: 'There is no plan waiting for approval on FCT-9.',
+    run_not_found: 'The plan or the card has changed. Please ask again.', revision_mismatch: 'The plan or the card has changed. Please ask again.',
+    stop_in_progress: 'The planning of FCT-9 is being stopped.', revise_in_progress: 'Another change to the plan of FCT-9 is running. Try again shortly.',
+    no_upstream_id: 'CFactory does not know which PFactory plan belongs to FCT-9.', plan_unreadable: 'CFactory could not read the plan of FCT-9 from PFactory.',
+    pfactory_too_old: 'This PFactory cannot change a plan safely. It needs an update.', 'provider text': 'The plan of FCT-9 cannot be changed.' }))
+    cases.push([(f) => { Object.assign(f.plan, { revisable: false, reason }); }, sentence]);
+  for (const [prepare, sentence] of cases) {
+    const f = await planFixture();
+    prepare(f.f);
+    const result = await f.submit();
+    assert.equal(result.text, sentence);
+    assert.ok(result.status >= 400);
+    assert.deepEqual([f.calls, f.manager.list().pending], [[], []]);
+  }
+  const foreign = await planFixture({}, planProject);
+  foreign.card.issue_ref = 'owner/second#5';
+  assert.equal((await foreign.submit()).status, 400);
+  const other = await planFixture({}, (f) => ({ binding: { ...binding, repositories: [binding.repositories[1]] }, view: { ...projectView(f), cardPlan: never } }));
+  assert.equal((await other.submit()).status, 400);
+});
+
+test('#218: words are limited only by the whole text', async () => {
+  const words = 'word '.repeat(500) + 'end';
+  const f = await planFixture();
+  assert.equal((await f.submit(undefined, words)).action.plan.description, `Card text\n\nRequested plan change: ${words}`);
+  const empty = await planFixture();
+  empty.card.description = null; empty.f.plan.card_description = null;
+  assert.equal((await empty.submit()).action.plan.description, `Requested plan change: ${change}`);
+});
+
+test('#218: only call speech can propose a plan change', async () => {
+  const input = { action: 'revise_plan', args: { card_key: 'FCT-9', change } };
+  const f = await planFixture({ propose: async () => input });
+  for (const extra of [{}, { comment: true }]) assert.equal((await f.submit(extra)).status, 400);
+  assert.equal((await f.manager.request('change the plan', 'Caller')).status, 400);
+  const agent = await planFixture({}, () => ({ binding, grantCtx: { isLive: () => true } }));
+  assert.equal((await agent.manager.submitAgent('agent', binding.projectId, 1, input, () => planProject(agent.f).view)).status, 400);
+  for (const g of [f, agent]) assert.deepEqual([g.calls, g.manager.list().pending], [[], []]);
+});
+
+test('#218: a plan or card that changed before the approval expires it', async () => {
+  for (const [name, move] of Object.entries({
+    version: (f) => { f.plan.version = 'v2'; }, revision: (f) => { f.plan.revision = 4; f.card.stage_runs.plan.revision = 4; },
+    run: (f) => { f.plan.run_id = f.card.stage_runs.plan.run_id = '22345678-abcd-4abc-8abc-123456789abc'; },
+    issue: (f) => { f.card.issue_ref = 'owner/first#6'; }, description: (f) => { f.card.description = f.plan.card_description = 'Theirs'; },
+    plan: (f) => { f.plan.plan.description = 'Edited'; }, approved: (f) => { Object.assign(f.plan, { revisable: false, reason: 'not_waiting' }); },
+    finished: (f) => { f.card.stage_runs.plan.status = 'done'; }, unreadable: (f) => { f.plan = new Error('source-error'); },
+  })) {
+    const f = await planFixture({}, planProject);
+    const { action } = await f.submit();
+    move(f.f);
+    const result = await approve(f, action);
+    assert.deepEqual([result.status, result.text], [409, planGone], name);
+    assert.deepEqual([f.entries.at(-1).state, f.entries.at(-1).detail, f.calls], ['expired', planGone, []], name);
+  }
+  const rejected = await planFixture();
+  const { action } = await rejected.submit();
+  assert.equal((await rejected.manager.reject(action.id, 'owner@example.com', action.hash)).status, 200);
+  assert.deepEqual(rejected.calls, []);
+});
+
+test('#218: a plan change whose lifetime ends before the send is not sent', async () => {
+  let sent = 0, f;
+  f = await planFixture({ writer: { apply: async (action, args, before, check) => {
+    f.clock.t += 3600000;
+    const grant = check();
+    if (!grant.ok) return { outcome: 'refused', reason: grant.reason };
+    sent++; return { outcome: 'done' };
+  } } });
+  const result = await approve(f, (await f.submit()).action);
+  assert.deepEqual([result.status, result.text, sent, f.entries.at(-1).state], [409, 'This action has expired.', 0, 'expired']);
+});
+
+test('#218: each result of a plan change is told as it is, and never sent again', async () => {
+  const left = "FCT-9 has the new text, but its plan was approved or changed meanwhile and was left as it is. A build gets the card's new text.";
+  for (const [result, status, state, text] of [
+    [{ outcome: 'card only' }, 200, 'done', left],
+    [{ outcome: 'refused', reason: 'version_mismatch' }, 409, 'refused', 'Nothing was changed. The plan or the card has changed. Please ask again.'],
+    [{ outcome: 'refused', reason: 'description_conflict' }, 409, 'refused', 'Nothing was changed. The plan or the card has changed. Please ask again.'],
+    [{ outcome: 'refused', reason: 'blank_description' }, 409, 'refused', 'Nothing was changed. The new text of FCT-9 would be empty.'],
+    [{ outcome: 'refused' }, 409, 'refused', 'Nothing was changed. The plan of FCT-9 cannot be changed.'],
+    [{ outcome: 'failed', detail: 'CFactory cannot change a plan here. Nothing was sent.' }, 200, 'failed', 'CFactory cannot change a plan here. Nothing was sent.'],
+    [{ outcome: 'uncertain', detail: `${planUnsure} The card has the new text.` }, 200, 'uncertain', `${planUnsure} The card has the new text.`],
+    [{ outcome: 'odd' }, 200, 'uncertain', planUnsure], [undefined, 200, 'uncertain', planUnsure], [new Error('gone'), 200, 'uncertain', planUnsure],
+  ]) {
+    let sends = 0;
+    const f = await planFixture({ writer: { apply: async () => { sends++; if (result instanceof Error) throw result; return result; } } });
+    const { action } = await f.submit();
+    const answer = await approve(f, action);
+    assert.deepEqual([answer.status, answer.text, f.entries.at(-1).state, f.entries.at(-1).detail], [status, text, state, text]);
+    assert.equal((await approve(f, action)).status, 409);
+    assert.equal(sends, 1);
+  }
+  const recovered = setup({ unfinished: [{ id: 'x', action: 'revise_plan', args: { card_key: 'FCT-9', change }, state: 'executing' }] });
+  await recovered.manager.recover();
+  assert.deepEqual([recovered.entries[0].state, recovered.entries[0].detail, recovered.calls], ['uncertain', planUnsure, []]);
+});
+
+test('#218: on a card with an issue the saved text is read once and a difference is told', async () => {
+  for (const [saved, extra] of [
+    [newText, ''], ['Something else', ' The saved text is not exactly what was approved. Check the card.'], [null, ' The saved text could not be checked.'],
+  ]) {
+    let sends = 0, f;
+    f = await planFixture({ writer: { apply: async () => {
+      sends++;
+      if (saved === null) f.readSource.getCard = never; else f.card.description = saved;
+      return { outcome: 'done' };
+    } } });
+    f.card.issue_ref = 'owner/first#5';
+    const { action } = await f.submit();
+    assert.match(action.effects.text, /linked issue owner\/first#5 if GitHub or GitLab sync is enabled/);
+    const answer = await approve(f, action);
+    assert.deepEqual([answer.text, f.entries.at(-1).state, sends], [planOk + extra, 'done', 1]);
+  }
+});
+
+test('#218: a plan change that ends after the call is still recorded once', async () => {
+  let finish;
+  const f = await planFixture({ writer: { apply: () => new Promise((resolve) => { finish = resolve; }) } });
+  const { action } = await f.submit();
+  const running = approve(f, action);
+  while (!finish) await new Promise(setImmediate);
+  await f.manager.endCall();
+  finish({ outcome: 'done' });
+  assert.equal((await running).text, planOk);
+  assert.equal(f.entries.filter((e) => e.id === action.id && e.state === 'done').length, 1);
+});
+
+test('#218: withdraw takes back a pending plan change', async () => {
+  const f = await planFixture();
+  const { action } = await f.submit();
+  assert.equal(await f.manager.withdraw(action.id), true);
+  assert.deepEqual([f.manager.list().pending, f.entries.at(-1).state], [[], 'expired']);
+});
+
+test('#218: the real writer gets the approved text and none of the update_card rules', async (t) => {
+  const { createCfactoryWriter } = require('@rfactory/core/src/sinks/cfactory-write.js');
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'rfactory-plan-'));
+  t.after(() => require('node:fs').rmSync(dir, { recursive: true, force: true }));
+  const file = require('node:path').join(dir, 'key');
+  require('node:fs').writeFileSync(file, `cfk_${'A'.repeat(24)}`, { mode: 0o600 });
+  const calls = [];
+  const client = { listTools: async () => ({ tools: [{ name: 'cfactory_revise_plan' }] }), callTool: async (request) => {
+    calls.push(request);
+    const { repository_id, card_key, run_id } = request.arguments;
+    return { content: [{ type: 'text', text: JSON.stringify({ repository_id, card_key, run_id, stage: 'plan', outcome: 'revised', card_updated: true }) }] };
+  } };
+  const writer = createCfactoryWriter({ mcpUrl: 'https://example.test/mcp', writeKeyFile: file, redactor: makeRedactor([]), client });
+  const f = await planFixture({ writer });
+  f.card.status = 'ready'; // update_card would look for an issue destination here
+  assert.equal((await approve(f, (await f.submit()).action)).text, planOk);
+  assert.deepEqual(calls, [{ name: 'cfactory_revise_plan', arguments: planSent }]);
+});

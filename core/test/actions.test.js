@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { hasAllowedFields, validate, previewableText, canonical, hashPayload, INVESTIGATION_LIMITS, validateInvestigation, revalidate,
   investigationApprovalText, AGENT_NAMES } = require('../src/actions/allowlist.js');
-const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy } = require('../src/actions/effects.js');
+const { deriveEffects, describe, cardWriteNeedsElevation, stopInProgress, cardBusy, revisedDescription } = require('../src/actions/effects.js');
 const { makeRedactor } = require('../src/redact.js');
 
 const context = { scope: { source: { repository_id: 2 } }, snapshotKeys: new Set(['FCT-9']), redactor: makeRedactor([]) };
@@ -518,4 +518,33 @@ test('comment_card effects name the issue, never the body, and need no elevation
   assert.deepEqual(effects, { startsWork: false, stages: [], github: true,
     text: "Add a comment to FCT-12, 'Login timeout', on its linked issue owner/repo#5." });
   assert.equal(cardWriteNeedsElevation('comment_card', args, effects), false);
+});
+
+test('#218: revise_plan needs the call-speech flag and words without anything hidden', () => {
+  const check = (args, extra = { planChange: true }) => validate(proposal('revise_plan', args), { ...context, ...extra });
+  const change = 'Add a rollback step.\nAsk @ops first.';
+  assert.deepEqual(check({ card_key: 'FCT-9', change }).payload, { action: 'revise_plan', args: { card_key: 'FCT-9', change } });
+  assert.equal(check({ card_key: 'FCT-9', change: 'word '.repeat(819) + 'x' }).ok, true); // 4096
+  for (const extra of [{}, { planChange: 'true' }, { comment: true }, { stageStop: true }])
+    assert.equal(check({ card_key: 'FCT-9', change }, extra).ok, false, JSON.stringify(extra));
+  for (const bad of [undefined, '', '   ', 'word '.repeat(819) + 'xy', 'token ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'bell \x07',
+    'do not \u202eship', 'ship\u200b it', 'a\u2028b', 5])
+    assert.equal(check({ card_key: 'FCT-9', change: bad }).ok, false, JSON.stringify(bad));
+  assert.equal(check({ card_key: 'FCT-8', change }).ok, false);
+  for (const extra of [{ description: 'x' }, { plan: {} }]) assert.equal(check({ card_key: 'FCT-9', change, ...extra }).ok, false);
+});
+
+test('#218: revise_plan effects start no work, need no elevation and never repeat the words', () => {
+  const args = { card_key: 'FCT-12', change: 'secret words' };
+  const effects = (issue_ref) => deriveEffects('revise_plan', args, { card_key: 'FCT-12', title: 'Login', tier: 'hard', status: 'ready', issue_ref });
+  const text = "Change the plan for FCT-12, 'Login', and plan it again. The new plan needs its own approval.";
+  assert.deepEqual(effects(null), { startsWork: false, stages: [], github: false, text });
+  assert.deepEqual(effects('owner/repo#5'), { startsWork: false, stages: [], github: true,
+    text: `${text} CFactory can update its linked issue owner/repo#5 if GitHub or GitLab sync is enabled.` });
+  assert.equal(cardWriteNeedsElevation('revise_plan', args, effects(null)), false);
+});
+
+test('#218: the new description keeps the current text and adds the exact words', () => {
+  assert.equal(revisedDescription('# Login\n\nText', 'add a step'), '# Login\n\nText\n\nRequested plan change: add a step');
+  for (const empty of [null, undefined, '', ' \n']) assert.equal(revisedDescription(empty, 'add a step'), 'Requested plan change: add a step');
 });

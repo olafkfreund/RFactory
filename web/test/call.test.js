@@ -3952,7 +3952,7 @@ function commentCall(t, options = {}) {
   const f = setup({ listen: 'platform',
     brainTurn: async (_snapshot, { question }) => { questions.push(question); return { text: 'Ordinary answer.' }; },
     ttsSay: text => { speech.push(text); return Buffer.from(text); },
-    extra: { actions, redactor: makeRedactor(options.secrets || []) },
+    extra: { actions, redactor: makeRedactor(options.secrets || []), ...options.extra },
   });
   t.after(f.restore);
   const view = { ...viewFor('Card'), snapshot: async () => ({ ...f.snapshot, items: [{ id: 'FCT-12', state: 'blocked', title: 'Card' }] }) };
@@ -3966,7 +3966,7 @@ function commentCall(t, options = {}) {
     f.clock.tick(3000);
     await speakAll(f);
   }
-  return { ...f, start, say, submissions, withdrawn, requests, speech, questions };
+  return { ...f, view, start, say, submissions, withdrawn, requests, speech, questions };
 }
 const commentLine = 'Factory, comment on FCT-12: the build is red.';
 const submitted = (body) => [{ action: 'comment_card', args: { card_key: 'FCT-12', body } }, 'Owner',
@@ -4088,6 +4088,181 @@ test('a grown comment is not dropped by a full queue, submitted or still submitt
     assert.deepEqual(f.submissions[1], submitted('the build is red. Please look.'), `submitting=${submitting}`);
     await endCall(f);
   }
+});
+
+// #218: change a waiting plan by voice; the same slots and rules as a comment
+const planLine = 'Factory, ask for a change to the plan for FCT-12: add a rollback step.';
+const planSubmitted = (change) => [{ action: 'revise_plan', args: { card_key: 'FCT-12', change } }, 'Owner',
+  { generation: 1, snapshotKeys: new Set(['FCT-12']), defaultRepositoryOnly: false, planChange: true }];
+
+test('#218: a spoken plan change is submitted with its exact words and a longer caption replaces it', async t => {
+  const f = commentCall(t);
+  await f.start();
+  await f.say(planLine);
+  await f.say(`${planLine} Ask Olaf first.`);
+  assert.deepEqual(f.submissions, [planSubmitted('add a rollback step.'), planSubmitted('add a rollback step. Ask Olaf first.')]);
+  assert.deepEqual([f.withdrawn, f.requests, f.questions], [['a1'], [], []]);
+  await f.say('Factory, what is blocked?', 'q'); // the change still waits for its approval
+  assert.equal(f.questions.length, 1);
+  await endCall(f);
+});
+
+test('#218: a comment heard again as a plan change leaves only the change, and the other way round', async t => {
+  for (const [first, second, expected] of [
+    [commentLine, planLine, planSubmitted('add a rollback step.')], [planLine, commentLine, submitted('the build is red.')],
+  ]) {
+    const f = commentCall(t);
+    await f.start();
+    await f.say(first); await f.say(second);
+    assert.deepEqual([f.submissions.length, f.submissions[1], f.withdrawn], [2, expected, ['a1']]);
+    await endCall(f);
+  }
+});
+
+test('#218: once a plan change was handled a grown caption queues nothing more', async t => {
+  const f = commentCall(t, { handled: true });
+  await f.start();
+  await f.say(planLine); await f.say(`${planLine} Please.`);
+  assert.equal(f.submissions.length, 1);
+  assert.ok(f.speech.includes('The earlier change was already handled, so I did not queue another.'), JSON.stringify(f.speech));
+  await endCall(f);
+});
+
+test('#218: a grown plan change is not dropped by a full queue', async t => {
+  let release;
+  const f = commentCall(t, { submitting: new Promise(resolve => { release = resolve; }) });
+  await f.start();
+  await f.say(planLine);
+  for (const [i, id] of ['d', 'e'].entries()) await f.say(`Factory, run FCT-${i + 1}`, id);
+  await f.say(`${planLine} Please.`);
+  release();
+  await speakAll(f);
+  assert.deepEqual(f.submissions[1], planSubmitted('add a rollback step. Please.'));
+  await endCall(f);
+});
+
+test('#218: the cut text is taken back when the longer one is heard, not when its turn comes', async t => {
+  for (const [line, body] of [[planLine, planSubmitted('add a rollback step. Please.')], [commentLine, submitted('the build is red. Please.')]]) {
+    let release;
+    const f = commentCall(t, { requesting: new Promise(resolve => { release = resolve; }) });
+    await f.start();
+    await f.say(line);
+    for (const [i, id] of ['d', 'e', 'g'].entries()) await f.say(`Factory, run FCT-${i + 1}`, id); // one runs, the queue is full
+    await f.say(`${line} Please.`);
+    assert.deepEqual([f.submissions.length, f.withdrawn], [1, ['a1']]);
+    release();
+    await speakAll(f);
+    assert.deepEqual([f.submissions.length, f.submissions[1], f.withdrawn], [2, body, ['a1']]);
+    await endCall(f);
+  }
+});
+
+test('#218: the cut text is taken back even when the board cannot be read, or its submit is still running', async t => {
+  const f = commentCall(t);
+  await f.start();
+  await f.say(planLine);
+  f.view.snapshot = async () => { throw new Error('down'); };
+  await f.say(`${planLine} Please.`);
+  assert.deepEqual([f.submissions.length, f.withdrawn], [1, ['a1']]);
+  await endCall(f);
+
+  let release;
+  const g = commentCall(t, { submitting: new Promise(resolve => { release = resolve; }) });
+  await g.start();
+  await g.say(planLine);
+  g.view.snapshot = async () => { throw new Error('down'); };
+  await g.say(`${planLine} Please.`);
+  release();
+  await speakAll(g);
+  assert.deepEqual([g.submissions.length, g.withdrawn], [1, ['a1']]);
+  await endCall(g);
+});
+
+test('#218: a question is answered while an approved plan change waits for CFactory', async t => {
+  let answer;
+  const run_id = '12345678-abcd-4abc-8abc-123456789abc';
+  const card = { card_key: 'FCT-12', title: 'Card', tier: 'low', status: 'backlog', repository_id: 1, issue_ref: null, description: 'Card text',
+    stage_runs: { plan: { run_id, revision: 3, repository_id: 1, status: 'dispatched', service: 'pfactory' } } };
+  const plan = { revision: 3, plan: { status: 'processed', description: 'Plan' }, card_description: 'Card text', version: 'v1', revisable: true };
+  const redactor = makeRedactor([]);
+  const manager = createActionManager({ readSource: {}, brain: {}, redactor, enabled: true, rebind: async () => bindingFor('Alpha', [1]),
+    writer: { apply: () => new Promise(resolve => { answer = resolve; }) },
+    record: { append: async () => {}, unfinished: () => [] }, scope: { writes_enabled: true, source: { repository_id: 1 } }, roles: { has: () => true } });
+  await manager.recover();
+  const f = commentCall(t, { extra: { actions: manager } });
+  Object.assign(f.view, { getCard: async () => ({ card, repositoryId: 1, inRepository: true }), cardPlan: async () => plan });
+  await f.start();
+  await f.say(planLine);
+  const [action] = manager.list().pending;
+  assert.equal(action?.action, 'revise_plan', JSON.stringify(f.speech));
+  const approving = manager.approve(action.id, 'owner@example.com', action.hash);
+  for (let i = 0; !answer && i < 20; i++) await flush();
+  assert.ok(answer, `not sent: ${JSON.stringify(manager.list().history)}`);
+  await f.say('Factory, what is blocked?', 'q');
+  assert.ok(f.speech.includes('Ordinary answer.'), 'answered before CFactory replied');
+  answer({ outcome: 'done' });
+  assert.equal((await approving).status, 200);
+  await endCall(f);
+});
+
+test('#218: a credential split by spaces is never submitted and takes the earlier change back', async t => {
+  const f = commentCall(t, { secrets: ['abcdefgh12345678'] });
+  await f.start();
+  await f.say(planLine); await f.say(`${planLine} abcd efgh 1234 5678`);
+  assert.deepEqual([f.submissions.length, f.withdrawn], [1, ['a1']]);
+  await endCall(f);
+});
+
+test('#218: a correction without the text takes back the earlier request, queued, being submitted or pending', async t => {
+  for (const [line, cut, hint] of [
+    [commentLine, 'Factory, comment on the login card', 'Please name the card, for example: comment on'],
+    [planLine, 'Factory, change the plan for the login card', 'Please name the card and the change, for example: ask for a change to the plan for'],
+  ]) for (const when of ['queued', 'submitting', 'pending']) {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const f = commentCall(t, when === 'queued' ? { requesting: held } : when === 'submitting' ? { submitting: held } : {});
+    await f.start();
+    if (when === 'queued') await f.say('Factory, run FCT-1', 'r');
+    await f.say(line);
+    await f.say(cut);
+    release();
+    await speakAll(f);
+    const name = `${cut} (${when})`;
+    assert.deepEqual([f.submissions.length, f.withdrawn], when === 'queued' ? [0, []] : [1, ['a1']], name);
+    assert.equal(f.speech.filter(text => text.startsWith(hint)).length, 1, name);
+    assert.equal(f.speech.includes('Comment proposal ready.'), when === 'pending', name);
+    await f.say(line); // and the complete text can still be said
+    assert.equal(f.submissions.length, when === 'queued' ? 1 : 2, name);
+    await endCall(f);
+  }
+});
+
+test('#218: an unclear plan change gets the hint, and without a manager it says so', async t => {
+  for (const [noManager, line, reply] of [
+    [false, 'Factory, change the plan for the login card', 'Please name the card and the change, for example: ask for a change to the plan for F C T 12: add a rollback step.'],
+    [true, planLine, "Changing a plan isn't available here."],
+  ]) {
+    const f = commentCall(t, { noManager });
+    await f.start();
+    await f.say(line);
+    assert.ok(f.speech.includes(reply), JSON.stringify(f.speech));
+    assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], []]);
+    await endCall(f);
+  }
+});
+
+test('#218: the phrase typed in the workspace is a question and queues nothing', async t => {
+  let id;
+  const { projectId } = bindingFor('Alpha', [1]);
+  const f = commentCall(t, { extra: {
+    scope: { meeting_workspaces: { origin: 'https://rfactory.example', members: { [projectId]: ['one@example.com'] } } },
+    meetings: { start: (key) => { id = key; }, finish() {} },
+  } });
+  await f.start();
+  assert.equal(f.manager.askMeeting(id, 'one@example.com', planLine).state, 'queued');
+  await speakAll(f);
+  assert.deepEqual([f.submissions, f.requests, f.questions], [[], [], [planLine]]);
+  await endCall(f);
 });
 
 const LONE_REPLY = "Yes? I didn't catch the rest.";

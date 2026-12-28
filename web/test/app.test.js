@@ -2468,3 +2468,31 @@ test('a pending comment shows its whole body as text, with its issue and retenti
   for (const text of ['Comment', 'Posts to team/project#9.', 'RFactory retains the comment in the action record for 90 days.'])
     assert.ok(nodes.some(n => n.textContent === text), text);
 });
+
+test('#218: a pending plan change shows the change, the plan and the whole new text, as text', async t => {
+  const { doc, byId } = shim();
+  for (const id of ['actions-pending', 'actions-history', 'actions-count', 'actions', 'history', 'actions-status']) byId[id] = new Node('div');
+  const change = 'add a rollback step\n<script>x</script>';
+  const note = "The new plan is made from the card's text, not from the plan's own text.";
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  for (const [text, card_description, issue_ref] of [['Plan\n<b>text</b>', 'Card\ntext', 'team/project#9'], ['Card\ntext', 'Card\ntext', null], ['', null, null]]) {
+    const description = `${card_description ? `${card_description}\n\n` : ''}Requested plan change: ${change}`;
+    const action = { id: 'p', state: 'pending', action: 'revise_plan', hash: 'h', card_key: 'FCT-9', args: { card_key: 'FCT-9', change },
+      plan: { repository_id: 1, run_id: 'r', revision: 3, version: 'v1', status: 'processed', text, card_description, issue_ref, description },
+      effects: { text: 'Change the plan.' }, expires_at: new Date(Date.now() + 600000).toISOString() };
+    global.fetch = async () => ({ ok: true, json: async () => ({ history: [], pending: [action], can_approve: true }) });
+    await loadActions(doc);
+    const nodes = byId['actions-pending'].all();
+    const approve = nodes.findIndex(n => n.textContent === 'Approve' && n.tag === 'button');
+    for (const [title, value] of [['Requested change', change], ['The plan now', text || '(empty)'], ['New card description', description]]) {
+      const at = nodes.findIndex(n => n.textContent === title);
+      assert.ok(at >= 0 && at < approve, title);
+      assert.deepEqual([nodes[at + 1].tag, nodes[at + 1].textContent], ['pre', value]);
+    }
+    assert.equal(nodes.filter(n => n.tag === 'pre' && n.textContent.includes('rollback')).length, 2, 'not repeated in the JSON');
+    assert.equal(nodes.some(n => n.textContent === note), text !== (card_description ?? ''));
+    assert.equal(nodes.some(n => n.textContent === 'CFactory can replace the whole visible body of its linked issue team/project#9 if sync is enabled.'), !!issue_ref);
+    assert.ok(nodes.some(n => n.textContent === 'RFactory retains the change, the plan and the description in the action record for 90 days.'));
+  }
+});
