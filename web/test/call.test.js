@@ -3966,7 +3966,7 @@ function commentCall(t, options = {}) {
     f.clock.tick(3000);
     await speakAll(f);
   }
-  return { ...f, start, say, submissions, withdrawn, requests, speech, questions };
+  return { ...f, view, start, say, submissions, withdrawn, requests, speech, questions };
 }
 const commentLine = 'Factory, comment on FCT-12: the build is red.';
 const submitted = (body) => [{ action: 'comment_card', args: { card_key: 'FCT-12', body } }, 'Owner',
@@ -4138,6 +4138,70 @@ test('#218: a grown plan change is not dropped by a full queue', async t => {
   release();
   await speakAll(f);
   assert.deepEqual(f.submissions[1], planSubmitted('add a rollback step. Please.'));
+  await endCall(f);
+});
+
+test('#218: the cut text is taken back when the longer one is heard, not when its turn comes', async t => {
+  for (const [line, body] of [[planLine, planSubmitted('add a rollback step. Please.')], [commentLine, submitted('the build is red. Please.')]]) {
+    let release;
+    const f = commentCall(t, { requesting: new Promise(resolve => { release = resolve; }) });
+    await f.start();
+    await f.say(line);
+    for (const [i, id] of ['d', 'e', 'g'].entries()) await f.say(`Factory, run FCT-${i + 1}`, id); // one runs, the queue is full
+    await f.say(`${line} Please.`);
+    assert.deepEqual([f.submissions.length, f.withdrawn], [1, ['a1']]);
+    release();
+    await speakAll(f);
+    assert.deepEqual([f.submissions.length, f.submissions[1], f.withdrawn], [2, body, ['a1']]);
+    await endCall(f);
+  }
+});
+
+test('#218: the cut text is taken back even when the board cannot be read, or its submit is still running', async t => {
+  const f = commentCall(t);
+  await f.start();
+  await f.say(planLine);
+  f.view.snapshot = async () => { throw new Error('down'); };
+  await f.say(`${planLine} Please.`);
+  assert.deepEqual([f.submissions.length, f.withdrawn], [1, ['a1']]);
+  await endCall(f);
+
+  let release;
+  const g = commentCall(t, { submitting: new Promise(resolve => { release = resolve; }) });
+  await g.start();
+  await g.say(planLine);
+  g.view.snapshot = async () => { throw new Error('down'); };
+  await g.say(`${planLine} Please.`);
+  release();
+  await speakAll(g);
+  assert.deepEqual([g.submissions.length, g.withdrawn], [1, ['a1']]);
+  await endCall(g);
+});
+
+test('#218: a question is answered while an approved plan change waits for CFactory', async t => {
+  let answer;
+  const run_id = '12345678-abcd-4abc-8abc-123456789abc';
+  const card = { card_key: 'FCT-12', title: 'Card', tier: 'low', status: 'backlog', repository_id: 1, issue_ref: null, description: 'Card text',
+    stage_runs: { plan: { run_id, revision: 3, repository_id: 1, status: 'dispatched', service: 'pfactory' } } };
+  const plan = { revision: 3, plan: { status: 'processed', description: 'Plan' }, card_description: 'Card text', version: 'v1', revisable: true };
+  const redactor = makeRedactor([]);
+  const manager = createActionManager({ readSource: {}, brain: {}, redactor, enabled: true, rebind: async () => bindingFor('Alpha', [1]),
+    writer: { apply: () => new Promise(resolve => { answer = resolve; }) },
+    record: { append: async () => {}, unfinished: () => [] }, scope: { writes_enabled: true, source: { repository_id: 1 } }, roles: { has: () => true } });
+  await manager.recover();
+  const f = commentCall(t, { extra: { actions: manager } });
+  Object.assign(f.view, { getCard: async () => ({ card, repositoryId: 1, inRepository: true }), cardPlan: async () => plan });
+  await f.start();
+  await f.say(planLine);
+  const [action] = manager.list().pending;
+  assert.equal(action?.action, 'revise_plan', JSON.stringify(f.speech));
+  const approving = manager.approve(action.id, 'owner@example.com', action.hash);
+  for (let i = 0; !answer && i < 20; i++) await flush();
+  assert.ok(answer, `not sent: ${JSON.stringify(manager.list().history)}`);
+  await f.say('Factory, what is blocked?', 'q');
+  assert.ok(f.speech.includes('Ordinary answer.'), 'answered before CFactory replied');
+  answer({ outcome: 'done' });
+  assert.equal((await approving).status, 200);
   await endCall(f);
 });
 

@@ -1176,6 +1176,24 @@ test('#218: a request corrected to one without words names the slot it takes bac
   }
 });
 
+test('#218: a bare caption without punctuation also takes the earlier request back, but starts nothing alone', () => {
+  for (const [full, cut, kind] of [
+    ['change the plan for FCT-12 add tests', 'change the plan for FCT-12', 'plan-change'],
+    ['comment on FCT-12 the build is red', 'comment on FCT-12', 'comment'],
+  ]) {
+    const heard = (texts) => {
+      const clock = fakeClock(), out = [];
+      const hearing = createHearing({ clock, captionsMode: true, onAddressed: (item) => out.push(item) });
+      for (const text of texts) { hearing.heard({ id: 'a', text: `Factory ${text}`, speaker: 'Owner' }); clock.tick(4500); }
+      return out;
+    };
+    const out = heard([full, cut]);
+    assert.deepEqual(out.map((item) => item.kind), [kind, `${kind}-clarify`]);
+    assert.equal(out[1].target.slot, out[0].target.slot);
+    assert.deepEqual(heard([cut]), []);
+  }
+});
+
 test('#239: a card key heard as SCT or car.ct is still the FCT card, other words are not', () => {
   const heardAs = (text) => {
     const out = [];

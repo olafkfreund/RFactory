@@ -155,7 +155,7 @@ function createHearing({ quietMs = 1500, clock = globalThis, onAddressed, onCard
           const bare = pattern === CAPTION_WAKE && match.index === 0 && BARE.test(match[0]);
           const accepted = !COMPOUND.test(rest) && (match.groups.greet || SEP.test(rest) || bare && (kind === 'note'
             || kind === 'share' && (key || BARE_SHARE.test(addressed)) || kind === 'action' && BARE_ACTION.test(addressed)
-            || REPLACES.has(kind)));
+            || REPLACES.has(kind) || TAKES_BACK.has(kind) && slot.commented));
           if (accepted) remainders.push(addressed);
           if (!accepted || slot.cardKey !== key) invalidate(slot);
           const move = kind === 'action' && recoverCaptionMoves && captionsMode && source !== 'audio' ? MOVE.exec(n) : null;

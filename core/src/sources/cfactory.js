@@ -287,7 +287,7 @@ function createCfactorySource({ mcpUrl, key, repositoryId, redactor, client, cli
       const { plan, version } = reply;
       if (reply.error || reply.repository_id !== repository_id || reply.card_key !== card_key || reply.run_id !== run_id ||
           !Number.isSafeInteger(reply.revision) || reply.revision <= 0 || typeof reply.revisable !== 'boolean' ||
-          (reply.revisable && (typeof version !== 'string' || !version || !plan || typeof plan !== 'object' || Array.isArray(plan))))
+          (reply.revisable && (typeof version !== 'string' || !version || typeof plan?.status !== 'string' || typeof plan.description !== 'string')))
         throw new Error('source-error');
       return reply;
     },

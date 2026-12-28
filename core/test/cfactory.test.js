@@ -663,6 +663,7 @@ test('#218: cardPlan without either tool reads nothing', async () => {
 
 test('#218: cardPlan refuses an answer that is not about that run or is incomplete', async () => {
   for (const over of [{ repository_id: 2 }, { card_key: 'FCT-2' }, { run_id: 'other' }, { revision: 0 }, { revision: '3' }, { revisable: 'yes' },
-    { version: null }, { version: '' }, { plan: null }, { plan: [] }, { error: 'private marker' }])
+    { version: null }, { version: '' }, { plan: null }, { plan: [] }, { plan: {} }, { plan: { status: 'processed' } }, { plan: { status: 'processed', description: null } },
+    { plan: { description: 'x' } }, { error: 'private marker' }])
     await assert.rejects(src(planClient({ ...planReply, ...over })).cardPlan(planAsk), /^Error: source-error$/, JSON.stringify(over));
 });

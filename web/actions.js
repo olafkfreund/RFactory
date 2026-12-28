@@ -48,6 +48,7 @@ const PLAN_REFUSED = new Map([
   ['revise_in_progress', (key) => `Another change to the plan of ${key} is running. Try again shortly.`],
   ['no_upstream_id', (key) => `CFactory does not know which PFactory plan belongs to ${key}.`],
   ['plan_unreadable', (key) => `CFactory could not read the plan of ${key} from PFactory.`],
+  ['blank_description', (key) => `The new text of ${key} would be empty.`],
   ['pfactory_too_old', () => 'This PFactory cannot change a plan safely. It needs an update.'],
 ]);
 const planRefusal = (reason, key) => PLAN_REFUSED.get(reason)?.(key) ?? `The plan of ${key} cannot be changed.`;
@@ -421,13 +422,13 @@ function createActionManager({ readSource, writer, brain, record, redactor, cloc
     if (read.revision !== run.revision || (read.card_description ?? null) !== current) return refusal(PLAN_MOVED);
     const issue = parseIssueRef(issue_ref);
     if (issue_ref !== null && (!issue || !previewableText(issue_ref, redactor) || (project && issue.project !== project))) return refusal("I can't do that.", 400);
-    const text = read.plan.description ?? '';
+    const text = read.plan.description;
     const description = revisedDescription(current, change);
-    if (![description, text].every((value) => previewableText(value, redactor) && redactor.toModel(value) === value) || text.length > PLAN_TEXT_LIMIT)
+    if (![current ?? '', description, text].every((value) => previewableText(value, redactor) && redactor.toModel(value) === value) || text.length > PLAN_TEXT_LIMIT)
       return refusal(`The text of ${card_key} or its plan has characters that cannot be shown safely, so it cannot be changed by voice.`);
     if (description.length > 4096) return refusal(`The text of ${card_key} would be longer than 4096 characters. Shorten it first.`);
     return { plan: { repository_id: run.repository_id, run_id: run.run_id, revision: run.revision, version: read.version,
-      status: String(read.plan.status), text, card_description: current, issue_ref, description } };
+      status: read.plan.status, text, card_description: current, issue_ref, description } };
   }
 
   async function submit(proposal, speaker, {

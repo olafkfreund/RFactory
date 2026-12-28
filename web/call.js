@@ -656,21 +656,22 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
           : { none: "Changing a plan isn't available here.", handled: 'change', option: { planChange: true }, proposal: { action: 'revise_plan', args: { card_key, change } } };
         if (!actions) text = none;
         else {
-          const callGeneration = callCount;
-          const snap = await c.view.snapshot();
-          if (call !== c || c.generation !== generation || c.stopping) return;
           // #217: one pending comment or plan change per spoken request. Requests run one at a time, so the earlier submit has returned.
+          await c.takingBack?.get(slot);
           const earlier = c.comments?.get(slot);
           if (earlier && !await actions.withdraw(earlier)) text = `The earlier ${handled} was already handled, so I did not queue another.`;
           else {
             c.comments?.delete(slot);
+            const callGeneration = callCount;
+            const snap = await c.view.snapshot();
+            if (call !== c || c.generation !== generation || c.stopping) return;
             result = await actions.submit(proposal, item.speaker, {
               generation: callGeneration, snapshotKeys: new Set(snap.items.map(item => item.id)),
               defaultRepositoryOnly: false, ...option,
             });
             if (result.action) {
-              // a later caption was refused or asks again, and that is said, while this submit ran: withdraw it silently
-              if (c.latestComments?.get(slot)?.takesBack && await actions.withdraw(result.action.id)) return;
+              // a later caption came while this submit ran, and gets its own answer: withdraw this one silently
+              if (c.latestComments?.get(slot) !== item && await actions.withdraw(result.action.id)) return;
               (c.comments ??= new Map()).set(slot, result.action.id);
             }
             text = result.text;
@@ -860,19 +861,22 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
     }
     question.batch = c.batch;
     // #217, #218: a newer caption of the same comment or plan change takes the queued one's place, or drops it when refused.
-    // One that lost its text (a clarify in the same slot) takes the earlier request back too.
+    // One that lost its text (a clarify in the same slot) does so too. The earlier proposal is withdrawn now, not when this one's turn comes.
     let queued = -1;
+    let keep = false;
     const slotted = (entry) => replaces(entry.kind) || ['comment-clarify', 'plan-change-clarify'].includes(entry.kind) && !!entry.target;
     if (slotted(question)) {
-      question.takesBack = refused || !replaces(question.kind);
-      (c.latestComments ??= new Map()).set(question.target.slot, question);
-      queued = c.queue.findIndex(entry => slotted(entry) && entry.target.slot === question.target.slot);
-      if (question.takesBack) {
-        if (refused && queued >= 0) c.queue.splice(queued, 1);
-        const earlier = c.comments?.get(question.target.slot);
-        c.comments?.delete(question.target.slot);
+      const { slot } = question.target;
+      // a request that is pending or being submitted must not be lost because a limit dropped the newer one
+      keep = c.comments?.has(slot) || c.workingShareSlot === slot;
+      (c.latestComments ??= new Map()).set(slot, question);
+      queued = c.queue.findIndex(entry => slotted(entry) && entry.target.slot === slot);
+      if (refused && queued >= 0) c.queue.splice(queued, 1);
+      const earlier = c.comments?.get(slot);
+      if (earlier && actions) {
+        c.comments.delete(slot);
         // an already handled one stays known, so a later caption does not queue a second one
-        if (earlier) void actions.withdraw(earlier).then(gone => { if (!gone) c.comments.set(question.target.slot, earlier); }).catch(() => {});
+        (c.takingBack ??= new Map()).set(slot, actions.withdraw(earlier).catch(() => false).then(gone => { if (!gone) c.comments.set(slot, earlier); }));
       }
     }
     emit({ type: 'question', id: question.id, speaker: question.speaker, text: question.text, kind: question.kind });
@@ -901,8 +905,7 @@ function createCallManager({ spawn = nodeSpawn, source, brain, tts, maleTts = tt
       const timer = clock.setTimeout(() => stopCall(c, 'asked'), withNotes ? 15000 : 5000);
       queueSpeech(c, withNotes ? `${notes.headline()} Leaving now.` : 'Leaving now.').finally(() => { clock.clearTimeout(timer); stopCall(c, 'asked'); });
     } else if (queued >= 0) c.queue[queued] = question;
-    // #217, #218: a request that is pending or being submitted must not keep its cut text because a limit dropped the newer one
-    else if (replaces(question.kind) && (c.comments?.has(question.target.slot) || c.workingShareSlot === question.target.slot)) { c.queue.push(question); drain(c); }
+    else if (keep) { c.queue.push(question); drain(c); }
     else if (question.batch.queued >= 4) log('dropped question: batch full');
     else if (!question.batch.queued && c.working && c.queue.length >= 2) log('dropped question: queue full');
     else {
